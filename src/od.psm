@@ -1,0 +1,26 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+import std.string
+
+fn main() -> Int {
+    let mut input = stdin.readAll()
+    if (process.args.count > 1) {
+        input = readFile(process.args[process.args.count - 1])
+    }
+    let mut out = StringBuilder.new()
+    let mut i = 0
+    while (i < input.length) {
+        if (i > 0 and i % 16 == 0) { out.append("\n") }
+        if (i % 16 != 0) { out.append(" ") }
+        let value = input.charAt(i) as U8
+        let hex = (value as U64).toHex()
+        if (hex.length == 1) { out.append("0") }
+        out.append(hex)
+        i = i + 1
+    }
+    if (input.length > 0) { out.append("\n") }
+    print(out.toString())
+    return 0
+}

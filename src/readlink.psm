@@ -1,0 +1,21 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("readlink: usage: readlink LINK")
+        return 1
+    }
+    let target = readLink(process.args[1])
+    match (target) {
+        Option.Some(value) => {
+            println(value)
+            return 0
+        }
+        Option.None => {
+            eprintln("readlink: cannot read ".concat(process.args[1]))
+            return 1
+        }
+    }
+}

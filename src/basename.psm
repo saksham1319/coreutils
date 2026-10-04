@@ -1,0 +1,43 @@
+import std.io
+import std.fs
+import std.process
+import std.string
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("basename: expected path [suffix]")
+        return 1
+    }
+    let mut first = 1
+    let mut multiple = false
+    if (process.args[1].equals("-a")) {
+        multiple = true
+        first = 2
+    }
+    if (process.args.count <= first) {
+        eprintln("basename: expected path [suffix]")
+        return 1
+    }
+    let mut last = process.args.count
+    let mut suffix = ""
+    if (multiple == false and process.args.count == first + 2) {
+        suffix = process.args[first + 1]
+        last = first + 1
+    }
+    if (multiple == false and process.args.count > first + 2) {
+        eprintln("basename: too many operands")
+        return 1
+    }
+    let mut i = first
+    while (i < last) {
+        let path = process.args[i]
+        let slash = path.lastIndexOf("/")
+        let mut name = path.substring(slash + 1, path.length - slash - 1)
+        if (suffix.length > 0 and name.endsWith(suffix)) {
+            name = name.substring(0, name.length - suffix.length)
+        }
+        println(name)
+        i = i + 1
+    }
+    return 0
+}

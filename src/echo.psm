@@ -1,0 +1,25 @@
+import std.io
+import std.process
+
+fn main() -> Int {
+
+    let mut i = 1
+    let mut newline = true
+    if (process.args.count > 1 and process.args[1].equals("-n")) {
+        newline = false
+        i = 2
+    }
+
+    while (i < process.args.count) {
+        if (i > 1 and (newline or i > 2)) {
+            print(" ")
+        }
+
+        print(process.args[i])
+        i = i + 1
+    }
+
+    if (newline) { println("") }
+
+    return 0
+}

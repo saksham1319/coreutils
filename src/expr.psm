@@ -1,0 +1,44 @@
+import std.io
+import std.process
+
+fn main() -> Int {
+    if (process.args.count == 2 and process.args[1].startsWith("length")) {
+        println(process.args[1].substring(6, process.args[1].length - 6).length)
+        return 0
+    }
+    if (process.args.count != 4) {
+        eprintln("expr: expected two operands and an operator")
+        return 2
+    }
+    let left = process.args[1].parseInt()
+    let right = process.args[3].parseInt()
+    if (left == none or right == none) {
+        eprintln("expr: non-numeric operand")
+        return 2
+    }
+    let a = expect(left)
+    let b = expect(right)
+    let op = process.args[2]
+    let mut result = 0
+    if (op.equals("+")) { result = a + b }
+    else if (op.equals("-")) { result = a - b }
+    else if (op.equals("*")) { result = a * b }
+    else if (op.equals("/")) {
+        if (b == 0) {
+            eprintln("expr: division by zero")
+            return 2
+        }
+        result = a / b
+    } else if (op.equals("%")) {
+        if (b == 0) {
+            eprintln("expr: division by zero")
+            return 2
+        }
+        result = a % b
+    } else {
+        eprintln("expr: unsupported operator")
+        return 2
+    }
+    println(result)
+    return 0
+}

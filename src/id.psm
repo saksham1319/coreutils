@@ -1,0 +1,21 @@
+import std.io
+import std.string
+
+extern fn getuid() -> Int
+extern fn getgid() -> Int
+extern fn proc_user_name(uid: Int) -> String produce(free)
+
+fn main() -> Int {
+    let uid = getuid()
+    let name = proc_user_name(uid)
+    print("uid=")
+    print(uid)
+    if (name.length > 0) {
+        print("(")
+        print(name)
+        print(")")
+    }
+    print(" gid=")
+    println(getgid())
+    return 0
+}

@@ -1,0 +1,29 @@
+import std.fs
+import std.io
+import std.process
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("file: missing operand")
+        return 1
+    }
+    let mut index = 1
+    while (index < process.args.count) {
+        let path = process.args[index]
+        let info = metadata(path)
+        match (info) {
+            Option.None => { println(path + ": cannot open") },
+            Option.Some(value) => {
+                if (value.isDirectory) {
+                    println(path + ": directory")
+                } else if (value.isFile) {
+                    println(path + ": regular file")
+                } else {
+                    println(path + ": data")
+                }
+            }
+        }
+        index = index + 1
+    }
+    return 0
+}

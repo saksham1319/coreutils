@@ -1,0 +1,39 @@
+import std.io
+import std.input
+import std.process
+import std.vec
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("xargs: missing command")
+        return 1
+    }
+    let commandIndex = 1
+    if (process.args.count <= commandIndex) {
+        eprintln("xargs: missing command")
+        return 1
+    }
+    let command = process.args[commandIndex]
+    let mut status = 0
+    for line in stdin.readAll().lines() {
+        if (line.isEmpty) { continue }
+        let mut arguments: Vec<String> = []
+        let mut index = commandIndex + 1
+        while (index < process.args.count) {
+            arguments.push(process.args[index])
+            index = index + 1
+        }
+        arguments.push(line.concat(""))
+        let runner = Process {
+            program: command.concat(""),
+            arguments: arguments,
+            stdin: StreamMode.Inherit,
+            stdout: StreamMode.Inherit,
+            stderr: StreamMode.Inherit
+        }
+        let child = runner.spawn()
+        let result = child.wait()
+        if (result != 0) { status = result }
+    }
+    return status
+}

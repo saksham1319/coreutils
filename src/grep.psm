@@ -1,0 +1,123 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("grep: missing pattern")
+        return 2
+    }
+    let mut index = 1
+    let mut invert = false
+    let mut lineNumbers = false
+    let mut countOnly = false
+    let mut ignoreCase = false
+    let mut quiet = false
+    let mut filesOnly = false
+    let mut wordOnly = false
+    let mut lineOnly = false
+    while (index < process.args.count and process.args[index].startsWith("-")) {
+        let option = process.args[index]
+        if (option.equals("-v")) { invert = true }
+        else if (option.equals("-n")) { lineNumbers = true }
+        else if (option.equals("-c")) { countOnly = true }
+        else if (option.equals("-i")) { ignoreCase = true }
+        else if (option.equals("-q")) { quiet = true }
+        else if (option.equals("-l")) { filesOnly = true }
+        else if (option.equals("-w")) { wordOnly = true }
+        else if (option.equals("-x")) { lineOnly = true }
+        else if (option.equals("--")) {
+            index = index + 1
+            break
+        }
+        else if (option.equals("-e") and index + 1 < process.args.count) {
+            index = index + 1
+            break
+        }
+        else { break }
+        index = index + 1
+    }
+    if (index >= process.args.count) {
+        eprintln("grep: missing pattern")
+        return 2
+    }
+    let pattern = process.args[index]
+    index = index + 1
+    let mut files = 0
+    let mut anyFound = false
+    if (index >= process.args.count) {
+        let found = printMatches(stdin.readAll(), pattern, "", invert, lineNumbers, countOnly, ignoreCase, quiet, filesOnly, wordOnly, lineOnly)
+        if (found) { return 0 }
+        return 1
+    }
+    while (index < process.args.count) {
+        let path = process.args[index]
+        let content = tryReadFile(path)
+        match (content) {
+            Option.Some(text) => {
+                let found = printMatches(text, pattern, path, invert, lineNumbers, countOnly, ignoreCase, quiet, filesOnly, wordOnly, lineOnly)
+                if (found) { anyFound = true }
+                if (found and quiet) { return 0 }
+            }
+            Option.None => {
+                eprintln("grep: cannot open ".concat(path))
+                files = 2
+            }
+        }
+        index = index + 1
+    }
+    if (files != 0) { return files }
+    if (anyFound) { return 0 }
+    return 1
+}
+
+fn printMatches(text: String, pattern: String, path: String, invert: Bool, lineNumbers: Bool, countOnly: Bool, ignoreCase: Bool, quiet: Bool, filesOnly: Bool, wordOnly: Bool, lineOnly: Bool) -> Bool {
+    let mut count = 0
+    let mut lineNumber = 1
+    for line in text.lines() {
+        let mut matched = line.indexOf(pattern) >= 0
+        if (lineOnly) { matched = line.equals(pattern) }
+        if (ignoreCase) { matched = line.toLower().indexOf(pattern.toLower()) >= 0 }
+        if (wordOnly and matched) { matched = hasWholeWord(line, pattern) }
+        if (matched != invert) {
+            count = count + 1
+            if (!countOnly and !quiet and filesOnly) {
+                if (!path.isEmpty) { println(path) }
+            } else if (!countOnly and !quiet) {
+                if (!path.isEmpty) { print(path + ":") }
+                if (lineNumbers) {
+                    print(lineNumber)
+                    print(":")
+                }
+                println(line)
+            }
+        }
+        lineNumber = lineNumber + 1
+    }
+    if (countOnly) {
+        if (!path.isEmpty) { print(path + ":") }
+        println(count)
+    }
+    return count > 0
+}
+
+fn hasWholeWord(line: String, pattern: String) -> Bool {
+    let mut start = line.indexOf(pattern)
+    while (start >= 0) {
+        let beforeOk = start == 0 or !isWord(line.charAt(start - 1))
+        let after = start + pattern.length
+        let afterOk = after >= line.length or !isWord(line.charAt(after))
+        if (beforeOk and afterOk) { return true }
+        let next = start + 1
+        if (next >= line.length) { return false }
+        start = line.substring(next, line.length - next).indexOf(pattern)
+        if (start >= 0) { start = start + next }
+    }
+    return false
+}
+
+fn isWord(c: Char) -> Bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+        (c >= '0' and c <= '9') or c == '_'
+}

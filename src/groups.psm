@@ -1,0 +1,13 @@
+import std.io
+import std.process
+
+extern fn proc_groups() -> String produce(free)
+
+fn main() -> Int {
+    if (process.args.count > 1) {
+        eprintln("groups: usage: groups")
+        return 1
+    }
+    println(proc_groups())
+    return 0
+}

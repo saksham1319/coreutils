@@ -1,0 +1,41 @@
+import std.io
+import std.process
+
+fn main() -> Int {
+    if (process.args.count < 2 or process.args.count > 4) {
+        eprintln("seq: usage: seq LAST | seq FIRST LAST | seq FIRST STEP LAST")
+        return 1
+    }
+    let mut first = 1
+    let mut step = 1
+    let mut last = 0
+    if (process.args.count == 2) {
+        let parsed = process.args[1].parseInt()
+        if (parsed == none) { return 1 }
+        last = expect(parsed)
+    } else if (process.args.count == 3) {
+        let a = process.args[1].parseInt()
+        let b = process.args[2].parseInt()
+        if (a == none or b == none) { return 1 }
+        first = expect(a)
+        last = expect(b)
+    } else {
+        let a = process.args[1].parseInt()
+        let b = process.args[2].parseInt()
+        let c = process.args[3].parseInt()
+        if (a == none or b == none or c == none) { return 1 }
+        first = expect(a)
+        step = expect(b)
+        last = expect(c)
+    }
+    if (step == 0) {
+        eprintln("seq: zero increment")
+        return 1
+    }
+    let mut value = first
+    while ((step > 0 and value <= last) or (step < 0 and value >= last)) {
+        println(value)
+        value = value + step
+    }
+    return 0
+}

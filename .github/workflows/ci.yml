@@ -1,0 +1,20 @@
+name: Coreutils
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Prismio
+        run: |
+          curl -fsSL https://prismio.org/install.sh | sh
+          echo "$HOME/.prismio/bin" >> "$GITHUB_PATH"
+      - name: Build and smoke test
+        run: ./tools/build_and_smoke.sh

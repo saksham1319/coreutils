@@ -1,0 +1,15 @@
+import std.io
+import std.input
+
+fn main() -> Int {
+    for line in stdin.readAll().lines() {
+        let mut output = ""
+        let mut index = line.length - 1
+        while (index >= 0) {
+            output = output.concat(line.charAt(index).toString())
+            index = index - 1
+        }
+        println(output)
+    }
+    return 0
+}

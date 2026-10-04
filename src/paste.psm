@@ -1,0 +1,35 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        print(stdin.readAll())
+        return 0
+    }
+    let mut columns: Vec<Vec<String>> = []
+    let mut i = 1
+    while (i < process.args.count) {
+        let text = readFile(process.args[i])
+        columns.push(text.lines())
+        i = i + 1
+    }
+    let mut rows = 0
+    for column in columns {
+        if (column.length > rows) { rows = column.length }
+    }
+    let mut row = 0
+    while (row < rows) {
+        let mut out = ""
+        let mut col = 0
+        for column in columns {
+            if (col > 0) { out = out.concat("\t") }
+            if (row < column.length) { out = out.concat(column[row]) }
+            col = col + 1
+        }
+        println(out)
+        row = row + 1
+    }
+    return 0
+}

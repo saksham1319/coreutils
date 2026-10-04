@@ -1,0 +1,58 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+
+fn main() -> Int {
+    let mut text = stdin.readAll()
+    let mut count = false
+    let mut duplicates = false
+    let mut unique = false
+    let mut ignoreCase = false
+    let mut index = 1
+    while (index < process.args.count) {
+        if (process.args[index].equals("-c")) {
+            count = true
+            index = index + 1
+        } else if (process.args[index].equals("-d")) {
+            duplicates = true
+            index = index + 1
+        } else if (process.args[index].equals("-u")) {
+            unique = true
+            index = index + 1
+        } else if (process.args[index].equals("-i")) {
+            ignoreCase = true
+            index = index + 1
+        } else {
+            break
+        }
+    }
+    if (process.args.count > index) { text = readFile(process.args[index]) }
+    let lines = text.lines()
+    let mut previous = ""
+    let mut first = true
+    let mut occurrences = 0
+    for line in lines {
+        let mut same = false
+        if (ignoreCase) { same = line.equalsIgnoreCase(previous) }
+        else { same = line == previous }
+        if (first or !same) {
+            if (!first and (!unique or occurrences == 1)) {
+                if (count) { println(occurrences.toString() + " " + previous) }
+                else if (!duplicates or occurrences > 1) { println(previous) }
+            }
+            occurrences = 1
+            previous = line
+            first = false
+        } else {
+            occurrences = occurrences + 1
+        }
+    }
+    if (!first) {
+        if (!unique or occurrences == 1) {
+            if (count) { println(occurrences.toString() + " " + previous) }
+            else if (!duplicates or occurrences > 1) { println(previous) }
+        }
+    }
+    return 0
+}

@@ -1,0 +1,12 @@
+import std.io
+
+extern fn isatty(fd: Int) -> Int
+
+fn main() -> Int {
+    if (isatty(0) == 1) {
+        println("/dev/tty")
+        return 0
+    }
+    println("not a tty")
+    return 1
+}

@@ -1,0 +1,15 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 3) {
+        eprintln("mv: expected source and destination")
+        return 1
+    }
+    if (!rename(process.args[1], process.args[2])) {
+        eprintln("mv: cannot move ".concat(process.args[1]))
+        return 1
+    }
+    return 0
+}

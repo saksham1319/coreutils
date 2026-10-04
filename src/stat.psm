@@ -1,0 +1,24 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("stat: usage: stat FILE")
+        return 1
+    }
+    let info = metadata(process.args[1])
+    match (info) {
+        Option.Some(m) => {
+            print("size=")
+            print(m.size)
+            print(" modified=")
+            println(m.modified.asSeconds)
+            return 0
+        }
+        Option.None => {
+            eprintln("stat: cannot stat ".concat(process.args[1]))
+            return 1
+        }
+    }
+}

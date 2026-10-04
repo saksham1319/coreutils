@@ -1,0 +1,76 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+import std.string
+
+fn main() -> Int {
+    let mut number = false
+    let mut nonblank = false
+    let mut squeeze = false
+    let mut i = 1
+    while (i < process.args.count and process.args[i].startsWith("-")) {
+        if (process.args[i].equals("-n")) { number = true }
+        if (process.args[i].equals("-b")) {
+            number = true
+            nonblank = true
+        }
+        if (process.args[i].equals("-s")) { squeeze = true }
+        i = i + 1
+    }
+    let mut failed = 0
+    if (i == process.args.count) {
+        let data = stdin.readAll()
+        if (number) { printNumbered(data, nonblank, squeeze) }
+        else if (squeeze) { printSqueezed(data) }
+        else { print(data) }
+        return 0
+    }
+    while (i < process.args.count) {
+        let path = process.args[i]
+        let content = tryReadFile(path)
+
+        match (content) {
+            Option.Some(data) => {
+                if (number) { printNumbered(data, nonblank, squeeze) }
+                else if (squeeze) { printSqueezed(data) }
+                else { print(data) }
+            }
+            Option.None => {
+                eprintln("cat: cannot open ".concat(path))
+                failed = 1
+            }
+        }
+        i = i + 1
+    }
+
+    return failed
+}
+
+fn printNumbered(text: String, nonblank: Bool, squeeze: Bool) {
+    let mut lineNumber = 1
+    let mut previousBlank = false
+    for line in text.lines() {
+        let blank = line.isEmpty
+        if (squeeze and blank and previousBlank) { continue }
+        if (!nonblank or !blank) {
+            print(lineNumber)
+            print(" ")
+            println(line)
+            lineNumber = lineNumber + 1
+        } else {
+            println("")
+        }
+        previousBlank = blank
+    }
+}
+
+fn printSqueezed(text: String) {
+    let mut previousBlank = false
+    for line in text.lines() {
+        let blank = line.isEmpty
+        if (blank and previousBlank) { continue }
+        println(line)
+        previousBlank = blank
+    }
+}

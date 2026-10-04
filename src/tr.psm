@@ -1,0 +1,36 @@
+import std.io
+import std.input
+import std.process
+import std.string
+
+fn main() -> Int {
+    let mut delete = false
+    let mut from = ""
+    let mut to = ""
+    if (process.args.count == 3 and process.args[1].equals("-d")) {
+        delete = true
+        from = process.args[2]
+    } else if (process.args.count == 3) {
+        from = process.args[1]
+        to = process.args[2]
+    } else {
+        eprintln("tr: usage: tr SET1 SET2")
+        return 1
+    }
+    let input = stdin.readAll()
+    let mut output = StringBuilder.new()
+    let mut i = 0
+    while (i < input.length) {
+        let c = input.charAt(i)
+        let at = from.indexOf(c)
+        if (delete and at >= 0) {
+        } else if (at >= 0 and at < to.length) {
+            output.append(to.charAt(at).toString())
+        } else {
+            output.append(c.toString())
+        }
+        i = i + 1
+    }
+    print(output.toString())
+    return 0
+}

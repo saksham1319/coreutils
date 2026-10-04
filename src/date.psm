@@ -1,0 +1,7 @@
+import std.io
+import std.time
+
+fn main() -> Int {
+    println(unixTime().asSeconds as Int)
+    return 0
+}

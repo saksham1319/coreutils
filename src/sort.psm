@@ -1,0 +1,29 @@
+import std.io
+import std.fs
+import std.process
+import std.vec
+import std.input
+
+fn main() -> Int {
+    let mut text = stdin.readAll()
+    let mut reverse = false
+    let mut unique = false
+    let mut index = 1
+    while (index < process.args.count and process.args[index].startsWith("-")) {
+        if (process.args[index].equals("-r")) { reverse = true }
+        if (process.args[index].equals("-u")) { unique = true }
+        index = index + 1
+    }
+    if (process.args.count > index) { text = readFile(process.args[index]) }
+    let mut lines = text.lines()
+    lines.sort()
+    if (reverse) { lines.reverse() }
+    let mut previous = ""
+    let mut first = true
+    for line in lines {
+        if (!unique or first or line != previous) { println(line) }
+        previous = line
+        first = false
+    }
+    return 0
+}

@@ -1,0 +1,23 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 3) {
+        eprintln("join: usage: join FILE1 FILE2")
+        return 1
+    }
+    let left = readFile(process.args[1]).lines()
+    let right = readFile(process.args[2]).lines()
+    for a in left {
+        let aFields = a.split(" ")
+        if (aFields.length == 0) { continue }
+        for b in right {
+            let bFields = b.split(" ")
+            if (bFields.length > 0 and aFields[0].equals(bFields[0])) {
+                println(a.concat(" ").concat(b))
+            }
+        }
+    }
+    return 0
+}

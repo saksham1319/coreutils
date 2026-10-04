@@ -1,0 +1,81 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count == 1) {
+        printUsage()
+        return 1
+    }
+    let mut failed = 0
+    let mut summary = false
+    let mut human = false
+    let mut i = 1
+    if (process.args[1].equals("-s")) {
+        summary = true
+        i = 2
+    }
+    if (process.args[1].equals("-h")) {
+        human = true
+        i = 2
+    }
+    while (i < process.args.count) {
+        let path = process.args[i]
+        let size = diskUsage(path)
+        if (size < 0) {
+            eprintln("du: cannot access ".concat(path))
+            failed = 1
+        } else {
+            if (summary) {
+                if (human) { print(humanSize(size)) }
+                else { print(size) }
+                print("\t")
+                println(path)
+            } else {
+                if (human) { print(humanSize(size)) }
+                else { print(size) }
+                print("\t")
+                println(path)
+            }
+
+        }
+        i = i + 1
+    }
+
+    return failed
+}
+
+fn humanSize(size: I64) -> String {
+    let mut value = size as Float
+    let units = ["B", "K", "M", "G", "T"]
+    let mut unit = 0
+    while (value >= 1024.0 and unit < 4) {
+        value = value / 1024.0
+        unit = unit + 1
+    }
+    return value.toString() + units[unit]
+}
+
+fn printUsage() {
+    eprintln("du: usage: du PATH...")
+}
+
+fn diskUsage(path: String) -> I64 {
+    let info = metadata(path)
+    match (info) {
+        Option.None => { return -1 as I64 }
+        Option.Some(m) => {
+            if (!m.isDirectory) { return m.size }
+            let mut total = 0 as I64
+            let entries = listDirectory(path)
+            let mut i = 0
+            while (i < entries.length) {
+                let child = diskUsage(joinPath(path, entries[i]))
+                if (child < 0) { return -1 as I64 }
+                total = total + child
+                i = i + 1
+            }
+            return total
+        }
+    }
+}

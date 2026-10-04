@@ -1,0 +1,82 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+import std.string
+
+fn main() -> Int {
+    let mut decode = false
+    if (process.args.count > 1 and process.args[1].equals("-d")) {
+        decode = true
+    }
+    let mut input = stdin.readAll()
+    if (process.args.count > 1 and !process.args[1].equals("-d")) {
+        input = readFile(process.args[process.args.count - 1])
+    }
+    if (decode) { return decodeInput(input) }
+    print(encodeInput(input))
+    return 0
+}
+
+fn encodeInput(input: String) -> String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let mut out = StringBuilder.new()
+    let mut i = 0
+    while (i < input.length) {
+        let a = input.charAt(i) as Int
+        let mut b = 0
+        let mut c = 0
+        let hasB = i + 1 < input.length
+        let hasC = i + 2 < input.length
+        if (hasB) { b = input.charAt(i + 1) as Int }
+        if (hasC) { c = input.charAt(i + 2) as Int }
+        out.append(alphabet.charAt((a >> 2) as Int).toString())
+        out.append(alphabet.charAt((((a & 3) << 4) | (b >> 4)) as Int).toString())
+        if (hasB) {
+            out.append(alphabet.charAt((((b & 15) << 2) | (c >> 6)) as Int).toString())
+        } else {
+            out.append("=")
+        }
+        if (hasC) {
+            out.append(alphabet.charAt((c & 63) as Int).toString())
+        } else {
+            out.append("=")
+        }
+        i = i + 3
+    }
+    return out.toString()
+}
+
+fn decodeInput(input: String) -> Int {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let compact = input.replace("\n", "").replace("\r", "")
+    let mut out = StringBuilder.new()
+    let mut i = 0
+    while (i < compact.length) {
+        if (i + 3 >= compact.length) { return 1 }
+        let a = base64Value(alphabet, compact.charAt(i) as Int)
+        let b = base64Value(alphabet, compact.charAt(i + 1) as Int)
+        let c = compact.charAt(i + 2) as Int
+        let d = compact.charAt(i + 3) as Int
+        if (a < 0 or b < 0) { return 1 }
+        out.append(strFromScalar((a << 2) | (b >> 4)))
+        if (c != 61) {
+            let cv = base64Value(alphabet, c)
+            if (cv < 0) { return 1 }
+            out.append(strFromScalar(((b & 15) << 4) | (cv >> 2)))
+            if (d != 61) {
+                let dv = base64Value(alphabet, d)
+                if (dv < 0) { return 1 }
+                out.append(strFromScalar(((cv & 3) << 6) | dv))
+            }
+        }
+        i = i + 4
+    }
+    print(out.toString())
+    return 0
+}
+
+fn base64Value(alphabet: String, value: Int) -> Int {
+    if (value == 61) { return 0 }
+    return alphabet.indexOf((value as U8) as Char)
+}

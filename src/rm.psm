@@ -1,0 +1,68 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count == 1) {
+        eprintln("rm: missing operand")
+        return 1
+    }
+    let mut recursive = false
+    let mut force = false
+    let mut first = 1
+    while (first < process.args.count) {
+        let option = process.args[first]
+        if (option == "-r" or option == "-R" or option == "-rf" or option == "-fr" or option == "--recursive") {
+            recursive = true
+            if (option == "-rf" or option == "-fr") { force = true }
+            first = first + 1
+        } else if (option == "-f" or option == "--force") {
+            force = true
+            first = first + 1
+        } else if (option == "--") {
+            first = first + 1
+            break
+        } else {
+            break
+        }
+    }
+    if (first == process.args.count) {
+        if (!force) { eprintln("rm: missing operand") }
+        if (force) { return 0 }
+        return 1
+    }
+    let mut failed = 0
+    let mut i = first
+    while (i < process.args.count) {
+        let path = process.args[i]
+        if (!removePath(path, recursive)) {
+            let exists = fileExists(path) or directoryExists(path)
+            if (!force or exists) {
+                eprintln("rm: cannot remove ".concat(path))
+                failed = 1
+            }
+        }
+        i = i + 1
+    }
+    return failed
+}
+
+fn removePath(path: String, recursive: Bool) -> Bool {
+    let info = metadata(path)
+    match (info) {
+        Option.None => { return false }
+        Option.Some(m) => {
+            if (m.isDirectory) {
+                if (!recursive) { return false }
+                let entries = listDirectory(path)
+                let mut i = 0
+                while (i < entries.length) {
+                    if (!removePath(joinPath(path, entries[i]), true)) { return false }
+                    i = i + 1
+                }
+                return removeDirectory(path)
+            }
+            return deleteFile(path)
+        }
+    }
+}

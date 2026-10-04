@@ -1,0 +1,27 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+
+fn main() -> Int {
+    let mut width = 80
+    let mut input = stdin.readAll()
+    if (process.args.count == 3 and process.args[1].equals("-w")) {
+        let parsed = process.args[2].parseInt()
+        if (parsed == none) { return 1 }
+        width = expect(parsed)
+    } else if (process.args.count > 1) {
+        input = readFile(process.args[1])
+    }
+    for line in input.lines() {
+        let mut offset = 0
+        while (offset < line.length) {
+            let mut size = width
+            if (line.length - offset < width) { size = line.length - offset }
+            println(line.substring(offset, size))
+            offset = offset + size
+        }
+        if (line.length == 0) { println("") }
+    }
+    return 0
+}

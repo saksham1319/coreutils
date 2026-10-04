@@ -1,0 +1,55 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    let mut root = "."
+    let mut wanted = ""
+    let mut wantedType = ""
+    let mut index = 1
+    if (process.args.count > 1) {
+        root = process.args[1]
+        index = 2
+    }
+    while (index < process.args.count) {
+        if (process.args[index].equals("-name") and index + 1 < process.args.count) {
+            wanted = process.args[index + 1]
+            index = index + 2
+        } else if (process.args[index].equals("-type") and index + 1 < process.args.count) {
+            wantedType = process.args[index + 1]
+            index = index + 2
+        } else {
+            index = index + 1
+        }
+    }
+    walk(root, wanted, wantedType)
+    return 0
+}
+
+fn walk(path: String, wanted: String, wantedType: String) {
+    let name = leaf(path)
+    let info = metadata(path)
+    match (info) {
+        Option.Some(value) => {
+            let mut typeMatches = true
+            if (wantedType.equals("f")) { typeMatches = value.isFile }
+            if (wantedType.equals("d")) { typeMatches = value.isDirectory }
+            if ((wanted.isEmpty or name.equals(wanted)) and typeMatches) { println(path) }
+            if (value.isDirectory) {
+                let entries = listDirectory(path)
+                let mut index = 0
+                while (index < entries.length) {
+                    walk(joinPath(path, entries[index]), wanted, wantedType)
+                    index = index + 1
+                }
+            }
+        }
+        Option.None => {}
+    }
+}
+
+fn leaf(path: String) -> String {
+    let slash = path.lastIndexOf("/")
+    if (slash < 0) { return path }
+    return path.substring(slash + 1, path.length - slash - 1)
+}

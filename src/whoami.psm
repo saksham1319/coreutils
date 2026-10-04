@@ -1,0 +1,16 @@
+import std.io
+import std.string
+import std.process
+
+extern fn getuid() -> Int
+extern fn proc_user_name(uid: Int) -> String produce(free)
+
+fn main() -> Int {
+    let name = proc_user_name(getuid())
+    if (name.length == 0) {
+        eprintln("whoami: cannot resolve current user")
+        return 1
+    }
+    println(name)
+    return 0
+}

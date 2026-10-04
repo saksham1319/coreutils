@@ -1,0 +1,7 @@
+import std.io
+import std.fs
+
+fn main() -> Int {
+    println(currentDirectory())
+    return 0
+}

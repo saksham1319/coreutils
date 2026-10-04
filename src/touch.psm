@@ -1,0 +1,28 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count == 1) {
+        eprintln("touch: missing file operand")
+        return 1
+    }
+
+    let mut i = 1
+    let mut failed = 0
+
+    while (i < process.args.count) {
+        let path = process.args[i]
+
+        if (!fileExists(path)) {
+            if (!writeFile(path, "")) {
+                eprintln("touch: cannot touch ".concat(path))
+                failed = 1
+            }
+        }
+
+        i = i + 1
+    }
+
+    return failed
+}

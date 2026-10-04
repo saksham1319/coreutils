@@ -1,0 +1,51 @@
+import std.io
+import std.fs
+import std.process
+
+extern fn chmod(path: String borrow, mode: Int) -> Int
+
+fn main() -> Int {
+    if (process.args.count < 3) {
+        eprintln("install: usage: install [-m MODE] SOURCE DEST")
+        return 1
+    }
+    let mut mode = 493
+    let mut first = 1
+    if (process.args[1] == "-m") {
+        if (process.args.count < 4) {
+            eprintln("install: missing mode or operand")
+            return 1
+        }
+        let parsed = process.args[2].parseInt(8)
+        if (parsed == none) {
+            eprintln("install: invalid mode")
+            return 1
+        }
+        mode = expect(parsed)
+        first = 3
+    }
+    if (process.args.count - first != 2) {
+        eprintln("install: usage: install [-m MODE] SOURCE DEST")
+        return 1
+    }
+    let source = process.args[first]
+    let destination = process.args[first + 1]
+    let content = tryReadFile(source)
+    match (content) {
+        Option.None => {
+            eprintln("install: cannot read ".concat(source))
+            return 1
+        }
+        Option.Some(data) => {
+            if (!writeFile(destination, data)) {
+                eprintln("install: cannot write ".concat(destination))
+                return 1
+            }
+        }
+    }
+    if (chmod(destination, mode) != 0) {
+        eprintln("install: cannot set mode on ".concat(destination))
+        return 1
+    }
+    return 0
+}

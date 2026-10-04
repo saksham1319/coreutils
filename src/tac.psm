@@ -1,0 +1,14 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+import std.vec
+
+fn main() -> Int {
+    let mut text = stdin.readAll()
+    if (process.args.count > 1) { text = readFile(process.args[1]) }
+    let mut lines = text.lines()
+    lines.reverse()
+    for line in lines { println(line) }
+    return 0
+}

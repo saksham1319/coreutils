@@ -1,0 +1,14 @@
+import std.io
+import std.string
+
+extern fn proc_login_name() -> String produce(free)
+
+fn main() -> Int {
+    let name = proc_login_name()
+    if (name.length == 0) {
+        eprintln("logname: no login name")
+        return 1
+    }
+    println(name)
+    return 0
+}

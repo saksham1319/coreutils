@@ -1,0 +1,21 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+
+fn main() -> Int {
+    let mut input = stdin.readAll()
+    if (process.args.count > 1) { input = readFile(process.args[1]) }
+    for line in input.lines() {
+        let mut leading = 0
+        while (leading < line.length and line.charAt(leading) == ' ') {
+            leading = leading + 1
+        }
+        let tabs = leading / 8
+        let spaces = leading % 8
+        print("\t".repeat(tabs))
+        print(" ".repeat(spaces))
+        println(line.substring(leading, line.length - leading))
+    }
+    return 0
+}

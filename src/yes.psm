@@ -1,0 +1,9 @@
+import std.io
+import std.process
+
+fn main() -> Int {
+    let mut value = "y"
+    if (process.args.count > 1) { value = process.args[1] }
+    while (true) { println(value) }
+    return 0
+}

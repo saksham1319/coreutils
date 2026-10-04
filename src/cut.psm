@@ -1,0 +1,55 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("cut: expected a file")
+        return 1
+    }
+    let mut delimiter = '\t'
+    let mut index = 1
+    let mut fieldsSpec = "1"
+    while (index < process.args.count) {
+        if (process.args[index].equals("-d") and index + 1 < process.args.count) {
+            delimiter = process.args[index + 1].charAt(0)
+            index = index + 2
+        } else if (process.args[index].equals("-f") and index + 1 < process.args.count) {
+            fieldsSpec = process.args[index + 1]
+            index = index + 2
+        } else {
+            break
+        }
+    }
+    let mut text = stdin.readAll()
+    if (process.args.count > index) { text = readFile(process.args[index]) }
+    for line in text.lines() {
+        let fields = line.split(delimiter)
+        let selections = fieldsSpec.split(',')
+        let mut selected = ""
+        let mut fieldIndex = 0
+        for selection in selections {
+            let dash = selection.indexOf('-')
+            let mut first = selection.parseInt()
+            if (first == none) { continue }
+            let mut start = expect(first)
+            let mut finish = start
+            if (dash >= 0) {
+                let parsedFinish = selection.substring(dash + 1, selection.length - dash - 1).parseInt()
+                if (parsedFinish == none) { continue }
+                finish = expect(parsedFinish)
+            }
+            while (start <= finish and start <= fields.length) {
+                if (start > 0) {
+                    if (selected.length > 0) { selected = selected + delimiter.toString() }
+                    selected = selected + fields[start - 1]
+                    fieldIndex = fieldIndex + 1
+                }
+                start = start + 1
+            }
+        }
+        if (fieldIndex > 0) { println(selected) }
+    }
+    return 0
+}

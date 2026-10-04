@@ -1,0 +1,21 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("realpath: usage: realpath PATH")
+        return 1
+    }
+    let resolved = realPath(process.args[1])
+    match (resolved) {
+        Option.Some(value) => {
+            println(value)
+            return 0
+        }
+        Option.None => {
+            eprintln("realpath: ".concat(process.args[1]).concat(": no such file or directory"))
+            return 1
+        }
+    }
+}

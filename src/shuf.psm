@@ -1,0 +1,49 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+import std.string
+import std.time
+import std.vec
+
+fn main() -> Int {
+    let mut limit = -1
+    let mut fileIndex = 1
+    if (process.args.count > 2 and process.args[1].equals("-n")) {
+        let parsed = process.args[2].parseInt()
+        if (parsed == none) {
+            eprintln("shuf: invalid line count")
+            return 1
+        }
+        limit = expect(parsed)
+        fileIndex = 3
+    }
+    if (process.args.count > fileIndex + 1) {
+        eprintln("shuf: usage: shuf [-n COUNT] [FILE]")
+        return 1
+    }
+    let mut input = stdin.readAll()
+    if (process.args.count == fileIndex + 1) {
+        input = readFile(process.args[fileIndex])
+    }
+    let mut lines: Vec<String> = input.lines()
+    if (lines.length == 0) { return 0 }
+    let mut seed = unixTime().asSeconds as I64
+    let mut i = lines.length - 1
+    while (i > 0) {
+        seed = seed * 1103515245 + 12345
+        let j = ((seed & 2147483647) % (i + 1) as I64) as Int
+        lines.swap(i, j)
+        i = i - 1
+    }
+    let mut out = StringBuilder.new()
+    i = 0
+    let mut outputCount = lines.length
+    if (limit >= 0 and limit < outputCount) { outputCount = limit }
+    while (i < outputCount) {
+        out.appendLine(lines[i])
+        i = i + 1
+    }
+    print(out.toString())
+    return 0
+}

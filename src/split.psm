@@ -1,0 +1,42 @@
+import std.io
+import std.fs
+import std.process
+import std.string
+
+fn main() -> Int {
+    if (process.args.count < 2 or process.args.count > 4) {
+        eprintln("split: usage: split [-l LINES] FILE")
+        return 1
+    }
+    let mut linesPerFile = 1000
+    let mut path = process.args[1]
+    if (process.args.count == 4) {
+        if (!process.args[1].equals("-l")) {
+            eprintln("split: expected -l")
+            return 1
+        }
+        let count = process.args[2].parseInt()
+        if (count == none) { return 1 }
+        linesPerFile = expect(count)
+        path = process.args[3]
+    }
+    let text = readFile(path)
+    let lines = text.lines()
+    let mut fileIndex = 0
+    let mut offset = 0
+    while (offset < lines.length) {
+        let mut content = ""
+        let mut n = 0
+        while (n < linesPerFile and offset + n < lines.length) {
+            content = content.concat(lines[offset + n]).concat("\n")
+            n = n + 1
+        }
+        let first = strFromScalar(97 + (fileIndex / 26))
+        let second = strFromScalar(97 + (fileIndex % 26))
+        let suffix = first.concat(second)
+        if (!writeFile("x".concat(suffix), content)) { return 1 }
+        fileIndex = fileIndex + 1
+        offset = offset + n
+    }
+    return 0
+}

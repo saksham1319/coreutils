@@ -1,0 +1,24 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("which: usage: which COMMAND")
+        return 1
+    }
+    let path = process.env("PATH")
+    match (path) {
+        Option.Some(value) => {
+            for directory in value.split(":") {
+                let candidate = joinPath(directory, process.args[1])
+                if (fileExists(candidate)) {
+                    println(candidate)
+                    return 0
+                }
+            }
+        }
+        Option.None => {}
+    }
+    return 1
+}

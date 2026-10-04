@@ -1,0 +1,17 @@
+import std.io
+import std.process
+
+extern fn kill(pid: Int, signal: Int) -> Int
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("kill: usage: kill PID")
+        return 1
+    }
+    let pid = process.args[1].parseInt()
+    if (pid == none or kill(expect(pid), 15) != 0) {
+        eprintln("kill: failed")
+        return 1
+    }
+    return 0
+}

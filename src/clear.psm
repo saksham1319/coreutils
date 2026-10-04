@@ -1,0 +1,6 @@
+import std.io
+
+fn main() -> Int {
+    print("\u{1B}[H\u{1B}[2J")
+    return 0
+}

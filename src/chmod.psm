@@ -1,0 +1,26 @@
+import std.io
+import std.process
+
+extern fn chmod(path: String borrow, mode: Int) -> Int
+
+fn main() -> Int {
+    if (process.args.count < 3) {
+        eprintln("chmod: usage: chmod MODE FILE...")
+        return 1
+    }
+    let mode = process.args[1].parseInt(8)
+    if (mode == none) {
+        eprintln("chmod: invalid mode")
+        return 1
+    }
+    let mut failed = 0
+    let mut i = 2
+    while (i < process.args.count) {
+        if (chmod(process.args[i], expect(mode)) != 0) {
+            eprintln("chmod: cannot change ".concat(process.args[i]))
+            failed = 1
+        }
+        i = i + 1
+    }
+    return failed
+}

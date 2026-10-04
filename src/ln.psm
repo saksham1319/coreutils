@@ -1,0 +1,33 @@
+import std.io
+import std.fs
+import std.process
+
+extern fn link(from: String borrow, to: String borrow) -> Int
+
+fn main() -> Int {
+    if (process.args.count < 3) {
+        eprintln("ln: usage: ln SOURCE DEST")
+        return 1
+    }
+    let mut symbolic = false
+    let mut first = 1
+    if (process.args[1] == "-s" or process.args[1] == "--symbolic") {
+        symbolic = true
+        first = 2
+    }
+    if (process.args.count - first != 2) {
+        eprintln("ln: usage: ln [-s] SOURCE DEST")
+        return 1
+    }
+    let mut ok = false
+    if (symbolic) {
+        ok = createSymbolicLink(process.args[first], process.args[first + 1])
+    } else {
+        ok = link(process.args[first], process.args[first + 1]) == 0
+    }
+    if (!ok) {
+        eprintln("ln: cannot create link")
+        return 1
+    }
+    return 0
+}

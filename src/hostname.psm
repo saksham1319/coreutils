@@ -1,0 +1,17 @@
+import std.io
+import std.process
+
+extern fn fs_hostname() -> String produce(free)
+
+fn main() -> Int {
+    if (process.args.count > 2) {
+        eprintln("hostname: usage: hostname")
+        return 1
+    }
+    if (process.args.count == 2) {
+        eprintln("hostname: setting the hostname is not supported")
+        return 1
+    }
+    println(fs_hostname())
+    return 0
+}

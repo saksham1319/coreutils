@@ -1,0 +1,17 @@
+import std.io
+import std.process
+import std.time
+
+fn main() -> Int {
+    if (process.args.count != 2) {
+        eprintln("sleep: expected seconds")
+        return 1
+    }
+    let seconds = process.args[1].parseInt()
+    if (seconds == none) {
+        eprintln("sleep: invalid duration")
+        return 1
+    }
+    sleep(Duration.fromSeconds(expect(seconds) as I64))
+    return 0
+}

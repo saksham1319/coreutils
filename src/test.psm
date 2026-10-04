@@ -1,0 +1,139 @@
+import std.io
+import std.fs
+import std.process
+import std.string
+
+fn main() -> Int {
+    let count = process.args.count - 1
+    let mut actualCount = count
+    if (count > 0 and process.args[count].equals("]")) {
+        actualCount = count - 1
+    }
+    return testArguments(actualCount)
+}
+
+fn testArguments(count: Int) -> Int {
+    if (count == 0) { return 1 }
+    if (count == 1) {
+        if (process.args[1].isNotEmpty) { return 0 }
+        return 1
+    }
+    if (count == 2) {
+        let op = process.args[1]
+        let value = process.args[2]
+        if (op.equals("!")) {
+            if (value.isEmpty) { return 0 }
+            return 1
+        }
+        if (op.equals("-n")) { return ifNonEmpty(value) }
+        if (op.equals("-z")) { return ifEmpty(value) }
+        if (op.equals("-e")) { return ifExists(value) }
+        if (op.equals("-f")) { return ifFile(value) }
+        if (op.equals("-d")) { return ifDirectory(value) }
+    }
+    if (count == 3) {
+        if (process.args[1].equals("!")) {
+            return invertUnary(process.args[2], process.args[3])
+        }
+        if (process.args[2].equals("-a")) {
+            if (testArgumentsAt(1, 1) == 0 and testArgumentsAt(3, 1) == 0) { return 0 }
+            return 1
+        }
+        if (process.args[2].equals("-o")) {
+            if (testArgumentsAt(1, 1) == 0 or testArgumentsAt(3, 1) == 0) { return 0 }
+            return 1
+        }
+        let op = process.args[2]
+        if (op.equals("=") or op.equals("==")) {
+            return ifEqual(process.args[1], process.args[3])
+        }
+
+        if (op.equals("!=")) {
+            return ifNotEqual(process.args[1], process.args[3])
+        }
+        if (op.equals("-eq") or op.equals("-ne") or op.equals("-lt") or
+        op.equals("-le") or op.equals("-gt") or op.equals("-ge")) {
+            return compareIntegers(process.args[1], op, process.args[3])
+        }
+    }
+    return 1
+}
+
+fn invertUnary(op: String, value: String) -> Int {
+    let result = testUnary(op, value)
+    if (result == 0) { return 1 }
+    if (result == 1) { return 0 }
+    return result
+}
+
+fn testArgumentsAt(index: Int, count: Int) -> Int {
+    if (count != 1) { return 1 }
+    let value = process.args[index]
+    if (value.isNotEmpty) { return 0 }
+    return 1
+}
+
+fn testUnary(op: String, value: String) -> Int {
+    if (op.equals("-n")) { return ifNonEmpty(value) }
+    if (op.equals("-z")) { return ifEmpty(value) }
+    if (op.equals("-e")) { return ifExists(value) }
+    if (op.equals("-f")) { return ifFile(value) }
+    if (op.equals("-d")) { return ifDirectory(value) }
+    return 1
+}
+
+fn ifNonEmpty(value: String) -> Int {
+    if (value.isNotEmpty) { return 0 }
+    return 1
+}
+
+fn ifEmpty(value: String) -> Int {
+    if (value.isEmpty) { return 0 }
+    return 1
+}
+
+fn ifEqual(left: String, right: String) -> Int {
+    if (left.equals(right)) { return 0 }
+    return 1
+}
+
+fn ifNotEqual(left: String, right: String) -> Int {
+    if (!left.equals(right)) { return 0 }
+    return 1
+}
+
+fn ifExists(path: String) -> Int {
+    if (fileExists(path) or directoryExists(path)) { return 0 }
+    return 1
+}
+
+fn ifFile(path: String) -> Int {
+    let info = metadata(path)
+    match (info) {
+        Option.Some(value) => {
+            if (value.isFile) { return 0 }
+            return 1
+        }
+        Option.None => { return 1 }
+    }
+}
+
+fn ifDirectory(path: String) -> Int {
+    if (directoryExists(path)) { return 0 }
+    return 1
+}
+
+fn compareIntegers(left: String, op: String, right: String) -> Int {
+    let leftValue = left.parseInt(10)
+    let rightValue = right.parseInt(10)
+    if (leftValue == none or rightValue == none) { return 2 }
+    let a = expect(leftValue)
+    let b = expect(rightValue)
+    if (op.equals("-eq") and a == b) { return 0 }
+    if (op.equals("-ne") and a != b) { return 0 }
+    if (op.equals("-lt") and a < b) { return 0 }
+    if (op.equals("-le") and a <= b) { return 0 }
+    if (op.equals("-gt") and a > b) { return 0 }
+    if (op.equals("-ge") and a >= b) { return 0 }
+    return 1
+}

@@ -1,0 +1,16 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count < 2) {
+        eprintln("dirname: expected path")
+        return 1
+    }
+    let mut index = 1
+    while (index < process.args.count) {
+        println(directoryOf(process.args[index]))
+        index = index + 1
+    }
+    return 0
+}

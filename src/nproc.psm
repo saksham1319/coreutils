@@ -1,0 +1,18 @@
+import std.io
+import std.process
+
+extern fn sysconf(name: Int) -> I64
+
+fn main() -> Int {
+    if (process.args.count > 1) {
+        eprintln("nproc: usage: nproc")
+        return 1
+    }
+    let count = sysconf(58)
+    if (count < 1) {
+        println(1)
+        return 0
+    }
+    println(count)
+    return 0
+}

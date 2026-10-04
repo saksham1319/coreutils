@@ -1,0 +1,26 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+
+fn main() -> Int {
+    let mut input = stdin.readAll()
+    if (process.args.count > 1) { input = readFile(process.args[1]) }
+    let mut output = ""
+    for line in input.lines() {
+        let mut column = 0
+        for c in line.chars() {
+            if (c == '\t') {
+                let spaces = 8 - (column % 8)
+                output = output.concat(" ".repeat(spaces))
+                column = column + spaces
+            } else {
+                output = output.concat(c.toString())
+                column = column + 1
+            }
+        }
+        output = output.concat("\n")
+    }
+    print(output)
+    return 0
+}

@@ -1,0 +1,41 @@
+import std.io
+import std.fs
+import std.process
+import std.input
+
+fn main() -> Int {
+    let mut text = stdin.readAll()
+    let mut limit = 10
+    let mut index = 1
+    if (process.args.count > 1 and process.args[1].equals("-n")) {
+        let parsed = process.args[2].parseInt()
+        if (parsed == none) { return 1 }
+        limit = expect(parsed)
+        index = 3
+    }
+    let fileCount = process.args.count - index
+    if (fileCount > 0) {
+        let mut fileIndex = index
+        while (fileIndex < process.args.count) {
+            if (fileCount > 1) {
+                println("==> " + process.args[fileIndex] + " <==")
+            }
+            printTail(readFile(process.args[fileIndex]), limit)
+            fileIndex = fileIndex + 1
+        }
+        return 0
+    }
+    printTail(text, limit)
+    return 0
+}
+
+fn printTail(text: String, limit: Int) {
+    let lines = text.lines()
+    let mut start = 0
+    if (lines.length > limit) { start = lines.length - limit }
+    let mut i = start
+    while (i < lines.length) {
+        println(lines[i])
+        i = i + 1
+    }
+}

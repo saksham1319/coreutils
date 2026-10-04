@@ -1,0 +1,25 @@
+import std.io
+import std.fs
+import std.process
+import std.string
+import std.input
+
+fn main() -> Int {
+    let mut text = stdin.readAll()
+    let mut index = 1
+    let mut mode = "lines"
+    while (index < process.args.count and process.args[index].startsWith("-")) {
+        let option = process.args[index]
+        if (option.equals("-l")) { mode = "lines" }
+        if (option.equals("-w")) { mode = "words" }
+        if (option.equals("-c")) { mode = "bytes" }
+        if (option.equals("-m")) { mode = "chars" }
+        index = index + 1
+    }
+    if (process.args.count > index) { text = readFile(process.args[index]) }
+    if (mode.equals("lines")) { println(text.lines().length) }
+    if (mode.equals("words")) { println(text.splitWhitespace().length) }
+    if (mode.equals("bytes")) { println(text.length) }
+    if (mode.equals("chars")) { println(text.length) }
+    return 0
+}

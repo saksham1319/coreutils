@@ -1,0 +1,28 @@
+import std.io
+import std.fs
+import std.input
+import std.process
+
+fn main() -> Int {
+    let mut input = stdin.readAll()
+    let mut path = "-"
+    if (process.args.count > 1) {
+        path = process.args[1]
+        input = readFile(path)
+    }
+    let mut crc = 0 as U64
+    for byte in input {
+        crc = crc ^ (byte as U64)
+        let mut bit = 0
+        while (bit < 8) {
+            if ((crc & 1) != 0) {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+            bit = bit + 1
+        }
+    }
+    println(crc.toString() + " " + input.length.toString() + " " + path)
+    return 0
+}

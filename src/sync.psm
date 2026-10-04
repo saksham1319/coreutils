@@ -1,0 +1,8 @@
+import std.io
+
+extern fn sync()
+
+fn main() -> Int {
+    sync()
+    return 0
+}

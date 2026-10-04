@@ -1,0 +1,42 @@
+import std.io
+import std.fs
+import std.process
+
+fn main() -> Int {
+    if (process.args.count == 1) {
+        eprintln("rmdir: missing operand")
+        return 1
+    }
+
+    let mut parents = false
+    let mut i = 1
+    if (process.args[1].equals("-p")) {
+        parents = true
+        i = 2
+    }
+    let mut failed = 0
+
+    while (i < process.args.count) {
+        let path = process.args[i]
+
+        let displayPath = path.concat("")
+        let removed = removeDirectory(path)
+        if (removed and parents) {
+            let mut parent = path
+            let mut slash = parent.lastIndexOf("/")
+            while (slash > 0) {
+                parent = parent.substring(0, slash)
+                if (!removeDirectory(parent)) { break }
+                slash = parent.lastIndexOf("/")
+            }
+        }
+        if (!removed) {
+            eprintln("rmdir: failed to remove ".concat(displayPath))
+            failed = 1
+        }
+
+        i = i + 1
+    }
+
+    return failed
+}
