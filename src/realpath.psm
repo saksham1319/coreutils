@@ -8,14 +8,11 @@ fn main() -> Int {
         return 1
     }
     let resolved = realPath(process.args[1])
-    match (resolved) {
-        Option.Some(value) => {
+    if let value = resolved {
             println(value)
             return 0
-        }
-        Option.None => {
+        } else {
             eprintln("realpath: ".concat(process.args[1]).concat(": no such file or directory"))
             return 1
         }
-    }
 }

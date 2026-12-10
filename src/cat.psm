@@ -1,76 +1,448 @@
+import core.i18n
 import std.io
 import std.fs
 import std.process
-import std.input
 import std.string
+import std.mem
+import std.platform
+import std.core.vec
 
-fn main() -> Int {
-    let mut number = false
-    let mut nonblank = false
-    let mut squeeze = false
-    let mut i = 1
-    while (i < process.args.count and process.args[i].startsWith("-")) {
-        if (process.args[i].equals("-n")) { number = true }
-        if (process.args[i].equals("-b")) {
-            number = true
-            nonblank = true
-        }
-        if (process.args[i].equals("-s")) { squeeze = true }
-        i = i + 1
+// The unadorned path copies bytes directly: text input APIs stop at NUL and
+// cannot implement cat for arbitrary files or pipes.
+private extern fn open(path: String borrow, flags: Int) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn perror(prefix: String borrow)
+private extern fn fstat(fd: Int, statBuffer: Usize) -> Int
+private extern fn lseek(fd: Int, offset: I64, origin: Int) -> I64
+private extern fn fcntl(fd: Int, command: Int) -> Int
+
+macos {
+    private extern fn __error() -> Ptr<Int>
+    fn currentErrno() -> Int { return __error().load() }
+}
+linux {
+    private extern fn __errno_location() -> Ptr<Int>
+    fn currentErrno() -> Int { return __errno_location().load() }
+}
+
+// GNU cat must not read a regular file that is also its output. Besides
+// corrupting the file, an append-mode self-copy otherwise never reaches EOF.
+fn inputIsOutput(fd: Int) -> Bool {
+    let output = Buffer.new(256)
+    let input = Buffer.new(256)
+    if (fstat(1, output.address) != 0 or fstat(fd, input.address) != 0) { return false }
+    let mut same = false
+    let mut appendFlag = 0
+    macos {
+        if (((output.readU16LE(4) as Int) & 61440) != 32768) { return false }
+        same = output.readU32LE(0) == input.readU32LE(0) and output.readU64LE(8) == input.readU64LE(8)
+        appendFlag = 8
     }
+    linux {
+        let mut modeOffset = 16
+        if (platform.architecture == Architecture.X86_64) { modeOffset = 24 }
+        if (((output.readU32LE(modeOffset) as Int) & 61440) != 32768) { return false }
+        same = output.readU64LE(0) == input.readU64LE(0) and output.readU64LE(8) == input.readU64LE(8)
+        appendFlag = 1024
+    }
+    if (same == false) { return false }
+    let inputPosition = lseek(fd, 0 as I64, 1)
+    if (inputPosition < 0) { return false }
+    let flags = fcntl(1, 3)
+    let mut origin = 1
+    if (flags >= 0 and (flags & appendFlag) != 0) { origin = 2 }
+    let outputPosition = lseek(1, 0 as I64, origin)
+    return inputPosition < outputPosition
+}
+
+fn copyDescriptor(fd: Int) -> Int {
+    let buffer = Buffer.new(65536)
+    loop {
+        let n = read(fd, buffer.address, 65536)
+        if (n == 0) { return 0 }
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            return 1
+        }
+        let mut written: I64 = 0
+        while (written < n) {
+            let out = write(1, buffer.address + (written as Usize), (n - written) as Usize)
+            if (out < 0) {
+                if (currentErrno() == 4) { continue }
+                return 2
+            }
+            if (out == 0) { return 2 }
+            written = written + out
+        }
+    }
+}
+
+fn catRaw(operands: Vec<String>) -> Int {
+    let writePrefix = process.args[0].concat(": ", translate("write error"))
     let mut failed = 0
-    if (i == process.args.count) {
-        let data = stdin.readAll()
-        if (number) { printNumbered(data, nonblank, squeeze) }
-        else if (squeeze) { printSqueezed(data) }
-        else { print(data) }
+    let mut i = 0
+    if (operands.length == 0) {
+        if (inputIsOutput(0)) {
+            eprintln(process.args[0].concat(": -: ", translate("input file is output file")))
+            return 1
+        }
+        let inputPrefix = process.args[0].concat(": -")
+        let result = copyDescriptor(0)
+        if (result != 0) {
+            if (result == 2) { perror(writePrefix) }
+            else { perror(inputPrefix) }
+            return 1
+        }
         return 0
     }
-    while (i < process.args.count) {
-        let path = process.args[i]
-        let content = tryReadFile(path)
-
-        match (content) {
-            Option.Some(data) => {
-                if (number) { printNumbered(data, nonblank, squeeze) }
-                else if (squeeze) { printSqueezed(data) }
-                else { print(data) }
-            }
-            Option.None => {
-                eprintln("cat: cannot open ".concat(path))
+    while (i < operands.length) {
+        let path = operands[i]
+        let prefix = process.args[0].concat(": ", path)
+        let mut fd = 0
+        if (path != "-") { fd = open(path, 0) }
+        if (fd < 0) {
+            perror(prefix)
+            failed = 1
+        } else if (inputIsOutput(fd)) {
+            eprintln(prefix.concat(": ", translate("input file is output file")))
+            if (path != "-") { close(fd) }
+            failed = 1
+        } else {
+            let result = copyDescriptor(fd)
+            if (result != 0) {
+                if (result == 2) { perror(writePrefix) }
+                else { perror(prefix) }
                 failed = 1
             }
+            if (path != "-") { close(fd) }
+            if (result == 2) { return 1 }
         }
         i = i + 1
     }
-
     return failed
 }
 
-fn printNumbered(text: String, nonblank: Bool, squeeze: Bool) {
-    let mut lineNumber = 1
-    let mut previousBlank = false
-    for line in text.lines() {
-        let blank = line.isEmpty
-        if (squeeze and blank and previousBlank) { continue }
-        if (!nonblank or !blank) {
-            print(lineNumber)
-            print(" ")
-            println(line)
-            lineNumber = lineNumber + 1
-        } else {
-            println("")
+struct CatOutput {
+    buffer: Buffer,
+    used: Int,
+    line: I64,
+    atStart: Bool,
+    blankLines: Int,
+    number: Bool,
+    nonblank: Bool,
+    squeeze: Bool,
+    showEnds: Bool,
+    showTabs: Bool,
+    showNonprinting: Bool,
+    pendingCR: Bool,
+}
+
+fn flushOutput(inout state: CatOutput) -> Bool {
+    let mut written = 0
+    while (written < state.used) {
+        let n = write(1, state.buffer.address + (written as Usize), (state.used - written) as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            return false
         }
-        previousBlank = blank
+        if (n == 0) { return false }
+        written = written + (n as Int)
+    }
+    state.used = 0
+    return true
+}
+
+fn appendByte(inout state: CatOutput, value: Int) -> Bool {
+    if (state.used == state.buffer.length) {
+        if (flushOutput(state) == false) { return false }
+    }
+    state.buffer.writeU8(state.used, value as U8)
+    state.used = state.used + 1
+    return true
+}
+
+fn appendNumber(inout state: CatOutput) -> Bool {
+    let digits = state.line.toString()
+    let mut padding = 6 - digits.length
+    while (padding > 0) {
+        if (appendByte(state, 32) == false) { return false }
+        padding = padding - 1
+    }
+    let mut i = 0
+    while (i < digits.length) {
+        if (appendByte(state, digits.charAt(i) as Int) == false) { return false }
+        i = i + 1
+    }
+    if (appendByte(state, 9) == false) { return false }
+    state.line = state.line + 1
+    return true
+}
+
+fn appendVisible(inout state: CatOutput, byte: Int) -> Bool {
+    if (byte == 10) {
+        if (state.showEnds and appendByte(state, 36) == false) { return false }
+        return appendByte(state, 10)
+    }
+    if (byte == 9) {
+        if (state.showTabs) {
+            if (appendByte(state, 94) == false) { return false }
+            return appendByte(state, 73)
+        }
+        return appendByte(state, byte)
+    }
+    let mut value = byte
+    if (state.showNonprinting and value >= 128) {
+        if (appendByte(state, 77) == false) { return false }
+        if (appendByte(state, 45) == false) { return false }
+        value = value - 128
+    }
+    if (state.showNonprinting and (value < 32 or value == 127)) {
+        if (appendByte(state, 94) == false) { return false }
+        if (value == 127) { return appendByte(state, 63) }
+        return appendByte(state, value + 64)
+    }
+    return appendByte(state, value)
+}
+
+// 0 success, 1 read failure, 2 write failure.
+fn transformDescriptor(fd: Int, inout state: CatOutput) -> Int {
+    let buffer = Buffer.new(65536)
+    loop {
+        let n = read(fd, buffer.address, 65536)
+        if (n == 0) { return 0 }
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            return 1
+        }
+        let mut i = 0
+        while ((i as I64) < n) {
+            let byte = buffer.readU8(i) as Int
+            i = i + 1
+            if (state.pendingCR) {
+                if (byte == 10) {
+                    if (appendByte(state, 94) == false or appendByte(state, 77) == false) { return 2 }
+                } else {
+                    if (appendByte(state, 13) == false) { return 2 }
+                }
+                state.pendingCR = false
+            }
+            if (state.atStart and byte == 10) {
+                state.blankLines = state.blankLines + 1
+                if (state.squeeze and state.blankLines > 1) { continue }
+            } else if (state.atStart) {
+                state.blankLines = 0
+            }
+            if (state.atStart and state.number and (state.nonblank == false or byte != 10)) {
+                if (appendNumber(state) == false) { return 2 }
+            }
+            if (byte == 13 and state.showEnds and state.showNonprinting == false) {
+                state.pendingCR = true
+            } else {
+                if (appendVisible(state, byte) == false) { return 2 }
+            }
+            state.atStart = byte == 10
+        }
     }
 }
 
-fn printSqueezed(text: String) {
-    let mut previousBlank = false
-    for line in text.lines() {
-        let blank = line.isEmpty
-        if (blank and previousBlank) { continue }
-        println(line)
-        previousBlank = blank
+fn catFormatted(operands: Vec<String>, number: Bool, nonblank: Bool, squeeze: Bool,
+                showEnds: Bool, showTabs: Bool, showNonprinting: Bool) -> Int {
+    let writePrefix = process.args[0].concat(": ", translate("write error"))
+    let mut state = CatOutput {
+        buffer: Buffer.new(65536), used: 0, line: 1 as I64,
+        atStart: true, blankLines: 0,
+        number: number, nonblank: nonblank, squeeze: squeeze,
+        showEnds: showEnds, showTabs: showTabs, showNonprinting: showNonprinting,
+        pendingCR: false,
     }
+    let mut failed = 0
+    let mut i = 0
+    let mut firstStdin = operands.length == 0
+    while (firstStdin or i < operands.length) {
+        let mut path = "-"
+        if (firstStdin == false) { path = operands[i] }
+        let prefix = process.args[0].concat(": ", path)
+        let mut fd = 0
+        if (path != "-") { fd = open(path, 0) }
+        if (fd < 0) {
+            perror(prefix)
+            failed = 1
+        } else if (inputIsOutput(fd)) {
+            eprintln(prefix.concat(": ", translate("input file is output file")))
+            if (path != "-") { close(fd) }
+            failed = 1
+        } else {
+            let result = transformDescriptor(fd, state)
+            if (result != 0) {
+                if (result == 2) { perror(writePrefix) }
+                else { perror(prefix) }
+                failed = 1
+            }
+            if (path != "-") { close(fd) }
+            if (result == 2) { return 1 }
+        }
+        if (firstStdin) { firstStdin = false }
+        else { i = i + 1 }
+    }
+    if (state.pendingCR and appendByte(state, 13) == false) {
+        perror(writePrefix)
+        return 1
+    }
+    if (flushOutput(state) == false) {
+        perror(writePrefix)
+        return 1
+    }
+    return failed
+}
+
+private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
+
+fn writeCatMessage(message: String) -> Int {
+    let prefix = process.args[0].concat(": ", translate("write error"))
+    if (proc_write(1, message, message.length) == message.length) { return 0 }
+    perror(prefix)
+    return 1
+}
+
+fn catUsage() -> Int {
+    let name = process.args[0]
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), name)
+        .concat(translate("Concatenate FILE(s) to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("  -A, --show-all           equivalent to -vET\n"))
+        .concat(translate("  -b, --number-nonblank    number nonempty output lines, overrides -n\n"))
+        .concat(translate("  -e                       equivalent to -vE\n"))
+        .concat(translate("  -E, --show-ends          display $ or ^M$ at end of each line\n"))
+        .concat(translate("  -n, --number             number all output lines\n"))
+        .concat(translate("  -s, --squeeze-blank      suppress repeated empty output lines\n"))
+        .concat(translate("  -t                       equivalent to -vT\n"))
+        .concat(translate("  -T, --show-tabs          display TAB characters as ^I\n"))
+        .concat(translate("  -u                       (ignored)\n"))
+        .concat(translate("  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(formatTwo(translate("\nExamples:\n  %s f - g  Output f's contents, then standard input, then g's contents.\n  %s        Copy standard input to standard output.\n"), name, name))
+        .concat("\n", formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
+        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
+        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
+        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", "cat"))
+        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), "cat", translate(" invocation")))
+    return writeCatMessage(message)
+}
+
+fn catVersion() -> Int {
+    let message = "cat (Prismio coreutils) 0.1.0\n"
+        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
+        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
+        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
+        .concat(formatTwo(translate("Written by %s and %s.\n"), "Torbjorn Granlund", "Richard M. Stallman"))
+    return writeCatMessage(message)
+}
+
+fn catTryHelp() {
+    eprint(formatOne(translate("Try '%s --help' for more information.\n"), process.args[0]))
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut number = false
+    let mut nonblank = false
+    let mut squeeze = false
+    let mut showEnds = false
+    let mut showTabs = false
+    let mut showNonprinting = false
+    let mut i = 1
+    let mut operands: Vec<String> = []
+    let mut options = true
+    let mut stopAtOperand = false
+    if let value = process.env("POSIXLY_CORRECT") { stopAtOperand = true }
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (options and arg == "--") {
+            options = false
+            i = i + 1
+            continue
+        }
+        if (options == false or arg == "-" or arg.startsWith("-") == false) {
+            operands.push(arg.clone())
+            if (stopAtOperand) { options = false }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let equal = arg.indexOf("=")
+            let mut optionEnd = arg.length
+            if (equal >= 0) { optionEnd = equal }
+            let key = arg.substring(2, optionEnd - 2)
+            let candidates: Vec<String> = ["number-nonblank", "number", "squeeze-blank",
+                "show-nonprinting", "show-ends", "show-tabs", "show-all", "help", "version"]
+            let mut selected = ""
+            let mut matches = 0
+            let mut possibilities = ""
+            for candidate in candidates {
+                if (candidate == key) {
+                    selected = candidate
+                    matches = 1
+                    break
+                }
+                if (candidate.startsWith(key)) {
+                    selected = candidate
+                    matches = matches + 1
+                    possibilities = possibilities.concat(" '--", candidate, "'")
+                }
+            }
+            if (matches == 0) {
+                eprint(formatThree(translate("%s: unrecognized option '%s%s'\n"), process.args[0], "--", arg.substring(2, arg.length - 2)))
+                catTryHelp()
+                return 1
+            }
+            if (matches > 1) {
+                let prefix = formatThree(translate("%s: option '%s%s' is ambiguous; possibilities:"), process.args[0], "--", arg.substring(2, arg.length - 2))
+                eprintln(prefix.concat(possibilities))
+                catTryHelp()
+                return 1
+            }
+            if (equal >= 0) {
+                eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), process.args[0], "--", selected))
+                catTryHelp()
+                return 1
+            }
+            if (selected == "help") { return catUsage() }
+            else if (selected == "version") { return catVersion() }
+            else if (selected == "number") { number = true }
+            else if (selected == "number-nonblank") { number = true nonblank = true }
+            else if (selected == "squeeze-blank") { squeeze = true }
+            else if (selected == "show-ends") { showEnds = true }
+            else if (selected == "show-tabs") { showTabs = true }
+            else if (selected == "show-nonprinting") { showNonprinting = true }
+            else if (selected == "show-all") { showEnds = true showTabs = true showNonprinting = true }
+        } else {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "n") { number = true }
+                else if (flag == "b") { number = true nonblank = true }
+                else if (flag == "s") { squeeze = true }
+                else if (flag == "E") { showEnds = true }
+                else if (flag == "T") { showTabs = true }
+                else if (flag == "v") { showNonprinting = true }
+                else if (flag == "A") { showEnds = true showTabs = true showNonprinting = true }
+                else if (flag == "e") { showEnds = true showNonprinting = true }
+                else if (flag == "t") { showTabs = true showNonprinting = true }
+                else if (flag != "u") {
+                    eprint(formatTwo(translate("%s: invalid option -- '%c'\n"), process.args[0], flag))
+                    catTryHelp()
+                    return 1
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    if (number == false and squeeze == false and showEnds == false and showTabs == false and showNonprinting == false) {
+        return catRaw(operands)
+    }
+    return catFormatted(operands, number, nonblank, squeeze, showEnds, showTabs, showNonprinting)
 }

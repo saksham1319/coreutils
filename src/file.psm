@@ -11,9 +11,7 @@ fn main() -> Int {
     while (index < process.args.count) {
         let path = process.args[index]
         let info = metadata(path)
-        match (info) {
-            Option.None => { println(path + ": cannot open") },
-            Option.Some(value) => {
+        if let value = info {
                 if (value.isDirectory) {
                     println(path + ": directory")
                 } else if (value.isFile) {
@@ -21,8 +19,7 @@ fn main() -> Int {
                 } else {
                     println(path + ": data")
                 }
-            }
-        }
+            } else { println(path + ": cannot open") }
         index = index + 1
     }
     return 0

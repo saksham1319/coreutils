@@ -1,10 +1,9 @@
 import std.io
 import std.fs
 import std.process
-import std.input
 
 fn main() -> Int {
-    let mut text = stdin.readAll()
+    let mut text = ""
     let mut count = false
     let mut duplicates = false
     let mut unique = false
@@ -27,7 +26,8 @@ fn main() -> Int {
             break
         }
     }
-    if (process.args.count > index) { text = readFile(process.args[index]) }
+    if (process.args.count > index and process.args[index] != "-") { text = readFile(process.args[index]) }
+    else { text = readAll() }
     let lines = text.lines()
     let mut previous = ""
     let mut first = true

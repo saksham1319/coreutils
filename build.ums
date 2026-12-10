@@ -1,7 +1,25 @@
 project {
     name = "coreutils"
     version = "0.1.0"
-    prismio = "0.1.0"
+    prismio = "0.3.0"
+}
+
+build {
+    defaultProfile = release
+}
+
+profiles {
+    debug {
+        optimization = none
+        debugInfo = true
+        overflowChecks = true
+    }
+
+    release {
+        optimization = performance
+        debugInfo = false
+        overflowChecks = false
+    }
 }
 
 targets {
@@ -77,5 +95,20 @@ targets {
     executable("logname") { entry = "src/logname.psm" }
     executable("clear") { entry = "src/clear.psm" }
     executable("test") { entry = "src/test.psm" }
-    executable("bracket") { entry = "src/bracket.psm" }
+    executable("bracket") {
+        entry = "src/bracket.psm"
+        // UMS 0.3 rejects `[` as a target name. Install the executable alias
+        // beside this profile's bracket binary until that restriction is lifted.
+        after { run("tools/install_bracket_alias.py", output) }
+    }
+}
+
+commands {
+    // Each Prismio command against the platform's own, and GNU's when Homebrew's
+    // coreutils is installed. Workloads are bench/benchmarks.json; tools/bench.py
+    // builds, checks every implementation prints the same bytes, then times them.
+    command("bench") {
+        description = "Benchmark the commands against the native ones (bench/benchmarks.json)"
+        run("tools/bench.py", args)
+    }
 }

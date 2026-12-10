@@ -1,0 +1,186 @@
+// Shared GNU gettext catalog access for the utility ports.
+import std.io
+import std.mem
+import std.process
+import std.string
+import std.sys
+
+private extern fn setlocale(category: Int, locale: String borrow) -> Ptr
+
+macos {
+    private extern fn __error() -> Ptr<Int>
+    private fn i18nCurrentErrno() -> Int { return __error().load() }
+    private extern fn open(path: String borrow, flags: Int) -> Int
+    private extern fn read(fd: Int, bytes: Usize, length: Usize) -> I64
+    private extern fn close(fd: Int) -> Int
+    let mut localeReady = false
+    public fn initializeLocale() { localeReady = addressOf(setlocale(0, "")) != 0 }
+
+    // Read a GNU .mo catalog without requiring an installed libintl. Its table
+    // consists of offset/length pairs and can be either byte order.
+    fn catalogNumber(data: Buffer, offset: Int, bigEndian: Bool) -> Int {
+        if (bigEndian) { return data.readU32BE(offset) as Int }
+        return data.readU32LE(offset) as Int
+    }
+
+    fn catalogLookup(path: String, message: String) -> String? {
+        let fd = open(path, 0)
+        if (fd < 0) { return none }
+        let mut data = Buffer.withCapacity(65536)
+        let chunk = Buffer.new(65536)
+        loop {
+            let n = read(fd, chunk.address, 65536)
+            if (n < 0) {
+                if (i18nCurrentErrno() == 4) { continue }
+                close(fd)
+                return none
+            }
+            if (n == 0) { break }
+            data.append(chunk.slice(0, n as Int))
+        }
+        close(fd)
+        let used = data.length
+        if (used < 28) { return none }
+        let magic = data.readU32LE(0)
+        let mut bigEndian = false
+        if (magic == (0xde120495 as U32)) { bigEndian = true }
+        else if (magic != (0x950412de as U32)) { return none }
+        let count = catalogNumber(data, 8, bigEndian)
+        let originals = catalogNumber(data, 12, bigEndian)
+        let translations = catalogNumber(data, 16, bigEndian)
+        if (count < 0 or originals < 0 or translations < 0) { return none }
+        if (originals > used or translations > used) { return none }
+        if (count > (used - originals) / 8 or count > (used - translations) / 8) { return none }
+        let mut i = 0
+        while (i < count) {
+            let length = catalogNumber(data, originals + i * 8, bigEndian)
+            let offset = catalogNumber(data, originals + i * 8 + 4, bigEndian)
+            if (length >= 0 and offset >= 0 and offset <= used and length <= used - offset) {
+                if (length == message.length and data.slice(offset, length).toString() == message) {
+                    let outputLength = catalogNumber(data, translations + i * 8, bigEndian)
+                    let outputOffset = catalogNumber(data, translations + i * 8 + 4, bigEndian)
+                    if (outputLength > 0 and outputOffset >= 0 and outputOffset <= used and outputLength <= used - outputOffset) {
+                        return data.slice(outputOffset, outputLength).toString()
+                    }
+                    return none
+                }
+            }
+            i = i + 1
+        }
+        return none
+    }
+
+    public fn translate(message: String) -> String {
+        if (localeReady == false) { return message }
+        let mut locale = ""
+        if let value = process.env("LC_ALL") { locale = value }
+        if (locale == "") { if let value = process.env("LC_MESSAGES") { locale = value } }
+        if (locale == "") { if let value = process.env("LANG") { locale = value } }
+        if (locale == "" or locale == "C" or locale == "POSIX" or locale.startsWith("C.")) { return message }
+        let mut languages = locale
+        if let value = process.env("LANGUAGE") { if (value != "") { languages = value } }
+        let mut directory = "/usr/local/share/locale"
+        if let value = process.env("COREUTILS_LOCALEDIR") { directory = value }
+        for language in languages.split(":") {
+            if (language == "") { continue }
+            // A C entry stops GNU's LANGUAGE fallback chain.
+            if (language == "C" or language == "POSIX") { return message }
+            let path = directory.concat("/", language, "/LC_MESSAGES/coreutils.mo")
+            if let translated = catalogLookup(path, message) { return translated }
+            let dot = language.indexOf(".")
+            let at = language.indexOf("@")
+            let mut bare = language
+            let mut modifier = ""
+            if (at > 0) {
+                modifier = language.substring(at, language.length - at)
+                bare = language.substring(0, at)
+            }
+            let mut territory = bare
+            if (dot > 0 and (at < 0 or dot < at)) { territory = language.substring(0, dot) }
+            if (modifier != "" and territory != bare) {
+                if let translated = catalogLookup(directory.concat("/", territory, modifier, "/LC_MESSAGES/coreutils.mo"), message) { return translated }
+            }
+            if (bare != language) {
+                if let translated = catalogLookup(directory.concat("/", bare, "/LC_MESSAGES/coreutils.mo"), message) { return translated }
+            }
+            if (territory != bare and territory != language) {
+                if let translated = catalogLookup(directory.concat("/", territory, "/LC_MESSAGES/coreutils.mo"), message) { return translated }
+            }
+            let underscore = territory.indexOf("_")
+            if (underscore > 0) {
+                let base = territory.substring(0, underscore)
+                if (modifier != "") {
+                    if let translated = catalogLookup(directory.concat("/", base, modifier, "/LC_MESSAGES/coreutils.mo"), message) { return translated }
+                }
+                if let translated = catalogLookup(directory.concat("/", base, "/LC_MESSAGES/coreutils.mo"), message) { return translated }
+            }
+        }
+        return message
+    }
+}
+linux {
+    private extern fn __errno_location() -> Ptr<Int>
+    private extern fn gettext(message: String borrow) -> Ptr
+    private extern fn textdomain(domain: String borrow) -> Ptr
+    private extern fn bindtextdomain(domain: String borrow, directory: String borrow) -> Ptr
+    private fn i18nCurrentErrno() -> Int { return __errno_location().load() }
+    public fn initializeLocale() {
+        setlocale(6, "")
+        let mut localeDirectory = "/usr/share/locale"
+        if let configured = process.env("COREUTILS_LOCALEDIR") { localeDirectory = configured }
+        bindtextdomain("coreutils", localeDirectory)
+        textdomain("coreutils")
+    }
+    public fn translate(message: String) -> String { return stringFromCString(gettext(message)) }
+}
+windows {
+    private extern fn _errno() -> Ptr<Int>
+    private fn i18nCurrentErrno() -> Int { return _errno().load() }
+    public fn initializeLocale() { setlocale(0, "") }
+    public fn translate(message: String) -> String { return message }
+}
+
+// Interpret the string conversions used by GNU's translated messages without
+// rescanning an argument as a format string. Translations can reorder arguments.
+public fn formatThree(template: String, first: String, second: String, third: String) -> String {
+    let mut remaining = template
+    let mut output = ""
+    let mut nextArgument = 0
+    loop {
+        let pos = remaining.indexOf("%")
+        if (pos < 0) { return output.concat(remaining) }
+        output = output.concat(remaining.substring(0, pos))
+        remaining = remaining.substring(pos, remaining.length - pos)
+        let mut consumed = 1
+        if (remaining.startsWith("%%")) {
+            output = output.concat("%")
+            consumed = 2
+        } else if (remaining.startsWith("%1$s") or remaining.startsWith("%1$c")) {
+            output = output.concat(first)
+            consumed = 4
+        } else if (remaining.startsWith("%2$s") or remaining.startsWith("%2$c")) {
+            output = output.concat(second)
+            consumed = 4
+        } else if (remaining.startsWith("%3$s") or remaining.startsWith("%3$c")) {
+            output = output.concat(third)
+            consumed = 4
+        } else if (remaining.startsWith("%s") or remaining.startsWith("%c")) {
+            if (nextArgument == 0) { output = output.concat(first) }
+            else if (nextArgument == 1) { output = output.concat(second) }
+            else { output = output.concat(third) }
+            nextArgument = nextArgument + 1
+            consumed = 2
+        } else {
+            output = output.concat("%")
+        }
+        remaining = remaining.substring(consumed, remaining.length - consumed)
+    }
+}
+
+public fn formatTwo(template: String, first: String, second: String) -> String {
+    return formatThree(template, first, second, second)
+}
+
+public fn formatOne(template: String, first: String) -> String {
+    return formatTwo(template, first, first)
+}

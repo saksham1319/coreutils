@@ -2,15 +2,23 @@ import std.io
 import std.process
 
 fn main() -> Int {
-    if (process.args.count < 2) { return 0 }
+    if (process.args.count < 2) {
+        return 0
+    }
+
     let format = process.args[1]
-    let mut i = 2
+
     let mut output = format
-    while (i < process.args.count) {
+
+    for i in 2..<process.args.count {
         output = output.replace("%s", process.args[i])
         output = output.replace("%d", process.args[i])
-        i = i + 1
     }
-    print(output.replace("%%", "%").replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\"))
+
+    print(output.replace("%%", "%")
+                .replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .replace("\\\\", "\\"))
+
     return 0
 }

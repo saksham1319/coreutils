@@ -1,7 +1,6 @@
 import std.io
 import std.fs
 import std.process
-import std.input
 
 fn main() -> Int {
     if (process.args.count < 2) {
@@ -22,8 +21,9 @@ fn main() -> Int {
             break
         }
     }
-    let mut text = stdin.readAll()
-    if (process.args.count > index) { text = readFile(process.args[index]) }
+    let mut text = ""
+    if (process.args.count > index and process.args[index] != "-") { text = readFile(process.args[index]) }
+    else { text = readAll() }
     for line in text.lines() {
         let fields = line.split(delimiter)
         let selections = fieldsSpec.split(',')

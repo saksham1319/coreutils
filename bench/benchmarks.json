@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "about": "Workloads for tools/bench.py. `pipeline` is run by /bin/sh with {cmd} replaced by the binary under test and {fixtures} by the generated-input directory. `check` is the same with its output hashed: every implementation must print the same bytes before any is timed. `bytes` is the data the pipeline moves, for throughput; 0 when throughput means nothing.",
+  "benchmarks": [
+    {
+      "name": "yes_default",
+      "command": "yes",
+      "about": "The 2-byte line `y`: GNU's buffered path, many lines per write.",
+      "pipeline": "{cmd} | head -c 4000000000 > /dev/null",
+      "check": "{cmd} | head -c 1000000",
+      "bytes": 4000000000
+    },
+    {
+      "name": "yes_words",
+      "command": "yes",
+      "about": "Several operands joined by spaces: a 38-byte line.",
+      "pipeline": "{cmd} the quick brown fox jumps over it | head -c 4000000000 > /dev/null",
+      "check": "{cmd} the quick brown fox jumps over it | head -c 1000000",
+      "bytes": 4000000000
+    },
+    {
+      "name": "yes_long_line",
+      "command": "yes",
+      "about": "One 6000-byte operand, past BUFSIZ / 2: written one copy at a time.",
+      "pipeline": "{cmd} \"$(head -c 6000 < /dev/zero | tr '\\0' x)\" | head -c 4000000000 > /dev/null",
+      "check": "{cmd} \"$(head -c 6000 < /dev/zero | tr '\\0' x)\" | head -c 1000000",
+      "bytes": 4000000000
+    }
+  ]
+}

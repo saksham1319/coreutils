@@ -1,18 +1,113 @@
 import std.io
 import std.process
+import std.mem
 
 extern fn sysconf(name: Int) -> I64
 
-fn main() -> Int {
-    if (process.args.count > 1) {
-        eprintln("nproc: usage: nproc")
-        return 1
-    }
-    let count = sysconf(58)
-    if (count < 1) {
-        println(1)
+macos {
+    fn onlineProcessorConstant() -> Int { return 58 }
+    fn configuredProcessorConstant() -> Int { return 57 }
+}
+linux {
+    private extern fn sched_getaffinity(pid: Int, size: Usize, mask: Usize) -> Int
+    fn onlineProcessorConstant() -> Int { return 84 }
+    fn configuredProcessorConstant() -> Int { return 83 }
+    fn affinityCount() -> Int {
+        let mut size = 128
+        while (size <= 131072) {
+            let mask = Buffer.new(size)
+            if (sched_getaffinity(0, size as Usize, mask.address) == 0) {
+                let mut count = 0
+                let mut i = 0
+                while (i < size) {
+                    let mut bits = mask.readU8(i) as Int
+                    while (bits > 0) {
+                        count = count + (bits & 1)
+                        bits = bits >> 1
+                    }
+                    i = i + 1
+                }
+                return count
+            }
+            size = size * 2
+        }
         return 0
     }
+}
+windows {
+    fn onlineProcessorConstant() -> Int { return 0 }
+    fn configuredProcessorConstant() -> Int { return 0 }
+}
+
+fn main() -> Int {
+    let mut all = false
+    let mut ignored = 0
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (arg == "--all") {
+            all = true
+        } else if (arg == "--ignore" or arg.startsWith("--ignore=")) {
+            let mut number = ""
+            if (arg == "--ignore") {
+                i = i + 1
+                if (i >= process.args.count) {
+                    eprintln("nproc: option '--ignore' requires an argument")
+                    return 1
+                }
+                number = process.args[i]
+            } else {
+                number = arg.substring(9, arg.length - 9)
+            }
+            let parsed = number.parseInt()
+            if (parsed == none) {
+                eprintln("nproc: invalid number: ".concat(number))
+                return 1
+            }
+            ignored = expect(parsed)
+            if (ignored < 0) {
+                eprintln("nproc: invalid number: ".concat(number))
+                return 1
+            }
+        } else if (arg == "--help") {
+            println("Usage: nproc [--all] [--ignore=N]")
+            println("Print the number of processing units available to the current process.")
+            return 0
+        } else if (arg == "--version") {
+            println("nproc (Prismio coreutils) 0.1.0")
+            return 0
+        } else {
+            eprintln("nproc: unrecognized argument: ".concat(arg))
+            return 1
+        }
+        i = i + 1
+    }
+    let mut count = sysconf(onlineProcessorConstant())
+    if (all) {
+        count = sysconf(configuredProcessorConstant())
+    } else {
+        linux {
+            let available = affinityCount()
+            if (available > 0) { count = available as I64 }
+        }
+    }
+    if (all == false) {
+        if let requested = process.env("OMP_NUM_THREADS") {
+            let first = requested.split(",")[0].trim()
+            let parsed = first.parseInt()
+            if let threads = parsed {
+                if (threads > 0) { count = threads as I64 }
+            }
+        }
+        if let limit = process.env("OMP_THREAD_LIMIT") {
+            let parsed = limit.trim().parseInt()
+            if let threads = parsed {
+                if (threads > 0 and (threads as I64) < count) { count = threads as I64 }
+            }
+        }
+    }
+    if (count <= (ignored as I64)) { count = 1 }
+    else { count = count - (ignored as I64) }
     println(count)
     return 0
 }

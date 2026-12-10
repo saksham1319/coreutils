@@ -1,25 +1,293 @@
+import core.i18n
 import std.io
 import std.fs
 import std.process
 import std.string
-import std.input
+import std.mem
+import std.core.vec
+
+private extern fn open(path: String borrow, flags: Int) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn perror(prefix: String borrow)
+private extern fn mbrtowc(out: Usize, bytes: Usize, length: Usize, state: Usize) -> I64
+private extern fn iswspace(value: U32) -> Int
+
+macos {
+    private extern fn __error() -> Ptr<Int>
+    fn currentErrno() -> Int { return __error().load() }
+    private extern fn ___mb_cur_max() -> Int
+    fn multibyteLocale() -> Bool { return ___mb_cur_max() > 1 }
+}
+linux {
+    private extern fn __errno_location() -> Ptr<Int>
+    fn currentErrno() -> Int { return __errno_location().load() }
+    private extern fn __ctype_get_mb_cur_max() -> Usize
+    fn multibyteLocale() -> Bool { return __ctype_get_mb_cur_max() > 1 }
+}
+
+struct WcCounts {
+    lines: I64,
+    words: I64,
+    chars: I64,
+    bytes: I64,
+    maxWidth: I64,
+    error: Int,
+}
+
+private extern fn wcwidth(value: U32) -> Int
+private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
+private extern fn strerror(error: Int) -> Ptr
+
+// Count each input in one pass. A decoder state is carried across reads so that
+// a character split at the 64 KiB boundary is counted only once.
+fn readCounts(fd: Int) -> WcCounts {
+    let input = Buffer.new(65536)
+    let mut state = Buffer.new(128)
+    let wide = Buffer.new(4)
+    let mut counts = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
+        bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
+    let mut inWord = false
+    let mut pending = false
+    let mut lineWidth: I64 = 0
+    let multi = multibyteLocale()
+    let mut strict = false
+    if let value = process.env("POSIXLY_CORRECT") { strict = true }
+    loop {
+        let n = read(fd, input.address, 65536)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            counts.error = currentErrno()
+            break
+        }
+        if (n == 0) { break }
+        counts.bytes = counts.bytes + n
+        let mut i = 0
+        while ((i as I64) < n) {
+            let byte = input.readU8(i) as Int
+            let mut value = byte
+            if (multi and (byte >= 128 or pending)) {
+                let decoded = mbrtowc(wide.address, input.address + (i as Usize), 1, state.address)
+                if (decoded == (-2 as I64)) {
+                    pending = true
+                    i = i + 1
+                    continue
+                }
+                if (decoded == (-1 as I64)) {
+                    if (inWord == false) { counts.words = counts.words + 1 }
+                    inWord = true
+                    state.fill(0 as U8)
+                    if (pending) { pending = false continue }
+                    i = i + 1
+                    continue
+                }
+                value = wide.readU32LE(0) as Int
+                pending = false
+            }
+            i = i + 1
+            counts.chars = counts.chars + 1
+            if (value == 10) { counts.lines = counts.lines + 1 }
+            if (value == 10 or value == 13 or value == 12) {
+                if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+                lineWidth = 0 as I64
+            } else if (value == 9) {
+                lineWidth = lineWidth + (8 as I64) - (lineWidth % (8 as I64))
+            } else {
+                let width = wcwidth(value as U32)
+                if (width > 0) { lineWidth = lineWidth + (width as I64) }
+            }
+            let mut space = iswspace(value as U32) != 0
+            if (strict == false and (value == 160 or value == 8199 or value == 8239 or value == 8288)) { space = true }
+            if (space) { inWord = false }
+            else {
+                if (inWord == false) { counts.words = counts.words + 1 }
+                inWord = true
+            }
+        }
+    }
+    if (pending and inWord == false) { counts.words = counts.words + 1 }
+    if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+    return counts
+}
+
+struct WcEntry {
+    path: String,
+    counts: WcCounts,
+    named: Bool,
+    opened: Bool,
+}
+
+fn paddedCount(value: I64, width: Int) -> String {
+    let digits = value.toString()
+    let mut out = ""
+    let mut padding = width - digits.length
+    while (padding > 0) { out = out.concat(" ") padding = padding - 1 }
+    return out.concat(digits)
+}
+
+fn countLine(counts: WcCounts, width: Int, lines: Bool, words: Bool,
+             chars: Bool, bytes: Bool, maxWidth: Bool) -> String {
+    let mut out = ""
+    if (lines) { out = out.concat(paddedCount(counts.lines, width)) }
+    if (words) {
+        if (out != "") { out = out.concat(" ") }
+        out = out.concat(paddedCount(counts.words, width))
+    }
+    if (chars) {
+        if (out != "") { out = out.concat(" ") }
+        out = out.concat(paddedCount(counts.chars, width))
+    }
+    if (bytes) {
+        if (out != "") { out = out.concat(" ") }
+        out = out.concat(paddedCount(counts.bytes, width))
+    }
+    if (maxWidth) {
+        if (out != "") { out = out.concat(" ") }
+        out = out.concat(paddedCount(counts.maxWidth, width))
+    }
+    return out
+}
 
 fn main() -> Int {
-    let mut text = stdin.readAll()
-    let mut index = 1
-    let mut mode = "lines"
-    while (index < process.args.count and process.args[index].startsWith("-")) {
-        let option = process.args[index]
-        if (option.equals("-l")) { mode = "lines" }
-        if (option.equals("-w")) { mode = "words" }
-        if (option.equals("-c")) { mode = "bytes" }
-        if (option.equals("-m")) { mode = "chars" }
-        index = index + 1
+    initializeLocale()
+    let mut lines = false
+    let mut words = false
+    let mut chars = false
+    let mut bytes = false
+    let mut maxWidth = false
+    // 0 auto, 1 always, 2 only, 3 never.
+    let mut totalMode = 0
+    let mut files: Vec<String> = []
+    let mut options = true
+    let mut stopAtOperand = false
+    if let value = process.env("POSIXLY_CORRECT") { stopAtOperand = true }
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (options and arg == "--") { options = false i = i + 1 continue }
+        if (options == false or arg == "-" or arg.startsWith("-") == false) {
+            files.push(arg.clone())
+            if (stopAtOperand) { options = false }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            if (arg == "--total" or arg.startsWith("--total=")) {
+                let mut value = ""
+                if (arg == "--total") {
+                    i = i + 1
+                    if (i >= process.args.count) {
+                        eprintln(process.args[0].concat(": option '--total' requires an argument"))
+                        return 1
+                    }
+                    value = process.args[i]
+                } else { value = arg.substring(8, arg.length - 8) }
+                let choices: Vec<String> = ["auto", "always", "only", "never"]
+                let mut matches = 0
+                let mut selected = 0
+                let mut n = 0
+                for choice in choices {
+                    if (choice == value) { selected = n matches = 1 break }
+                    if (value != "" and choice.startsWith(value)) { selected = n matches = matches + 1 }
+                    n = n + 1
+                }
+                if (matches != 1) {
+                    eprintln(process.args[0].concat(": invalid total mode '", value, "'"))
+                    return 1
+                }
+                totalMode = selected
+            } else if (arg == "--lines") { lines = true }
+            else if (arg == "--words") { words = true }
+            else if (arg == "--chars") { chars = true }
+            else if (arg == "--bytes") { bytes = true }
+            else if (arg == "--max-line-length") { maxWidth = true }
+            else {
+                eprintln(process.args[0].concat(": unrecognized option '", arg, "'"))
+                return 1
+            }
+        } else {
+            let mut j = 1
+            while (j < arg.length) {
+                let option = arg.substring(j, 1)
+                if (option == "l") { lines = true }
+                else if (option == "w") { words = true }
+                else if (option == "m") { chars = true }
+                else if (option == "c") { bytes = true }
+                else if (option == "L") { maxWidth = true }
+                else {
+                    eprintln(process.args[0].concat(": invalid option -- '", option, "'"))
+                    return 1
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
     }
-    if (process.args.count > index) { text = readFile(process.args[index]) }
-    if (mode.equals("lines")) { println(text.lines().length) }
-    if (mode.equals("words")) { println(text.splitWhitespace().length) }
-    if (mode.equals("bytes")) { println(text.length) }
-    if (mode.equals("chars")) { println(text.length) }
-    return 0
+    if (lines == false and words == false and chars == false and bytes == false and maxWidth == false) {
+        lines = true words = true bytes = true
+    }
+    let mut entries: Vec<WcEntry> = []
+    let mut total = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
+        bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
+    let mut failed = 0
+    let mut index = 0
+    let mut standardOnly = files.length == 0
+    let mut hasStdin = standardOnly
+    while (standardOnly or index < files.length) {
+        let mut path = "-"
+        if (standardOnly == false) { path = files[index] }
+        let named = standardOnly == false
+        let mut fd = 0
+        if (path != "-") { fd = open(path, 0) }
+        else { hasStdin = true }
+        if (fd < 0) {
+            let error = currentErrno()
+            eprintln(process.args[0].concat(": ", path, ": ", stringFromCString(strerror(error))))
+            failed = 1
+        } else {
+            let counts = readCounts(fd)
+            if (counts.error != 0) {
+                eprintln(process.args[0].concat(": ", path, ": ", stringFromCString(strerror(counts.error))))
+                failed = 1
+            }
+            if (path != "-") { close(fd) }
+            total.lines = total.lines + counts.lines
+            total.words = total.words + counts.words
+            total.chars = total.chars + counts.chars
+            total.bytes = total.bytes + counts.bytes
+            if (counts.maxWidth > total.maxWidth) { total.maxWidth = counts.maxWidth }
+            entries.push(WcEntry { path: path, counts: counts, named: named, opened: true })
+        }
+        if (standardOnly) { standardOnly = false }
+        else { index = index + 1 }
+    }
+    let mut fields = 0
+    if (lines) { fields = fields + 1 }
+    if (words) { fields = fields + 1 }
+    if (chars) { fields = fields + 1 }
+    if (bytes) { fields = fields + 1 }
+    if (maxWidth) { fields = fields + 1 }
+    let mut width = total.bytes.toString().length
+    if (width < 1) { width = 1 }
+    if (hasStdin and (fields > 1 or files.length > 1) and width < 7) { width = 7 }
+    if (fields == 1 and files.length <= 1) { width = 1 }
+    let mut output = ""
+    for entry in entries {
+        if (totalMode == 2) { continue }
+        output = output.concat(countLine(entry.counts, width, lines, words, chars, bytes, maxWidth))
+        if (entry.named) { output = output.concat(" ", entry.path) }
+        output = output.concat("\n")
+    }
+    if (totalMode == 1 or totalMode == 2 or (totalMode == 0 and files.length > 1)) {
+        if (totalMode == 2) {
+            output = output.concat(countLine(total, 1, lines, words, chars, bytes, maxWidth), "\n")
+        } else {
+            output = output.concat(countLine(total, width, lines, words, chars, bytes, maxWidth), " total\n")
+        }
+    }
+    if (proc_write(1, output, output.length) != output.length) {
+        perror("wc: write error")
+        return 1
+    }
+    return failed
 }

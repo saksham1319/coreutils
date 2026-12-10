@@ -109,13 +109,10 @@ fn ifExists(path: String) -> Int {
 
 fn ifFile(path: String) -> Int {
     let info = metadata(path)
-    match (info) {
-        Option.Some(value) => {
+    if let value = info {
             if (value.isFile) { return 0 }
             return 1
-        }
-        Option.None => { return 1 }
-    }
+        } else { return 1 }
 }
 
 fn ifDirectory(path: String) -> Int {

@@ -1,5 +1,4 @@
 import std.io
-import std.input
 import std.process
 
 fn main() -> Int {
@@ -17,7 +16,7 @@ fn main() -> Int {
         let parsed = process.args[index].parseInt()
         if (parsed != none) { width = expect(parsed) }
     }
-    for line in stdin.readAll().lines() {
+    for line in readAll().lines() {
         let mut prefix = number.toString()
         while (prefix.length < width) { prefix = " " + prefix }
         println(prefix + "  " + line)

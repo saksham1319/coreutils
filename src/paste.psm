@@ -1,11 +1,10 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 
 fn main() -> Int {
     if (process.args.count < 2) {
-        print(stdin.readAll())
+        print(readAll())
         return 0
     }
     let mut columns: Vec<Vec<String>> = []

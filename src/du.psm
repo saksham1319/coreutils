@@ -62,9 +62,7 @@ fn printUsage() {
 
 fn diskUsage(path: String) -> I64 {
     let info = metadata(path)
-    match (info) {
-        Option.None => { return -1 as I64 }
-        Option.Some(m) => {
+    if let m = info {
             if (!m.isDirectory) { return m.size }
             let mut total = 0 as I64
             let entries = listDirectory(path)
@@ -76,6 +74,5 @@ fn diskUsage(path: String) -> I64 {
                 i = i + 1
             }
             return total
-        }
-    }
+        } else { return -1 as I64 }
 }

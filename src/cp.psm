@@ -31,12 +31,7 @@ fn main() -> Int {
     let source = process.args[first]
     let destination = process.args[first + 1]
     let info = metadata(source)
-    match (info) {
-        Option.None => {
-            eprintln("cp: cannot open ".concat(source))
-            return 1
-        }
-        Option.Some(m) => {
+    if let m = info {
             if (m.isDirectory) {
                 if (!recursive) {
                     eprintln("cp: omitting directory ".concat(source))
@@ -48,23 +43,22 @@ fn main() -> Int {
                 }
                 return 0
             }
+        } else {
+            eprintln("cp: cannot open ".concat(source))
+            return 1
         }
-    }
 
     let content = tryReadFile(source)
 
-    match (content) {
-        Option.Some(data) => {
+    if let data = content {
             if (!writeFile(destination, data)) {
                 eprintln("cp: cannot write ".concat(destination))
                 return 1
             }
-        }
-        Option.None => {
+        } else {
             eprintln("cp: cannot open ".concat(source))
             return 1
         }
-    }
 
     return 0
 }
@@ -78,22 +72,16 @@ fn copyDirectory(source: String, destination: String) -> Bool {
         let childSource = joinPath(source, entries[i])
         let childTarget = joinPath(target, entries[i])
         let info = metadata(childSource)
-        match (info) {
-            Option.None => { return false }
-            Option.Some(m) => {
+        if let m = info {
                 if (m.isDirectory) {
                     if (!copyDirectory(childSource, childTarget)) { return false }
                 } else {
                     let content = tryReadFile(childSource)
-                    match (content) {
-                        Option.Some(data) => {
+                    if let data = content {
                             if (!writeFile(childTarget, data)) { return false }
-                        }
-                        Option.None => { return false }
-                    }
+                        } else { return false }
                 }
-            }
-        }
+            } else { return false }
         i = i + 1
     }
     return true

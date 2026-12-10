@@ -1,5 +1,4 @@
 import std.io
-import std.input
 import std.process
 import std.string
 
@@ -17,7 +16,7 @@ fn main() -> Int {
         eprintln("tr: usage: tr SET1 SET2")
         return 1
     }
-    let input = stdin.readAll()
+    let input = readAll()
     let mut output = StringBuilder.new()
     let mut i = 0
     while (i < input.length) {

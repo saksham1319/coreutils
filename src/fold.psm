@@ -1,18 +1,25 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 
 fn main() -> Int {
     let mut width = 80
-    let mut input = stdin.readAll()
-    if (process.args.count == 3 and process.args[1].equals("-w")) {
+    let mut argument = 1
+    if (process.args.count > 1 and process.args[1].equals("-w")) {
+        if (process.args.count < 3) {
+            eprintln("fold: option requires an argument -- w")
+            return 1
+        }
         let parsed = process.args[2].parseInt()
         if (parsed == none) { return 1 }
         width = expect(parsed)
-    } else if (process.args.count > 1) {
-        input = readFile(process.args[1])
+        argument = 3
     }
+    if (width < 1) { return 1 }
+    let mut input = ""
+    if (process.args.count > argument and process.args[argument] != "-") {
+        input = readFile(process.args[argument])
+    } else { input = readAll() }
     for line in input.lines() {
         let mut offset = 0
         while (offset < line.length) {

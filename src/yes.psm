@@ -1,9 +1,364 @@
+/*
+   yes - output a string repeatedly until killed.
+
+*/
+
+// yes - output a string repeatedly until killed.
+//
+// A port of GNU coreutils' src/yes.c (David MacKenzie), and so under its licence:
+// GPL-3.0-or-later. Behaviour follows GNU:
+//
+//   * Options are GNU's standard pair and nothing else (parse_gnu_standard_options_only):
+//     `--help` and `--version`, each also as an unambiguous prefix (`--h`, `--ver`),
+//     and `--` to end them. Scanning stops at the first operand, so `yes a -n` prints
+//     "a -n". Any other option is an error, with the "Try --help" line and status 1.
+//   * The operands are joined with single spaces and ended with a newline; with none,
+//     the line is "y".
+//   * The line is copied into a buffer of BUFSIZ bytes (glibc's 8192) when it is at most
+//     half that, by doubling copies (repeat_pattern), so each write moves whole lines and
+//     as many of them as fit. A longer line is written one copy at a time.
+//   * One copy is written first, then the full buffer until a write fails. Each write is
+//     a full write: a short one is resumed and an interrupted one reissued.
+//   * When a write fails, a diagnostic goes to stderr and the status is 1. A closed
+//     pipe normally ends the process by SIGPIPE before that, as in GNU.
+//
+// Linux uses vmsplice/splice when available, with the same buffered write fallback
+// as GNU. Linux and macOS can use GNU gettext catalogs for the messages
+// translated below; remaining messages and Windows localization are pending.
+
+import core.i18n
 import std.io
+import std.mem
+import std.platform
 import std.process
+import std.string
+import std.sys
+
+// glibc's BUFSIZ. GNU sizes the buffer from it, so the writes here are the same size
+// as GNU's on Linux.
+let BUFSIZ = 8192
+
+// Prismio's process runtime wraps write/_write, retrying EINTR and short writes.
+// Its public Stream.write method only accepts child-pipe descriptors, so bind the
+// same runtime helper here for stdout. `bytes` preserves embedded NULs and avoids
+// requiring a terminator.
+private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
+private extern fn strerror(error: Int) -> Ptr
+
+macos {
+    private extern fn __error() -> Ptr<Int>
+    fn currentErrno() -> Int { return __error().load() }
+}
+linux {
+    private extern fn __errno_location() -> Ptr<Int>
+    fn currentErrno() -> Int { return __errno_location().load() }
+}
+windows {
+    private extern fn _errno() -> Ptr<Int>
+    fn currentErrno() -> Int { return _errno().load() }
+}
+
+fn programName() -> String {
+    return process.args[0]
+}
+
+
+fn tryHelp() {
+    let message = translate("Try '%s --help' for more information.\n")
+    eprint(formatOne(message, programName()))
+}
+
+// GNU reports failures while writing help/version as well as the repeated output.
+fn writeMessage(message: String) -> Int {
+    if (fullWrite(message) == message.length) { return 0 }
+    let error = currentErrno()
+    eprintln(programName().concat(": ", translate("write error"), ": ", stringFromCString(strerror(error))))
+    return 1
+}
+
+fn usage() -> Int {
+    let name = programName()
+    let text = formatTwo(translate("Usage: %s [STRING]...\n  or:  %s OPTION\n"), name, name)
+        .concat(translate("Repeatedly output a line with all specified STRING(s), or 'y'.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat("\n", formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
+        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
+        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
+        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", "yes"))
+        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), "yes", translate(" invocation")))
+    return writeMessage(text)
+}
+
+fn version() -> Int {
+    let text = "yes (Prismio coreutils) 0.1.0\n"
+        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
+        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
+        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
+        .concat(formatOne(translate("Written by %s.\n"), "David MacKenzie"))
+    return writeMessage(text)
+}
+
+// Whether `arg` is `--name` or an unambiguous prefix of it, as getopt_long accepts.
+// `--` alone is the end of options and is handled before this is asked.
+fn isLongOption(arg: String, name: String) -> Bool {
+    if (arg.length < 3 or arg.startsWith("--") == false) { return false }
+    return name.startsWith(arg.substring(2, arg.length - 2))
+}
+
+// Writes all of `text` to standard output. The runtime helper retries interrupted
+// and short writes, returning a short count only when the descriptor fails or stops
+// accepting bytes.
+fn fullWrite(text: String) -> Int {
+    return proc_write(1, text, text.length)
+}
+
+// `count` copies of `line`, built by doubling as repeat_pattern fills its buffer.
+fn repeatLine(line: String, count: Int) -> String {
+    let mut filled = line
+    let mut copies = 1
+    while (copies < count) {
+        let mut take = copies
+        if (count - copies < take) { take = count - copies }
+        filled = filled.concat(filled.substring(0, take * line.length))
+        copies = copies + take
+    }
+    return filled
+}
+
+// Linux's F_SETPIPE_SZ / F_GETPIPE_SZ and splice flags.
+linux {
+    const PIPE_SIZE = 512 * 1024
+    const F_SETPIPE_SZ = 1031
+    const F_GETPIPE_SZ = 1032
+    const SPLICE_F_MOVE = 1
+    const SPLICE_F_GIFT = 8
+
+    private extern fn getpagesize() -> Int
+
+    fn vmspliceCall(fd: Int, iov: Usize, flags: Int) -> I64 {
+        if (platform.architecture == Architecture.ARM64) {
+            return syscall(75, fd as U64, iov as U64, 1, flags as U64)
+        }
+        return syscall(278, fd as U64, iov as U64, 1, flags as U64)
+    }
+
+    fn spliceCall(input: Int, output: Int, length: Int, flags: Int) -> I64 {
+        if (platform.architecture == Architecture.ARM64) {
+            return syscall(76, input as U64, 0, output as U64, 0, length as U64, flags as U64)
+        }
+        return syscall(275, input as U64, 0, output as U64, 0, length as U64, flags as U64)
+    }
+
+    fn splicePipeCapacity(fd: Int, copySize: Int, knownPipe: Bool) -> Int {
+        let mut capacity = linux.syscall.fcntl(fd, F_SETPIPE_SZ, PIPE_SIZE as Usize) as Int
+        if (capacity < 0) {
+            capacity = linux.syscall.fcntl(fd, F_GETPIPE_SZ, 0) as Int
+        }
+        if (capacity <= 0 and knownPipe) { capacity = 64 * 1024 }
+        if (capacity <= 0) { return 0 }
+        let quarter = capacity / 4
+        return quarter / copySize * copySize
+    }
+
+    // Return true once splice output has started; the caller must not restart with
+    // ordinary writes after that, because doing so would duplicate already-written data.
+    fn linuxSpliceWrite(line: String, copySize: Int) -> Int {
+        let pageSize = getpagesize()
+        if (pageSize <= 0) { return 0 }
+
+        let mut pipeFds = Buffer.new(8)
+        let mut stdoutIsPipe = false
+        let mut splicePipeRead = -1
+        let mut splicePipeWrite = -1
+        let mut spliceBufferSize = 0
+
+        spliceBufferSize = splicePipeCapacity(1, copySize, false)
+        if (spliceBufferSize > 0) {
+            stdoutIsPipe = true
+        } else {
+            if (linux.syscall.pipe(pipeFds.address) < 0) { return 0 }
+            splicePipeRead = pipeFds.readI32LE(0)
+            splicePipeWrite = pipeFds.readI32LE(4)
+            spliceBufferSize = splicePipeCapacity(splicePipeRead, copySize, true)
+            if (spliceBufferSize <= 0) {
+                linux.syscall.close(splicePipeRead)
+                linux.syscall.close(splicePipeWrite)
+                return 0
+            }
+        }
+
+        if (spliceBufferSize <= 0) {
+            if (splicePipeRead >= 0) {
+                linux.syscall.close(splicePipeRead)
+                linux.syscall.close(splicePipeWrite)
+            }
+            return 0
+        }
+
+        let mapped = linux.syscall.mmap(0, spliceBufferSize as Usize,
+                                        LINUX_PROT_READ | LINUX_PROT_WRITE,
+                                        LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS, -1, 0)
+        if (syscallFailed(mapped)) {
+            if (splicePipeRead >= 0) {
+                linux.syscall.close(splicePipeRead)
+                linux.syscall.close(splicePipeWrite)
+            }
+            return 0
+        }
+        let spliceBuffer = mapped as Usize
+
+        // Fill the page-aligned mapping by doubling the line, as repeat_pattern does.
+        let lineBytes = Buffer.fromString(line)
+        std.mem.copy(spliceBuffer, lineBytes.address, copySize as Usize)
+        let mut filled = copySize
+        while (filled < spliceBufferSize) {
+            let mut chunk = filled
+            if (spliceBufferSize - filled < chunk) { chunk = spliceBufferSize - filled }
+            std.mem.copy(spliceBuffer + (filled as Usize), spliceBuffer, chunk as Usize)
+            filled = filled + chunk
+        }
+
+        // One Linux iovec: base at byte 0, length at byte 8.
+        let mut iovec = Buffer.new(16)
+        let mut outputStarted = false
+        let mut outputError = 0
+        let mut vmspliceFd = 1
+        if (stdoutIsPipe == false) { vmspliceFd = splicePipeWrite }
+
+        loop {
+            iovec.writeU64LE(0, spliceBuffer as U64)
+            iovec.writeU64LE(8, spliceBufferSize as U64)
+            while (iovec.readU64LE(8) > 0) {
+                let remainingLength = iovec.readU64LE(8) as Int
+                let mut flags = 0
+                if (remainingLength % pageSize == 0) { flags = SPLICE_F_GIFT }
+                let n = vmspliceCall(vmspliceFd, iovec.address, flags)
+                if (n <= 0) {
+                    if (n < 0) { outputError = (0 - n) as Int }
+                    break
+                }
+
+                if (stdoutIsPipe) {
+                    outputStarted = true
+                } else {
+                    let mut remaining = n as Int
+                    while (remaining > 0) {
+                        let s = spliceCall(splicePipeRead, 1, remaining, SPLICE_F_MOVE)
+                        if (s <= 0) {
+                            if (s < 0) { outputError = (0 - s) as Int }
+                            break
+                        }
+                        outputStarted = true
+                        remaining = remaining - (s as Int)
+                    }
+                    if (remaining > 0) { break }
+                }
+
+                iovec.writeU64LE(0, (iovec.readU64LE(0) + (n as U64)))
+                iovec.writeU64LE(8, iovec.readU64LE(8) - (n as U64))
+            }
+            if (outputStarted == false) { break }
+            // A failed/short vmsplice or splice ends the fast path. If it already
+            // emitted bytes, report the failure; otherwise let the caller fall back.
+            if (iovec.readU64LE(8) > 0) { break }
+        }
+
+        linux.syscall.munmap(spliceBuffer, spliceBufferSize as Usize)
+        if (splicePipeRead >= 0) {
+            linux.syscall.close(splicePipeRead)
+            linux.syscall.close(splicePipeWrite)
+        }
+        if (outputStarted) {
+            if (outputError == 0) { return 5 }
+            return outputError
+        }
+        return 0
+    }
+}
 
 fn main() -> Int {
-    let mut value = "y"
-    if (process.args.count > 1) { value = process.args[1] }
-    while (true) { println(value) }
-    return 0
+    initializeLocale()
+    let argc = process.args.count
+
+    // parse_gnu_standard_options_only, with getopt's "+": options until the first
+    // operand, or until `--`.
+    let mut first = 1
+    while (first < argc) {
+        let arg = process.args[first]
+        if (arg.equals("--")) {
+            first = first + 1
+            break
+        }
+        if (arg.length < 2 or arg.startsWith("-") == false) { break }
+        if (arg.startsWith("--")) {
+            let eq = arg.indexOf("=")
+            if (eq == 2) {
+                let prefix = formatThree(translate("%s: option '%s%s' is ambiguous; possibilities:"), programName(), "--", arg.substring(2, arg.length - 2))
+                eprintln(prefix.concat(" '--help' '--version'"))
+                tryHelp()
+                return 1
+            }
+            let mut nameOnly = arg.clone()
+            if (eq > 0) { nameOnly = arg.substring(0, eq) }
+            let help = isLongOption(nameOnly, "help")
+            let ver = isLongOption(nameOnly, "version")
+            if (help and ver == false) {
+                if (eq > 0) {
+                    eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "help"))
+                    tryHelp()
+                    return 1
+                }
+                return usage()
+            }
+            if (ver and help == false) {
+                if (eq > 0) {
+                    eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "version"))
+                    tryHelp()
+                    return 1
+                }
+                return version()
+            }
+            eprint(formatThree(translate("%s: unrecognized option '%s%s'\n"), programName(), "--", arg.substring(2, arg.length - 2)))
+            tryHelp()
+            return 1
+        }
+        eprint(formatTwo(translate("%s: invalid option -- '%c'\n"), programName(), arg.substring(1, 1)))
+        tryHelp()
+        return 1
+    }
+
+    // One line: the operands joined by spaces, or "y".
+    let mut line = "y"
+    if (first < argc) {
+        line = process.args[first]
+        for i in (first + 1)..<argc {
+            line = line.concat(" ", process.args[i])
+        }
+    }
+    line = line.concat("\n")
+    let copySize = line.length
+
+    // GNU raises a buffer of at most BUFSIZ / 2 to BUFSIZ, and fills as many whole
+    // copies of the line as fit in it.
+    let mut bufAlloc = copySize
+    if (bufAlloc <= BUFSIZ / 2) { bufAlloc = BUFSIZ }
+
+    // A minimal write first, which checks the output before the buffer is built.
+    let mut writeError = 0
+    if (fullWrite(line) == copySize) {
+        linux { writeError = linuxSpliceWrite(line, copySize) }
+        if (writeError == 0) {
+            let buffer = repeatLine(line, bufAlloc / copySize)
+            let size = buffer.length
+            while (fullWrite(buffer) == size) {}
+            writeError = currentErrno()
+        }
+    } else {
+        writeError = currentErrno()
+    }
+
+    let message = stringFromCString(strerror(writeError))
+    eprintln(programName().concat(": ", translate("standard output"), ": ", message))
+    return 1
 }

@@ -31,18 +31,15 @@ fn main() -> Int {
     let source = process.args[first]
     let destination = process.args[first + 1]
     let content = tryReadFile(source)
-    match (content) {
-        Option.None => {
-            eprintln("install: cannot read ".concat(source))
-            return 1
-        }
-        Option.Some(data) => {
+    if let data = content {
             if (!writeFile(destination, data)) {
                 eprintln("install: cannot write ".concat(destination))
                 return 1
             }
+        } else {
+            eprintln("install: cannot read ".concat(source))
+            return 1
         }
-    }
     if (chmod(destination, mode) != 0) {
         eprintln("install: cannot set mode on ".concat(destination))
         return 1

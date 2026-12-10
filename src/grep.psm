@@ -1,7 +1,6 @@
 import std.io
 import std.fs
 import std.process
-import std.input
 
 fn main() -> Int {
     if (process.args.count < 2) {
@@ -47,24 +46,21 @@ fn main() -> Int {
     let mut files = 0
     let mut anyFound = false
     if (index >= process.args.count) {
-        let found = printMatches(stdin.readAll(), pattern, "", invert, lineNumbers, countOnly, ignoreCase, quiet, filesOnly, wordOnly, lineOnly)
+        let found = printMatches(readAll(), pattern, "", invert, lineNumbers, countOnly, ignoreCase, quiet, filesOnly, wordOnly, lineOnly)
         if (found) { return 0 }
         return 1
     }
     while (index < process.args.count) {
         let path = process.args[index]
         let content = tryReadFile(path)
-        match (content) {
-            Option.Some(text) => {
+        if let text = content {
                 let found = printMatches(text, pattern, path, invert, lineNumbers, countOnly, ignoreCase, quiet, filesOnly, wordOnly, lineOnly)
                 if (found) { anyFound = true }
                 if (found and quiet) { return 0 }
-            }
-            Option.None => {
+            } else {
                 eprintln("grep: cannot open ".concat(path))
                 files = 2
             }
-        }
         index = index + 1
     }
     if (files != 0) { return files }

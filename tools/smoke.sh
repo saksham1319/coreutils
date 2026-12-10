@@ -16,8 +16,8 @@ test "$("$BIN/cat" -n <<'EOF'
 a
 b
 EOF
-)" = "1 a
-2 b"
+)" = "     1	a
+     2	b"
 test "$("$BIN/cat" -s <<'EOF'
 a
 

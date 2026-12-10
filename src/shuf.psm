@@ -1,10 +1,9 @@
+import std.core.vec
 import std.io
 import std.fs
-import std.input
 import std.process
 import std.string
 import std.time
-import std.vec
 
 fn main() -> Int {
     let mut limit = -1
@@ -22,10 +21,11 @@ fn main() -> Int {
         eprintln("shuf: usage: shuf [-n COUNT] [FILE]")
         return 1
     }
-    let mut input = stdin.readAll()
+    let mut input = ""
     if (process.args.count == fileIndex + 1) {
-        input = readFile(process.args[fileIndex])
-    }
+        if (process.args[fileIndex] == "-") { input = readAll() }
+        else { input = readFile(process.args[fileIndex]) }
+    } else { input = readAll() }
     let mut lines: Vec<String> = input.lines()
     if (lines.length == 0) { return 0 }
     let mut seed = unixTime().asSeconds as I64

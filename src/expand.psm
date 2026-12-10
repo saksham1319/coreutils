@@ -1,11 +1,11 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 
 fn main() -> Int {
-    let mut input = stdin.readAll()
-    if (process.args.count > 1) { input = readFile(process.args[1]) }
+    let mut input = ""
+    if (process.args.count > 1 and process.args[1] != "-") { input = readFile(process.args[1]) }
+    else { input = readAll() }
     let mut output = ""
     for line in input.lines() {
         let mut column = 0

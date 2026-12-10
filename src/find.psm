@@ -29,8 +29,7 @@ fn main() -> Int {
 fn walk(path: String, wanted: String, wantedType: String) {
     let name = leaf(path)
     let info = metadata(path)
-    match (info) {
-        Option.Some(value) => {
+    if let value = info {
             let mut typeMatches = true
             if (wantedType.equals("f")) { typeMatches = value.isFile }
             if (wantedType.equals("d")) { typeMatches = value.isDirectory }
@@ -43,9 +42,7 @@ fn walk(path: String, wanted: String, wantedType: String) {
                     index = index + 1
                 }
             }
-        }
-        Option.None => {}
-    }
+        } else {}
 }
 
 fn leaf(path: String) -> String {

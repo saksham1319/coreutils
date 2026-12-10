@@ -8,8 +8,7 @@ fn main() -> Int {
         return 1
     }
     let path = process.env("PATH")
-    match (path) {
-        Option.Some(value) => {
+    if let value = path {
             for directory in value.split(":") {
                 let candidate = joinPath(directory, process.args[1])
                 if (fileExists(candidate)) {
@@ -17,8 +16,6 @@ fn main() -> Int {
                     return 0
                 }
             }
-        }
-        Option.None => {}
-    }
+        } else {}
     return 1
 }

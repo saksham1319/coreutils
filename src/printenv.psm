@@ -9,10 +9,7 @@ fn main() -> Int {
     let mut failed = 0
     let mut i = 1
     while (i < process.args.count) {
-        match (process.env(process.args[i])) {
-            Option.Some(value) => { println(value) }
-            Option.None => { failed = 1 }
-        }
+        if let value = process.env(process.args[i]) { println(value) } else { failed = 1 }
         i = i + 1
     }
     return failed

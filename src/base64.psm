@@ -1,6 +1,5 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 import std.string
 
@@ -9,10 +8,12 @@ fn main() -> Int {
     if (process.args.count > 1 and process.args[1].equals("-d")) {
         decode = true
     }
-    let mut input = stdin.readAll()
-    if (process.args.count > 1 and !process.args[1].equals("-d")) {
-        input = readFile(process.args[process.args.count - 1])
-    }
+    let mut fileIndex = 1
+    if (decode) { fileIndex = 2 }
+    let mut input = ""
+    if (process.args.count > fileIndex and process.args[fileIndex] != "-") {
+        input = readFile(process.args[fileIndex])
+    } else { input = readAll() }
     if (decode) { return decodeInput(input) }
     print(encodeInput(input))
     return 0

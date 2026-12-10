@@ -39,10 +39,7 @@ fn main() -> Int {
 
 fn makeParents(path: String) -> Bool {
     let existing = metadata(path)
-    match (existing) {
-        Option.Some(_) => { return true }
-        Option.None => {}
-    }
+    if let ignoredValue = existing { return true } else {}
     let slash = path.lastIndexOf("/")
     if (slash > 0) {
         let parent = path.substring(0, slash)

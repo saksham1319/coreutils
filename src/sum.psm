@@ -1,15 +1,15 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 
 fn main() -> Int {
-    let mut input = stdin.readAll()
+    let mut input = ""
     let mut path = "-"
     if (process.args.count > 1) {
         path = process.args[1]
-        input = readFile(path)
     }
+    if (path == "-") { input = readAll() }
+    else { input = readFile(path) }
     let mut checksum = 0
     for byte in input {
         checksum = (checksum + (byte as Int)) % 65536

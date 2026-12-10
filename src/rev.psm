@@ -1,8 +1,7 @@
 import std.io
-import std.input
 
 fn main() -> Int {
-    for line in stdin.readAll().lines() {
+    for line in readAll().lines() {
         let mut output = ""
         let mut index = line.length - 1
         while (index >= 0) {

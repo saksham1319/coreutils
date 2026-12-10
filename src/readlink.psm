@@ -8,14 +8,11 @@ fn main() -> Int {
         return 1
     }
     let target = readLink(process.args[1])
-    match (target) {
-        Option.Some(value) => {
+    if let value = target {
             println(value)
             return 0
-        }
-        Option.None => {
+        } else {
             eprintln("readlink: cannot read ".concat(process.args[1]))
             return 1
         }
-    }
 }

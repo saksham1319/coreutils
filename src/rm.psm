@@ -49,9 +49,7 @@ fn main() -> Int {
 
 fn removePath(path: String, recursive: Bool) -> Bool {
     let info = metadata(path)
-    match (info) {
-        Option.None => { return false }
-        Option.Some(m) => {
+    if let m = info {
             if (m.isDirectory) {
                 if (!recursive) { return false }
                 let entries = listDirectory(path)
@@ -63,6 +61,5 @@ fn removePath(path: String, recursive: Bool) -> Bool {
                 return removeDirectory(path)
             }
             return deleteFile(path)
-        }
-    }
+        } else { return false }
 }

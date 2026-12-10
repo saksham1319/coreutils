@@ -1,12 +1,11 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 import std.string
 
 fn main() -> Int {
     let mut width = 75
-    let mut input = stdin.readAll()
+    let mut input = ""
     let mut argument = 1
     if (process.args.count > 1 and process.args[1].equals("-w")) {
         if (process.args.count < 3) {
@@ -22,8 +21,9 @@ fn main() -> Int {
         argument = 3
     }
     if (process.args.count > argument) {
-        input = readFile(process.args[argument])
-    }
+        if (process.args[argument] == "-") { input = readAll() }
+        else { input = readFile(process.args[argument]) }
+    } else { input = readAll() }
     if (width < 1) { return 1 }
 
     let mut paragraph = StringBuilder.new()

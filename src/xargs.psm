@@ -1,7 +1,6 @@
+import std.core.vec
 import std.io
-import std.input
 import std.process
-import std.vec
 
 fn main() -> Int {
     if (process.args.count < 2) {
@@ -15,7 +14,7 @@ fn main() -> Int {
     }
     let command = process.args[commandIndex]
     let mut status = 0
-    for line in stdin.readAll().lines() {
+    for line in readAll().lines() {
         if (line.isEmpty) { continue }
         let mut arguments: Vec<String> = []
         let mut index = commandIndex + 1

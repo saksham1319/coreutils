@@ -1,14 +1,13 @@
 import std.io
 import std.fs
-import std.input
 import std.process
 import std.string
 
 fn main() -> Int {
-    let mut input = stdin.readAll()
+    let mut input = ""
     if (process.args.count > 1) {
         input = readFile(process.args[process.args.count - 1])
-    }
+    } else { input = readAll() }
     let mut out = StringBuilder.new()
     let mut i = 0
     while (i < input.length) {

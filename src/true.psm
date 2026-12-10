@@ -1,3 +1,51 @@
+// GNU coreutils true behavior. GPL-3.0-or-later.
+import core.i18n
+import std.io
+import std.process
+import std.string
+
+private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
+private extern fn perror(prefix: String borrow)
+
+fn writeMessage(message: String) -> Bool {
+    let prefix = process.args[0].concat(": ", translate("write error"))
+    if (proc_write(1, message, message.length) == message.length) { return true }
+    perror(prefix)
+    return false
+}
+
+fn usage() -> Int {
+    let invoked = process.args[0]
+    let message = formatTwo(translate("Usage: %s [ignored command line arguments]\n  or:  %s OPTION\n"), invoked, invoked)
+        .concat(translate("Exit with a status code indicating success."), "\n\n")
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(formatOne(translate("\nYour shell may have its own version of %s, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n"), "true"))
+        .concat("\n", formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
+        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
+        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
+        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", "true"))
+        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), "true", translate(" invocation")))
+    if (writeMessage(message) == false) { return 1 }
+    return 0
+}
+
+fn version() -> Int {
+    let message = "true (Prismio coreutils) 0.1.0\n"
+        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
+        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
+        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
+        .concat(formatOne(translate("Written by %s.\n"), "Jim Meyering"))
+    if (writeMessage(message) == false) { return 1 }
+    return 0
+}
+
 fn main() -> Int {
+    // GNU examines these options only when they are the sole argument.
+    if (process.args.count == 2) {
+        initializeLocale()
+        if (process.args[1] == "--help") { return usage() }
+        if (process.args[1] == "--version") { return version() }
+    }
     return 0
 }

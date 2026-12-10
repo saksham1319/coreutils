@@ -8,17 +8,14 @@ fn main() -> Int {
         return 1
     }
     let info = metadata(process.args[1])
-    match (info) {
-        Option.Some(m) => {
+    if let m = info {
             print("size=")
             print(m.size)
             print(" modified=")
             println(m.modified.asSeconds)
             return 0
-        }
-        Option.None => {
+        } else {
             eprintln("stat: cannot stat ".concat(process.args[1]))
             return 1
         }
-    }
 }
