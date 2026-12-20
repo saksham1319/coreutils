@@ -10,7 +10,7 @@ private extern fn setlocale(category: Int, locale: String borrow) -> Ptr
 macos {
     private extern fn __error() -> Ptr<Int>
     private fn i18nCurrentErrno() -> Int { return __error().load() }
-    private extern fn open(path: String borrow, flags: Int) -> Int
+    private extern fn open(path: String borrow, flags: Int, ...) -> Int
     private extern fn read(fd: Int, bytes: Usize, length: Usize) -> I64
     private extern fn close(fd: Int) -> Int
     let mut localeReady = false

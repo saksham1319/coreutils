@@ -1,19 +1,178 @@
+// GNU coreutils sum behavior (BSD and SysV checksums). GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Print or check BSD (16-bit) checksums.\nLegacy interface to the cksum(1) utility.\n\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("  -r\n         use BSD sum algorithm (the default), use 1K blocks\n"))
+        .concat(translate("  -s, --sysv\n         use System V sum algorithm, use 512 bytes blocks\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("sum"))
+    return writeMessage(message, 1)
+}
+
+fn padZero5(value: Int) -> String {
+    let s = value.toString()
+    let mut out = ""
+    let mut n = 5 - s.length
+    while (n > 0) {
+        out = out.concat("0")
+        n = n - 1
+    }
+    return out.concat(s)
+}
+
+fn padSpace5(value: I64) -> String {
+    let s = value.toString()
+    let mut out = ""
+    let mut n = 5 - s.length
+    while (n > 0) {
+        out = out.concat(" ")
+        n = n - 1
+    }
+    return out.concat(s)
+}
+
+fn sumFd(fd: Int, path: String, sysv: Bool, showName: Bool) -> Bool {
+    let buf = Buffer.new(32768)
+    let mut total: I64 = 0
+    let mut bsdChecksum = 0
+    let mut sysvAcc: U64 = 0
+
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 32768)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(quotefArg(path), currentErrno())
+            return false
+        }
+        if (n == 0) { break }
+        total = total + n
+        let base = buf.address
+        let limit = n as Usize
+        let mut i: Usize = 0
+        if (sysv) {
+            while (i < limit) {
+                sysvAcc = sysvAcc + (loadU8(base + i) as U64)
+                i = i + 1
+            }
+        } else {
+            while (i < limit) {
+                bsdChecksum = (bsdChecksum >> 1) + ((bsdChecksum & 1) << 15)
+                bsdChecksum = (bsdChecksum + (loadU8(base + i) as Int)) & 65535
+                i = i + 1
+            }
+        }
+    }
+
+    let mut line = ""
+    if (sysv) {
+        let s32 = sysvAcc & (4294967295 as U64)
+        let r = (s32 & (65535 as U64)) + (s32 >> (16 as U64))
+        let checksum = ((r & (65535 as U64)) + (r >> (16 as U64))) as Int
+        let blocks = (total + (511 as I64)) / (512 as I64)
+        line = checksum.toString().concat(" ", blocks.toString())
+    } else {
+        let blocks = (total + (1023 as I64)) / (1024 as I64)
+        line = padZero5(bsdChecksum).concat(" ", padSpace5(blocks))
+    }
+    if (showName) {
+        line = line.concat(" ", path)
+    }
+    line = line.concat("\n")
+    return writeMessage(line, 1) == 0
+}
 
 fn main() -> Int {
-    let mut input = ""
-    let mut path = "-"
-    if (process.args.count > 1) {
-        path = process.args[1]
+    initializeLocale()
+    let mut sysv = false
+    let candidates: Vec<String> = ["sysv", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { sysv = true }
+            else if (matched == 1) { return usage() }
+            else if (matched == 2) { return emitVersion("sum", "Kayvan Aghaiepour and David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "r") { sysv = false }
+                else if (flag == "s") { sysv = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
     }
-    if (path == "-") { input = readAll() }
-    else { input = readFile(path) }
-    let mut checksum = 0
-    for byte in input {
-        checksum = (checksum + (byte as Int)) % 65536
+
+    if (operands.length == 0) {
+        if (sumFd(0, "-", sysv, false)) { return 0 }
+        return 1
     }
-    println(checksum.toString() + " " + input.length.toString() + " " + path)
-    return 0
+
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        let path = operands[k]
+        if (path == "-") {
+            if (sumFd(0, "-", sysv, true) == false) { ok = false }
+        } else {
+            setErrno(0)
+            let fd = open(path, 0)
+            if (fd < 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                ok = false
+            } else {
+                if (sumFd(fd, path, sysv, true) == false) { ok = false }
+                close(fd)
+            }
+        }
+        k = k + 1
+    }
+    if (ok) { return 0 }
+    return 1
 }

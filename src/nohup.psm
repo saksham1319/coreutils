@@ -1,0 +1,190 @@
+// GNU coreutils nohup behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+import std.sys
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn dup2(oldFd: Int, newFd: Int) -> Int
+private extern fn fcntl(fd: Int, cmd: Int, ...) -> Int
+private extern fn isatty(fd: Int) -> Int
+private extern fn signal(sig: Int, handler: Usize) -> Usize
+private extern fn umask(mask: Int) -> Int
+private extern fn execvp(file: String borrow, argv: Usize) -> Int
+private extern fn strdup(text: String borrow) -> Ptr
+
+macos {
+    fn openAppendFlags() -> Int { return 1 | 512 | 8 } // O_WRONLY | O_CREAT | O_APPEND
+}
+linux {
+    fn openAppendFlags() -> Int { return 1 | 64 | 1024 }
+}
+
+fn usage(internalFailure: Int) -> Int {
+    let name = programName()
+    let message = formatTwo(translate("Usage: %s COMMAND [ARG]...\n  or:  %s OPTION\n"), name, name)
+        .concat(translate("Run COMMAND, ignoring hangup signals.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(formatOne(translate("\nIf standard input is a terminal, redirect it from an unreadable file.\nIf standard output is a terminal, append output to 'nohup.out' if possible,\n'$HOME/nohup.out' otherwise.\nIf standard error is a terminal, redirect it to standard output.\nTo save output to FILE, use '%s COMMAND > FILE'.\n"), name))
+        .concat(builtinWarning("nohup"))
+        .concat(translate("\nExit status:\n  125  if the nohup command itself fails\n  126  if COMMAND is found but cannot be invoked\n  127  if COMMAND cannot be found\n  -    the exit status of COMMAND otherwise\n"))
+        .concat(ancillaryInfo("nohup"))
+    return writeMessage(message, internalFailure)
+}
+
+fn execCommand(args: Vec<String>) -> Int {
+    let count = args.length
+    let mut argvBuf = Buffer.new((count + 1) * 8)
+    let mut i = 0
+    while (i < count) {
+        let raw = strdup(args[i])
+        argvBuf.writeU64LE(i * 8, addressOf(raw) as U64)
+        i = i + 1
+    }
+    argvBuf.writeU64LE(count * 8, 0 as U64)
+    setErrno(0)
+    execvp(args[0], argvBuf.address)
+    return currentErrno()
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut internalFailure = 125
+    if (posixlyCorrect()) { internalFailure = 127 }
+    let candidates: Vec<String> = ["help", "version"]
+
+    let mut i = 1
+    let argc = process.args.count
+    while (i < argc) {
+        let arg = process.args[i]
+        if (arg == "--") {
+            i = i + 1
+            break
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return internalFailure }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return internalFailure
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return internalFailure
+            }
+            if (matched == 0) { return usage(internalFailure) }
+            if (matched == 1) { return emitVersionWithStatus("nohup", "Jim Meyering", internalFailure) }
+        }
+        if (arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return internalFailure
+        }
+        break
+    }
+
+    if (i >= argc) {
+        emitMissingOperand()
+        return internalFailure
+    }
+
+    let ignoringInput = isatty(0) == 1
+    setErrno(0)
+    let redirectingStdout = isatty(1) == 1
+    let stdoutClosed = redirectingStdout == false and currentErrno() == 9
+    let redirectingStderr = isatty(2) == 1
+
+    if (ignoringInput) {
+        setErrno(0)
+        let nullFd = open("/dev/null", 1) // O_WRONLY
+        if (nullFd < 0 or (nullFd != 0 and (dup2(nullFd, 0) < 0 or close(nullFd) != 0))) {
+            emitErrnoError(translate("failed to render standard input unusable"), currentErrno())
+            return internalFailure
+        }
+        if (redirectingStdout == false and redirectingStderr == false) {
+            emitError(translate("ignoring input"))
+        }
+    }
+
+    let mut outFd = 1
+    if (redirectingStdout or (redirectingStderr and stdoutClosed)) {
+        let flags = openAppendFlags()
+        let origUmask = umask(0)
+        let mut target = "nohup.out"
+        setErrno(0)
+        outFd = open(target, flags, 384) // 0600
+        if (outFd < 0) {
+            let err1 = currentErrno()
+            let mut homeTarget = ""
+            if let home = process.env("HOME") {
+                homeTarget = home.concat("/nohup.out")
+                setErrno(0)
+                outFd = open(homeTarget, flags, 384)
+            }
+            if (outFd < 0) {
+                let err2 = currentErrno()
+                umask(origUmask)
+                emitErrnoError(formatOne(translate("failed to open %s"), quoteArg(target)), err1)
+                if (homeTarget.length > 0) {
+                    emitErrnoError(formatOne(translate("failed to open %s"), quoteArg(homeTarget)), err2)
+                }
+                return internalFailure
+            }
+            target = homeTarget
+        }
+        umask(origUmask)
+        if (redirectingStdout and outFd != 1) {
+            if (dup2(outFd, 1) < 0 or close(outFd) != 0) {
+                emitErrnoError(formatOne(translate("failed to open %s"), quoteArg(target)), currentErrno())
+                return internalFailure
+            }
+            outFd = 1
+        }
+        if (ignoringInput) {
+            emitError(formatOne(translate("ignoring input and appending output to %s"), quoteArg(target)))
+        } else {
+            emitError(formatOne(translate("appending output to %s"), quoteArg(target)))
+        }
+    }
+
+    let mut savedStderr = 2
+    if (redirectingStderr) {
+        savedStderr = fcntl(2, 67, 3) // F_DUPFD_CLOEXEC on macOS; harmless fallback below
+        linux { savedStderr = fcntl(2, 1030, 3) }
+        if (redirectingStdout == false) {
+            if (ignoringInput) {
+                emitError(translate("ignoring input and redirecting standard error to standard output"))
+            } else {
+                emitError(translate("redirecting standard error to standard output"))
+            }
+        }
+        if (dup2(outFd, 2) < 0) {
+            emitErrnoError(translate("failed to redirect standard error"), currentErrno())
+            return internalFailure
+        }
+        if (stdoutClosed) { close(outFd) }
+    }
+
+    signal(1, 1) // SIGHUP, SIG_IGN
+
+    let mut cmdArgs: Vec<String> = []
+    let mut k = i
+    while (k < argc) {
+        cmdArgs.push(process.args[k].concat(""))
+        k = k + 1
+    }
+    let err = execCommand(cmdArgs)
+    let mut exitStatus = 126
+    if (err == 2) { exitStatus = 127 }
+    if (savedStderr >= 0 and dup2(savedStderr, 2) == 2) {
+        emitErrnoError(formatOne(translate("failed to run command %s"), quoteArg(cmdArgs[0])), err)
+    }
+    return exitStatus
+}

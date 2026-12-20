@@ -1,49 +1,262 @@
+// GNU coreutils mkdir behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.mode
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
+import std.platform
 import std.process
+import std.string
+
+private extern fn mkdir(path: String borrow, mode: Int) -> Int
+private extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn umask(mask: Int) -> Int
+private extern fn stat(path: String borrow, statBuffer: Usize) -> Int
+
+macos {
+    fn isDirMode(st: Buffer) -> Bool { return ((st.readU16LE(4) as Int) & 61440) == 16384 }
+}
+linux {
+    fn isDirMode(st: Buffer) -> Bool {
+        let mut offset = 16
+        if (platform.architecture == Architecture.X86_64) { offset = 24 }
+        return ((st.readU32LE(offset) as Int) & 61440) == 16384
+    }
+}
+
+fn errExist() -> Int { return 17 }
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... DIRECTORY...\n"), programName())
+        .concat(translate("Create the DIRECTORY(ies), if they do not already exist.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -m, --mode=MODE\n         set file mode (as in chmod), not a=rwx - umask\n"))
+        .concat(translate("  -p, --parents\n         no error if existing, make parent directories as needed,\n         with their file modes unaffected by any -m option\n"))
+        .concat(translate("  -v, --verbose\n         print a message for each created directory\n"))
+        .concat(translate("  -Z\n         set SELinux security context of each created directory\n         to the default type\n"))
+        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("mkdir"))
+    return writeMessage(message, 1)
+}
+
+fn isExistingDir(path: String) -> Bool {
+    let st = Buffer.new(256)
+    return stat(path, st.address) == 0 and isDirMode(st)
+}
+
+fn stripTrailingSlashes(path: String) -> String {
+    let mut end = path.length
+    while (end > 1 and path.byteAt(end - 1) == 47) {
+        end = end - 1
+    }
+    return path.substring(0, end)
+}
+
+fn announce(dir: String, verbose: Bool) {
+    if (verbose) {
+        let msg = programName().concat(": ", formatOne(translate("created directory %s"), quoteArg(dir)))
+        println(msg)
+    }
+}
+
+fn makeParents(rawPath: String, mode: Int, parentMode: Int, hasCustomMode: Bool, verbose: Bool) -> Bool {
+    let cleaned = stripTrailingSlashes(rawPath)
+    if (cleaned.length == 0) {
+        emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(rawPath)), 2)
+        return false
+    }
+    if (isExistingDir(cleaned)) { return true }
+
+    let mut current = ""
+    let mut i = 0
+    if (cleaned.startsWith("/")) {
+        current = "/"
+        while (i < cleaned.length and cleaned.byteAt(i) == 47) { i = i + 1 }
+    }
+
+    while (i < cleaned.length) {
+        let mut end = i
+        while (end < cleaned.length and cleaned.byteAt(end) != 47) { end = end + 1 }
+        let comp = cleaned.substring(i, end - i)
+        let mut next = comp.clone()
+        if (current == "/") { next = "/".concat(comp) }
+        else if (current.length > 0) { next = current.concat("/", comp) }
+        let mut nextStart = end
+        while (nextStart < cleaned.length and cleaned.byteAt(nextStart) == 47) { nextStart = nextStart + 1 }
+        let isLast = nextStart >= cleaned.length
+
+        if (isExistingDir(next) == false) {
+            let mut createMode = parentMode
+            if (isLast) { createMode = mode }
+            setErrno(0)
+            if (mkdir(next, createMode) != 0) {
+                let err = currentErrno()
+                if (err == errExist() and isExistingDir(next)) {
+                    // Existing directory created concurrently or matched.
+                } else {
+                    emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(next)), err)
+                    return false
+                }
+            } else {
+                announce(next, verbose)
+                if (isLast and hasCustomMode) {
+                    setErrno(0)
+                    if (chmod(next, mode) != 0) {
+                        emitErrnoError(formatOne(translate("cannot set permissions of %s"), quoteArg(next)), currentErrno())
+                        return false
+                    }
+                }
+            }
+        }
+        current = next
+        i = nextStart
+    }
+    return true
+}
 
 fn main() -> Int {
-    if (process.args.count == 1) {
-        eprintln("mkdir: missing operand")
-        return 1
-    }
-
+    initializeLocale()
     let mut parents = false
+    let mut verbose = false
+    let mut hasMode = false
+    let mut modeSpec = ""
+    let candidates: Vec<String> = ["context", "mode", "parents", "verbose", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
     let mut i = 1
-    if (process.args[1].equals("-p")) {
-        parents = true
-        i = 2
-    }
-    if (i >= process.args.count) {
-        eprintln("mkdir: missing operand")
-        return 1
-    }
-    let mut failed = 0
-
     while (i < process.args.count) {
-        let path = process.args[i]
-
-        let mut created = false
-        if (parents) { created = makeParents(path) }
-        else { created = makeDirectory(path) }
-        if (!created) {
-            eprintln("mkdir: cannot create directory ".concat(path))
-            failed = 1
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
         }
-
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitError(translate("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel"))
+                }
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    modeSpec = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong("mode")
+                        return 1
+                    }
+                    i = i + 1
+                    modeSpec = process.args[i]
+                }
+                hasMode = true
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 2) { parents = true }
+            else if (matched == 3) { verbose = true }
+            else if (matched == 4) { return usage() }
+            else if (matched == 5) { return emitVersion("mkdir", "David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "p") { parents = true }
+                else if (flag == "v") { verbose = true }
+                else if (flag == "Z") { }
+                else if (flag == "m") {
+                    if (j + 1 < arg.length) {
+                        modeSpec = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        modeSpec = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort("m")
+                        return 1
+                    }
+                    hasMode = true
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
         i = i + 1
     }
 
-    return failed
-}
-
-fn makeParents(path: String) -> Bool {
-    let existing = metadata(path)
-    if let ignoredValue = existing { return true } else {}
-    let slash = path.lastIndexOf("/")
-    if (slash > 0) {
-        let parent = path.substring(0, slash)
-        if (!makeParents(parent)) { return false }
+    if (operands.length == 0) {
+        emitMissingOperand()
+        return 1
     }
-    return makeDirectory(path)
+
+    let origUmask = umask(0)
+    let mut mode = MODE_RWX_UGO & (MODE_ALL_BITS ^ origUmask)
+    let parentMode = MODE_RWX_UGO & (MODE_ALL_BITS ^ (origUmask & (MODE_ALL_BITS ^ 192))) // clear ~0300 (IWUSR|IXUSR)
+    if (hasMode) {
+        let compiled = compileMode(modeSpec)
+        if (compiled.valid == false) {
+            umask(origUmask)
+            emitError(formatOne(translate("invalid mode %s"), quoteArg(modeSpec)))
+            return 1
+        }
+        mode = adjustMode(MODE_RWX_UGO, true, origUmask, compiled)
+    }
+    umask(0)
+
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        let dir = operands[k]
+        if (parents) {
+            if (makeParents(dir, mode, parentMode, hasMode, verbose) == false) {
+                ok = false
+            }
+        } else {
+            setErrno(0)
+            if (mkdir(dir, mode) != 0) {
+                emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(dir)), currentErrno())
+                ok = false
+            } else {
+                announce(dir, verbose)
+                if (hasMode) {
+                    setErrno(0)
+                    if (chmod(dir, mode) != 0) {
+                        emitErrnoError(formatOne(translate("cannot set permissions of %s"), quoteArg(dir)), currentErrno())
+                        ok = false
+                    }
+                }
+            }
+        }
+        k = k + 1
+    }
+
+    umask(origUmask)
+    if (ok) { return 0 }
+    return 1
 }

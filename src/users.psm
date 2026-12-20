@@ -1,0 +1,88 @@
+// GNU coreutils users behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn setutxent()
+private extern fn getutxent() -> Usize
+private extern fn endutxent()
+
+macos {
+    fn utTypeOff() -> Usize { return 296 as Usize }
+    fn utUserOff() -> Usize { return 0 as Usize }
+    fn utUserLen() -> Int { return 256 }
+    fn userProcessType() -> Int { return 7 }
+}
+linux {
+    fn utTypeOff() -> Usize { return 0 as Usize }
+    fn utUserOff() -> Usize { return 44 as Usize }
+    fn utUserLen() -> Int { return 32 }
+    fn userProcessType() -> Int { return 7 }
+}
+
+fn readFixedStr(addr: Usize, maxLen: Int) -> String {
+    let mut b = Buffer.withCapacity(maxLen)
+    let mut i = 0
+    while (i < maxLen) {
+        let ch = loadU8(addr + (i as Usize))
+        if (ch == (0 as U8)) { break }
+        b.push(ch)
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
+        .concat(translate("Output who is currently logged in according to FILE.\n\n"))
+        .concat(translate("      --help     display this help and exit\n"))
+        .concat(translate("      --version  output version information and exit\n"))
+        .concat(ancillaryInfo("users"))
+    return writeMessage(message, 1)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    if (argc == 2) {
+        if (process.args[1] == "--help") { return usage() }
+        if (process.args[1] == "--version") {
+            return emitVersionWithStatus("users", "Joseph Arceneaux, David MacKenzie", 1)
+        }
+    }
+    if (argc > 2) {
+        emitExtraOperand(process.args[2].clone())
+        return 1
+    }
+    let mut names: Vec<String> = []
+    setutxent()
+    loop {
+        let ptr = getutxent()
+        if (ptr == (0 as Usize)) { break }
+        let utType = loadU32(ptr + utTypeOff()) as Int
+        if (utType == userProcessType()) {
+            let name = readFixedStr(ptr + utUserOff(), utUserLen())
+            if (name.length > 0) {
+                names.push(name)
+            }
+        }
+    }
+    endutxent()
+    names.sort()
+    let mut out = ""
+    let mut i = 0
+    while (i < names.length) {
+        if (i > 0) { out = out.concat(" ") }
+        out = out.concat(names[i].clone())
+        i = i + 1
+    }
+    if (names.length > 0) {
+        out = out.concat("\n")
+    }
+    return writeMessage(out, 1)
+}

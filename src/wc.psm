@@ -4,11 +4,17 @@ import std.fs
 import std.process
 import std.string
 import std.mem
+import std.platform
+import std.sys
 import std.core.vec
 
 private extern fn open(path: String borrow, flags: Int) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn fstat(fd: Int, statBuffer: Usize) -> Int
+private extern fn lseek(fd: Int, offset: I64, origin: Int) -> I64
+private extern fn memchr(ptr: Usize, ch: Int, count: Usize) -> Ptr
+private extern fn getpagesize() -> Int
 private extern fn perror(prefix: String borrow)
 private extern fn mbrtowc(out: Usize, bytes: Usize, length: Usize, state: Usize) -> I64
 private extern fn iswspace(value: U32) -> Int
@@ -39,22 +45,84 @@ private extern fn wcwidth(value: U32) -> Int
 private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
 private extern fn strerror(error: Int) -> Ptr
 
-// Count each input in one pass. A decoder state is carried across reads so that
-// a character split at the 64 KiB boundary is counted only once.
-fn readCounts(fd: Int) -> WcCounts {
-    let input = Buffer.new(65536)
-    let mut state = Buffer.new(128)
-    let wide = Buffer.new(4)
+let WC_IO_BUFSIZE = 262144
+
+// Fast path for `wc -c` (or `wc -m` in single-byte locales): use fstat/lseek
+// on regular files and skip reading the bytes, matching GNU wc.c.
+fn countBytesOnly(fd: Int) -> WcCounts {
     let mut counts = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
         bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
-    let mut inWord = false
-    let mut pending = false
-    let mut lineWidth: I64 = 0
-    let multi = multibyteLocale()
-    let mut strict = false
-    if let value = process.env("POSIXLY_CORRECT") { strict = true }
+    let mut skipRead = false
+    let st = Buffer.new(256)
+    if (fstat(fd, st.address) == 0) {
+        let mut isReg = false
+        let mut endPos: I64 = 0
+        let mut blkSize: I64 = 4096
+        macos {
+            isReg = ((st.readU16LE(4) as Int) & 61440) == 32768
+            endPos = st.readI64LE(96)
+            blkSize = st.readI32LE(112) as I64
+        }
+        linux {
+            let mut modeOffset = 16
+            if (platform.architecture == Architecture.X86_64) { modeOffset = 24 }
+            isReg = ((st.readU32LE(modeOffset) as Int) & 61440) == 32768
+            endPos = st.readI64LE(48)
+            if (platform.architecture == Architecture.X86_64) { blkSize = st.readI64LE(56) }
+            else { blkSize = st.readI32LE(56) as I64 }
+        }
+        if (isReg and endPos >= (0 as I64)) {
+            let currentPos = lseek(fd, 0 as I64, 1)
+            let pageSize = getpagesize() as I64
+            if (currentPos >= (0 as I64)) {
+                let mut seekBytes: I64 = 0
+                if (pageSize > (0 as I64) and (endPos % pageSize) != (0 as I64)) {
+                    if (currentPos < endPos) {
+                        seekBytes = endPos - currentPos
+                        skipRead = true
+                    }
+                } else if (endPos > (0 as I64) and blkSize > (0 as I64)) {
+                    let ep1 = endPos - (1 as I64)
+                    let hiPos = ep1 - (ep1 % blkSize)
+                    if (currentPos < hiPos) {
+                        seekBytes = hiPos - currentPos
+                    }
+                }
+                if (seekBytes > (0 as I64)) {
+                    if (lseek(fd, seekBytes, 1) < (0 as I64)) {
+                        skipRead = false
+                    } else {
+                        counts.bytes = seekBytes
+                    }
+                }
+            }
+        }
+    }
+    if (skipRead == false) {
+        let input = Buffer.new(WC_IO_BUFSIZE)
+        loop {
+            let n = read(fd, input.address, WC_IO_BUFSIZE as Usize)
+            if (n < 0) {
+                if (currentErrno() == 4) { continue }
+                counts.error = currentErrno()
+                break
+            }
+            if (n == 0) { break }
+            counts.bytes = counts.bytes + n
+        }
+    }
+    counts.chars = counts.bytes
+    return counts
+}
+
+// Fast path for `-l` (or `-lc`): scan newlines with libc memchr so the host's
+// SIMD implementation runs, matching GNU wc_lines().
+fn countLinesAndBytes(fd: Int) -> WcCounts {
+    let input = Buffer.new(WC_IO_BUFSIZE)
+    let mut counts = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
+        bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
     loop {
-        let n = read(fd, input.address, 65536)
+        let n = read(fd, input.address, WC_IO_BUFSIZE as Usize)
         if (n < 0) {
             if (currentErrno() == 4) { continue }
             counts.error = currentErrno()
@@ -62,31 +130,184 @@ fn readCounts(fd: Int) -> WcCounts {
         }
         if (n == 0) { break }
         counts.bytes = counts.bytes + n
-        let mut i = 0
-        while ((i as I64) < n) {
-            let byte = input.readU8(i) as Int
-            let mut value = byte
-            if (multi and (byte >= 128 or pending)) {
-                let decoded = mbrtowc(wide.address, input.address + (i as Usize), 1, state.address)
-                if (decoded == (-2 as I64)) {
-                    pending = true
-                    i = i + 1
-                    continue
-                }
-                if (decoded == (-1 as I64)) {
-                    if (inWord == false) { counts.words = counts.words + 1 }
+        let mut cursor = input.address
+        let mut remaining = n as Usize
+        while (remaining > 0) {
+            let found = addressOf(memchr(cursor, 10, remaining))
+            if (found == 0) { break }
+            counts.lines = counts.lines + (1 as I64)
+            let consumed = (found - cursor) + 1
+            cursor = found + 1
+            remaining = remaining - consumed
+        }
+    }
+    counts.chars = counts.bytes
+    return counts
+}
+
+// Tight single-byte loop matching GNU wc.c for C/POSIX locales.
+fn countSingleByte(fd: Int) -> WcCounts {
+    let input = Buffer.new(WC_IO_BUFSIZE)
+    let mut counts = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
+        bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
+    let mut inWord = false
+    let mut lineWidth: I64 = 0
+    let mut strict = false
+    if let value = process.env("POSIXLY_CORRECT") { strict = true }
+    loop {
+        let n = read(fd, input.address, WC_IO_BUFSIZE as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            counts.error = currentErrno()
+            break
+        }
+        if (n == 0) { break }
+        counts.bytes = counts.bytes + n
+        let base = input.address
+        let limit = n as Usize
+        let mut i: Usize = 0
+        while (i < limit) {
+            let b = loadU8(base + i) as Int
+            if (b > 32 and b < 127) {
+                lineWidth = lineWidth + (1 as I64)
+                if (inWord == false) {
+                    counts.words = counts.words + (1 as I64)
                     inWord = true
-                    state.fill(0 as U8)
-                    if (pending) { pending = false continue }
-                    i = i + 1
-                    continue
                 }
-                value = wide.readU32LE(0) as Int
-                pending = false
+            } else if (b == 32) {
+                lineWidth = lineWidth + (1 as I64)
+                inWord = false
+            } else if (b == 10) {
+                counts.lines = counts.lines + (1 as I64)
+                if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+                lineWidth = 0 as I64
+                inWord = false
+            } else if (b == 9) {
+                lineWidth = lineWidth + (8 as I64) - (lineWidth % (8 as I64))
+                inWord = false
+            } else if (b == 13 or b == 12) {
+                if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+                lineWidth = 0 as I64
+                inWord = false
+            } else if (b == 11) {
+                inWord = false
+            } else if (b >= 128) {
+                let width = wcwidth(b as U32)
+                if (width > 0) { lineWidth = lineWidth + (width as I64) }
+                if (iswspace(b as U32) != 0 or (strict == false and b == 160)) {
+                    inWord = false
+                } else if (inWord == false) {
+                    counts.words = counts.words + (1 as I64)
+                    inWord = true
+                }
+            } else if (inWord == false) {
+                counts.words = counts.words + (1 as I64)
+                inWord = true
             }
             i = i + 1
-            counts.chars = counts.chars + 1
-            if (value == 10) { counts.lines = counts.lines + 1 }
+        }
+    }
+    if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+    counts.chars = counts.bytes
+    return counts
+}
+
+// Count each input in one pass, taking the fast ASCII path for bytes < 128
+// when no multibyte sequence is pending, and carrying decoder state across reads.
+fn readCounts(fd: Int, needLines: Bool, needWords: Bool, needChars: Bool,
+              needBytes: Bool, needMaxWidth: Bool) -> WcCounts {
+    let multi = multibyteLocale()
+    let countChars = multi and needChars
+    let countBytes = needBytes or (multi == false and needChars)
+    let countComplicated = needWords or needMaxWidth
+    if (countBytes and countChars == false and needLines == false and countComplicated == false) {
+        return countBytesOnly(fd)
+    }
+    if (countChars == false and countComplicated == false) {
+        return countLinesAndBytes(fd)
+    }
+    if (multi == false) {
+        return countSingleByte(fd)
+    }
+
+    let input = Buffer.new(WC_IO_BUFSIZE)
+    let mut state = Buffer.new(128)
+    let wide = Buffer.new(4)
+    let mut counts = WcCounts { lines: 0 as I64, words: 0 as I64, chars: 0 as I64,
+        bytes: 0 as I64, maxWidth: 0 as I64, error: 0 }
+    let mut inWord = false
+    let mut pending = false
+    let mut lineWidth: I64 = 0
+    let mut strict = false
+    if let value = process.env("POSIXLY_CORRECT") { strict = true }
+    loop {
+        let n = read(fd, input.address, WC_IO_BUFSIZE as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            counts.error = currentErrno()
+            break
+        }
+        if (n == 0) { break }
+        counts.bytes = counts.bytes + n
+        let base = input.address
+        let limit = n as Usize
+        let mut i: Usize = 0
+        while (i < limit) {
+            let byte = loadU8(base + i) as Int
+            if (pending == false and byte < 128) {
+                i = i + 1
+                counts.chars = counts.chars + (1 as I64)
+                if (byte > 32 and byte < 127) {
+                    lineWidth = lineWidth + (1 as I64)
+                    if (inWord == false) {
+                        counts.words = counts.words + (1 as I64)
+                        inWord = true
+                    }
+                } else if (byte == 32) {
+                    lineWidth = lineWidth + (1 as I64)
+                    inWord = false
+                } else if (byte == 10) {
+                    counts.lines = counts.lines + (1 as I64)
+                    if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+                    lineWidth = 0 as I64
+                    inWord = false
+                } else if (byte == 9) {
+                    lineWidth = lineWidth + (8 as I64) - (lineWidth % (8 as I64))
+                    inWord = false
+                } else if (byte == 13 or byte == 12) {
+                    if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
+                    lineWidth = 0 as I64
+                    inWord = false
+                } else if (byte == 11) {
+                    inWord = false
+                } else if (inWord == false) {
+                    counts.words = counts.words + (1 as I64)
+                    inWord = true
+                }
+                continue
+            }
+            let decoded = mbrtowc(wide.address, base + i, 1, state.address)
+            if (decoded == (-2 as I64)) {
+                pending = true
+                i = i + 1
+                continue
+            }
+            if (decoded == (-1 as I64)) {
+                if (inWord == false) { counts.words = counts.words + (1 as I64) }
+                inWord = true
+                state.fill(0 as U8)
+                if (pending) {
+                    pending = false
+                    continue
+                }
+                i = i + 1
+                continue
+            }
+            let value = wide.readU32LE(0) as Int
+            pending = false
+            i = i + 1
+            counts.chars = counts.chars + (1 as I64)
+            if (value == 10) { counts.lines = counts.lines + (1 as I64) }
             if (value == 10 or value == 13 or value == 12) {
                 if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
                 lineWidth = 0 as I64
@@ -98,14 +319,15 @@ fn readCounts(fd: Int) -> WcCounts {
             }
             let mut space = iswspace(value as U32) != 0
             if (strict == false and (value == 160 or value == 8199 or value == 8239 or value == 8288)) { space = true }
-            if (space) { inWord = false }
-            else {
-                if (inWord == false) { counts.words = counts.words + 1 }
+            if (space) {
+                inWord = false
+            } else {
+                if (inWord == false) { counts.words = counts.words + (1 as I64) }
                 inWord = true
             }
         }
     }
-    if (pending and inWord == false) { counts.words = counts.words + 1 }
+    if (pending and inWord == false) { counts.words = counts.words + (1 as I64) }
     if (lineWidth > counts.maxWidth) { counts.maxWidth = lineWidth }
     return counts
 }
@@ -181,7 +403,9 @@ fn main() -> Int {
                         return 1
                     }
                     value = process.args[i]
-                } else { value = arg.substring(8, arg.length - 8) }
+                } else {
+                    value = arg.substring(8, arg.length - 8)
+                }
                 let choices: Vec<String> = ["auto", "always", "only", "never"]
                 let mut matches = 0
                 let mut selected = 0
@@ -196,11 +420,21 @@ fn main() -> Int {
                     return 1
                 }
                 totalMode = selected
-            } else if (arg == "--lines") { lines = true }
-            else if (arg == "--words") { words = true }
-            else if (arg == "--chars") { chars = true }
-            else if (arg == "--bytes") { bytes = true }
-            else if (arg == "--max-line-length") { maxWidth = true }
+            } else if (arg == "--lines") {
+                lines = true
+            }
+            else if (arg == "--words") {
+                words = true
+            }
+            else if (arg == "--chars") {
+                chars = true
+            }
+            else if (arg == "--bytes") {
+                bytes = true
+            }
+            else if (arg == "--max-line-length") {
+                maxWidth = true
+            }
             else {
                 eprintln(process.args[0].concat(": unrecognized option '", arg, "'"))
                 return 1
@@ -209,11 +443,21 @@ fn main() -> Int {
             let mut j = 1
             while (j < arg.length) {
                 let option = arg.substring(j, 1)
-                if (option == "l") { lines = true }
-                else if (option == "w") { words = true }
-                else if (option == "m") { chars = true }
-                else if (option == "c") { bytes = true }
-                else if (option == "L") { maxWidth = true }
+                if (option == "l") {
+                    lines = true
+                }
+                else if (option == "w") {
+                    words = true
+                }
+                else if (option == "m") {
+                    chars = true
+                }
+                else if (option == "c") {
+                    bytes = true
+                }
+                else if (option == "L") {
+                    maxWidth = true
+                }
                 else {
                     eprintln(process.args[0].concat(": invalid option -- '", option, "'"))
                     return 1
@@ -238,14 +482,18 @@ fn main() -> Int {
         if (standardOnly == false) { path = files[index] }
         let named = standardOnly == false
         let mut fd = 0
-        if (path != "-") { fd = open(path, 0) }
-        else { hasStdin = true }
+        if (path != "-") {
+            fd = open(path, 0)
+        }
+        else {
+            hasStdin = true
+        }
         if (fd < 0) {
             let error = currentErrno()
             eprintln(process.args[0].concat(": ", path, ": ", stringFromCString(strerror(error))))
             failed = 1
         } else {
-            let counts = readCounts(fd)
+            let counts = readCounts(fd, lines, words, chars, bytes, maxWidth)
             if (counts.error != 0) {
                 eprintln(process.args[0].concat(": ", path, ": ", stringFromCString(strerror(counts.error))))
                 failed = 1
@@ -258,8 +506,12 @@ fn main() -> Int {
             if (counts.maxWidth > total.maxWidth) { total.maxWidth = counts.maxWidth }
             entries.push(WcEntry { path: path, counts: counts, named: named, opened: true })
         }
-        if (standardOnly) { standardOnly = false }
-        else { index = index + 1 }
+        if (standardOnly) {
+            standardOnly = false
+        }
+        else {
+            index = index + 1
+        }
     }
     let mut fields = 0
     if (lines) { fields = fields + 1 }

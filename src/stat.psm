@@ -1,21 +1,345 @@
+// GNU coreutils stat behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.identity
+import core.timeutil
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
+        .concat(translate("Display file or file system status.\n\n"))
+        .concat(translate("  -L, --dereference     follow links\n"))
+        .concat(translate("  -c  --format=FORMAT   use the specified FORMAT instead of the default;\n"))
+        .concat(translate("                          output a newline after each use of FORMAT\n"))
+        .concat(translate("      --printf=FORMAT   like --format, but interpret backslash escapes,\n"))
+        .concat(translate("                          and do not output a mandatory trailing newline\n"))
+        .concat(translate("  -t, --terse           print the information in terse form\n"))
+        .concat(translate("      --help            display this help and exit\n"))
+        .concat(translate("      --version         output version information and exit\n"))
+        .concat(ancillaryInfo("stat"))
+    return writeMessage(message, 1)
+}
+
+fn uidToName(uid: U32) -> String {
+    let info = lookupUserByUid(uid)
+    if (!info.found) { return "UNKNOWN" }
+    return info.name
+}
+
+fn gidToName(gid: U32) -> String {
+    let g = lookupGroupName(gid)
+    if let name = g { return name }
+    return "UNKNOWN"
+}
+
+fn fileTypeChar(mode: Int) -> String {
+    let t = mode & 61440
+    if (t == 32768) { return "-" }
+    if (t == 16384) { return "d" }
+    if (t == 40960) { return "l" }
+    if (t == 8192) { return "c" }
+    if (t == 24576) { return "b" }
+    if (t == 4096) { return "p" }
+    if (t == 49152) { return "s" }
+    return "?"
+}
+
+fn fileTypeName(mode: Int, size: I64) -> String {
+    let t = mode & 61440
+    if (t == 32768) {
+        if (size == (0 as I64)) { return "regular empty file" }
+        return "regular file"
+    }
+    if (t == 16384) { return "directory" }
+    if (t == 40960) { return "symbolic link" }
+    if (t == 8192) { return "character special file" }
+    if (t == 24576) { return "block special file" }
+    if (t == 4096) { return "fifo" }
+    if (t == 49152) { return "socket" }
+    return "weird file"
+}
+
+fn toHexLower(v: U64) -> String {
+    let digits = "0123456789abcdef"
+    if (v == (0 as U64)) { return "0" }
+    let mut n = v
+    let mut rev: Vec<Int> = []
+    while (n > (0 as U64)) {
+        let d = (n % (16 as U64)) as Int
+        rev.push(digits.byteAt(d))
+        n = n / (16 as U64)
+    }
+    let mut out = Buffer.withCapacity(rev.length)
+    let mut i = rev.length - 1
+    while (i >= 0) {
+        out.push(rev[i] as U8)
+        i = i - 1
+    }
+    return out.toString()
+}
+
+fn toOctalStr(v: U64) -> String {
+    let digits = "01234567"
+    if (v == (0 as U64)) { return "0" }
+    let mut n = v
+    let mut rev: Vec<Int> = []
+    while (n > (0 as U64)) {
+        let d = (n % (8 as U64)) as Int
+        rev.push(digits.byteAt(d))
+        n = n / (8 as U64)
+    }
+    let mut out = Buffer.withCapacity(rev.length)
+    let mut i = rev.length - 1
+    while (i >= 0) {
+        out.push(rev[i] as U8)
+        i = i - 1
+    }
+    return out.toString()
+}
+
+fn readSymlinkTarget(path: String) -> String {
+    let buf = Buffer.new(4096)
+    let n = readlink(path, buf.address, 4095 as Usize)
+    if (n <= (0 as I64)) { return "" }
+    let mut out = Buffer.withCapacity(n as Int)
+    let mut i = 0
+    while (i < (n as Int)) {
+        out.push(buf.readU8(i))
+        i = i + 1
+    }
+    return out.toString()
+}
+
+fn formatHumanTime(sec: I64, nsec: I64) -> String {
+    let base = formatEpoch(sec, nsec, "%Y-%m-%d %H:%M:%S.%N %z", false)
+    return base
+}
+
+fn formatQuotedName(path: String, mode: Int) -> String {
+    if (isSymlinkMode(mode)) {
+        let target = readSymlinkTarget(path)
+        return path.concat(" -> ", target)
+    }
+    return path
+}
+
+fn expandFormat(fmt: String, path: String, st: FullStat, interpretEsc: Bool) -> String {
+    let mut out = Buffer.withCapacity(fmt.length + 32)
+    let mut i = 0
+    while (i < fmt.length) {
+        let ch = fmt.byteAt(i)
+        if (interpretEsc and ch == 92 and i + 1 < fmt.length) {
+            let nx = fmt.byteAt(i + 1)
+            if (nx == 110) {
+                out.push(10 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 116) {
+                out.push(9 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 114) {
+                out.push(13 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 92) {
+                out.push(92 as U8)
+                i = i + 2
+                continue
+            }
+        }
+        if (ch != 37 or i + 1 >= fmt.length) {
+            out.push(ch as U8)
+            i = i + 1
+            continue
+        }
+        let spec = fmt.byteAt(i + 1)
+        i = i + 2
+        let mut rep = ""
+        if (spec == 37) { rep = "%" }
+        else if (spec == 97) { rep = toOctalStr((st.mode & 4095) as U64) }
+        else if (spec == 65) { rep = fileTypeChar(st.mode).concat(formatPerm9(st.mode)) }
+        else if (spec == 98) { rep = st.blocks.toString() }
+        else if (spec == 66) { rep = "512" }
+        else if (spec == 100) { rep = st.dev.toString() }
+        else if (spec == 68) { rep = toHexLower(st.dev) }
+        else if (spec == 102) { rep = toHexLower(st.mode as U64) }
+        else if (spec == 70) { rep = fileTypeName(st.mode, st.size) }
+        else if (spec == 103) { rep = (st.gid as Int).toString() }
+        else if (spec == 71) { rep = gidToName(st.gid) }
+        else if (spec == 104) { rep = st.nlink.toString() }
+        else if (spec == 105) { rep = st.ino.toString() }
+        else if (spec == 110) { rep = path.clone() }
+        else if (spec == 78) {
+            if (isSymlinkMode(st.mode)) {
+                rep = shellEscape(path).concat(" -> ", shellEscape(readSymlinkTarget(path)))
+            } else {
+                rep = shellEscape(path)
+            }
+        }
+        else if (spec == 111) { rep = st.blksize.toString() }
+        else if (spec == 115) { rep = st.size.toString() }
+        else if (spec == 117) { rep = (st.uid as Int).toString() }
+        else if (spec == 85) { rep = uidToName(st.uid) }
+        else if (spec == 120) { rep = formatHumanTime(st.atimeSec, st.atimeNsec) }
+        else if (spec == 88) { rep = st.atimeSec.toString() }
+        else if (spec == 121) { rep = formatHumanTime(st.mtimeSec, st.mtimeNsec) }
+        else if (spec == 89) { rep = st.mtimeSec.toString() }
+        else if (spec == 122) { rep = formatHumanTime(st.ctimeSec, st.ctimeNsec) }
+        else if (spec == 90) { rep = st.ctimeSec.toString() }
+        else if (spec == 119) { rep = if (st.birthSec > (0 as I64)) { formatHumanTime(st.birthSec, st.birthNsec) } else { "-" } }
+        else if (spec == 87) { rep = if (st.birthSec > (0 as I64)) { st.birthSec.toString() } else { "0" } }
+        else { rep = "%".concat(fmt.substring(i - 1, 1)) }
+        let mut k = 0
+        while (k < rep.length) {
+            out.push(rep.byteAt(k) as U8)
+            k = k + 1
+        }
+    }
+    return out.toString()
+}
 
 fn main() -> Int {
-    if (process.args.count != 2) {
-        eprintln("stat: usage: stat FILE")
+    initializeLocale()
+    let argc = process.args.count
+    let mut followLinks = false
+    let mut terse = false
+    let mut hasFmt = false
+    let mut fmt = ""
+    let mut isPrintf = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("dereference")
+    longNames.push("format")
+    longNames.push("printf")
+    longNames.push("terse")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 4) { return usage() }
+            if (idx == 5) {
+                return emitVersionWithStatus("stat", "Michael Meskes", 1)
+            }
+            if (idx == 0) {
+                followLinks = true
+                i = i + 1
+                continue
+            }
+            if (idx == 3) {
+                terse = true
+                i = i + 1
+                continue
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            fmt = val
+            hasFmt = true
+            isPrintf = idx == 2
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 76) { followLinks = true }
+                else if (ch == 116) { terse = true }
+                else if (ch == 99) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort("c")
+                        return 1
+                    }
+                    fmt = val
+                    hasFmt = true
+                    isPrintf = false
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        emitMissingOperand()
         return 1
     }
-    let info = metadata(process.args[1])
-    if let m = info {
-            print("size=")
-            print(m.size)
-            print(" modified=")
-            println(m.modified.asSeconds)
-            return 0
+
+    let mut effFmt = fmt
+    if (!hasFmt) {
+        if (terse) {
+            effFmt = "%n %s %b %f %u %g %D %i %h 0 0 %X %Y %Z %W %o"
         } else {
-            eprintln("stat: cannot stat ".concat(process.args[1]))
-            return 1
+            effFmt = "  File: %N\n  Size: %s\tBlocks: %b\tIO Block: %o   %F\nDevice: %d\tInode: %i\tLinks: %h\nAccess: (%a/%A)  Uid: (%u/%U)   Gid: (%g/%G)\nAccess: %x\nModify: %y\nChange: %z\n Birth: %w"
         }
+    }
+
+    let mut ok = true
+    let mut fi = 0
+    while (fi < files.length) {
+        let p = files[fi].clone()
+        let st = if (followLinks) { statFull(p) } else { lstatFull(p) }
+        if (!st.ok) {
+            emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(p)), currentErrno())
+            ok = false
+        } else {
+            let mut rendered = expandFormat(effFmt, p, st, isPrintf)
+            if (!isPrintf) { rendered = rendered.concat("\n") }
+            if (!writeStdout(rendered)) { return reportWriteError(1) }
+        }
+        fi = fi + 1
+    }
+    if (ok) { return 0 }
+    return 1
 }

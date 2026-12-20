@@ -1,28 +1,345 @@
+// GNU coreutils touch behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.timeutil
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    if (process.args.count == 1) {
-        eprintln("touch: missing file operand")
-        return 1
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn utimensat(dirfd: Int, path: String borrow, times: Usize, flag: Int) -> Int
+private extern fn futimens(fd: Int, times: Usize) -> Int
+
+macos {
+    fn openCreateFlags() -> Int { return 1 | 512 | 4 | 131072 }
+}
+linux {
+    fn openCreateFlags() -> Int { return 1 | 64 | 2048 | 256 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
+        .concat(translate("Update the access and modification times of each FILE to the current time.\n\n"))
+        .concat(translate("  -a                     change only the access time\n"))
+        .concat(translate("  -c, --no-create        do not create any files\n"))
+        .concat(translate("  -d, --date=STRING      parse STRING and use it instead of current time\n"))
+        .concat(translate("  -f                     (ignored)\n"))
+        .concat(translate("  -h, --no-dereference   affect each symbolic link instead of any referenced file\n"))
+        .concat(translate("  -m                     change only the modification time\n"))
+        .concat(translate("  -r, --reference=FILE   use this file's times instead of current time\n"))
+        .concat(translate("  -t [[CC]YY]MMDDhhmm[.ss]  use specified time instead of current time\n"))
+        .concat(translate("      --time=WORD        specify which time to change\n"))
+        .concat(translate("      --help             display this help and exit\n"))
+        .concat(translate("      --version          output version information and exit\n"))
+        .concat(ancillaryInfo("touch"))
+    return writeMessage(message, 1)
+}
+
+fn parseTimeWord(word: String) -> Int {
+    if (word == "atime" or word == "access" or word == "use") { return 1 }
+    if (word == "mtime" or word == "modify") { return 2 }
+    // Prefix match check for GNU argmatch compatibility.
+    let mut mask = 0
+    if ("atime".startsWith(word) or "access".startsWith(word) or "use".startsWith(word)) { mask = mask | 1 }
+    if ("mtime".startsWith(word) or "modify".startsWith(word)) { mask = mask | 2 }
+    if (mask == 1 or mask == 2) { return mask }
+    eprint(formatTwo(translate("%s: invalid argument %s for '--time'\n"), programName(), quoteArg(word)))
+    eprint(translate("Valid arguments are:\n  - 'atime', 'access', 'use'\n  - 'mtime', 'modify'\n"))
+    tryHelp()
+    return 0
+}
+
+fn fillTimesBuf(aSec: I64, aNsec: I64, mSec: I64, mNsec: I64) -> Buffer {
+    let mut buf = Buffer.new(32)
+    buf.writeI64LE(0, aSec)
+    buf.writeI64LE(8, aNsec)
+    buf.writeI64LE(16, mSec)
+    buf.writeI64LE(24, mNsec)
+    return buf
+}
+
+fn touchOne(file: String, changeTimes: Int, noCreate: Bool, noDeref: Bool, amtimeNow: Bool, aSec: I64, aNsec: I64, mSec: I64, mNsec: I64) -> Bool {
+    let mut fd = -1
+    let mut openErr = 0
+    let isStdout = file == "-"
+    if (isStdout) {
+        fd = 1
+    } else if (!(noCreate or noDeref)) {
+        // Use platform-safe O_WRONLY|O_CREAT|O_NONBLOCK|O_NOCTTY
+        setErrno(0)
+        fd = open(file, openCreateFlags(), 438)
+        if (fd < 0) {
+            openErr = currentErrno()
+        }
     }
 
-    let mut i = 1
-    let mut failed = 0
+    let mut effANsec = aNsec
+    let mut effMNsec = mNsec
+    if (changeTimes != 3) {
+        if (changeTimes == 2) { effANsec = utimeOmit() }
+        else { effMNsec = utimeOmit() }
+    }
 
-    while (i < process.args.count) {
-        let path = process.args[i]
+    let tsBuf = fillTimesBuf(aSec, effANsec, mSec, effMNsec)
+    let mut timesPtr: Usize = tsBuf.address
+    if (amtimeNow) { timesPtr = 0 as Usize }
 
-        if (!fileExists(path)) {
-            if (!writeFile(path, "")) {
-                eprintln("touch: cannot touch ".concat(path))
-                failed = 1
-            }
+    setErrno(0)
+    let mut rc = 0
+    if (isStdout) {
+        rc = futimens(1, timesPtr)
+    } else if (fd >= 0) {
+        rc = futimens(fd, timesPtr)
+    } else {
+        let mut atflag = 0
+        if (noDeref) { atflag = atSymlinkNofollow() }
+        rc = utimensat(atFdcwd(), file, timesPtr, atflag)
+    }
+    let utimeErr = if (rc == 0) { 0 } else { currentErrno() }
+
+    if (!isStdout and fd >= 0) {
+        if (close(fd) != 0) {
+            emitErrnoError(formatOne(translate("failed to close %s"), quotefArg(file)), currentErrno())
+            return false
         }
+    }
+    if (isStdout and utimeErr == 9 and noCreate) {
+        return true
+    }
+    if (utimeErr != 0) {
+        if (openErr != 0) {
+            let st = statFull(file)
+            if (openErr == 21 or ((openErr == 22 or openErr == 17) and st.ok and isDirMode(st.mode))) {
+                emitErrnoError(formatOne(translate("setting times of %s"), quoteArg(file)), utimeErr)
+            } else {
+                emitErrnoError(formatOne(translate("cannot touch %s"), quoteArg(file)), openErr)
+            }
+        } else {
+            if (noCreate and utimeErr == 2) { return true }
+            emitErrnoError(formatOne(translate("setting times of %s"), quoteArg(file)), utimeErr)
+        }
+        return false
+    }
+    return true
+}
 
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut changeTimes = 0
+    let mut noCreate = false
+    let mut noDeref = false
+    let mut useRef = false
+    let mut refFile = ""
+    let mut flexDate = ""
+    let mut hasFlex = false
+    let mut dateSet = false
+    let mut aSec: I64 = 0 as I64
+    let mut aNsec: I64 = 0 as I64
+    let mut mSec: I64 = 0 as I64
+    let mut mNsec: I64 = 0 as I64
+
+    let mut longNames: Vec<String> = []
+    longNames.push("time")
+    longNames.push("no-create")
+    longNames.push("date")
+    longNames.push("reference")
+    longNames.push("no-dereference")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) {
+                return 1
+            }
+            if (idx == 5) { return usage() }
+            if (idx == 6) {
+                return emitVersionWithStatus("touch", "Paul Rubin, Arnold Robbins, Jim Kingdon, David MacKenzie, Randy Smith", 1)
+            }
+            if (idx == 1) {
+                noCreate = true
+                i = i + 1
+                continue
+            }
+            if (idx == 4) {
+                noDeref = true
+                i = i + 1
+                continue
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (idx == 0) {
+                let mask = parseTimeWord(val)
+                if (mask == 0) { return 1 }
+                changeTimes = changeTimes | mask
+            } else if (idx == 2) {
+                flexDate = val
+                hasFlex = true
+            } else if (idx == 3) {
+                useRef = true
+                refFile = val
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 97) { changeTimes = changeTimes | 1 }
+                else if (ch == 99) { noCreate = true }
+                else if (ch == 102) { }
+                else if (ch == 104) { noDeref = true }
+                else if (ch == 109) { changeTimes = changeTimes | 2 }
+                else if (ch == 100 or ch == 114 or ch == 116) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 100) {
+                        flexDate = val
+                        hasFlex = true
+                    } else if (ch == 114) {
+                        useRef = true
+                        refFile = val
+                    } else {
+                        let ts = parsePosixTime(val)
+                        if (!ts.ok) {
+                            emitError(formatOne(translate("invalid date format %s"), quoteArg(val)))
+                            return 1
+                        }
+                        aSec = ts.sec
+                        aNsec = ts.nsec
+                        mSec = ts.sec
+                        mNsec = ts.nsec
+                        dateSet = true
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
         i = i + 1
     }
 
-    return failed
+    if (changeTimes == 0) { changeTimes = 3 }
+    if (dateSet and (useRef or hasFlex)) {
+        emitError(translate("cannot specify times from more than one source"))
+        tryHelp()
+        return 1
+    }
+    if (useRef) {
+        let refStat = if (noDeref) { lstatFull(refFile) } else { statFull(refFile) }
+        if (!refStat.ok) {
+            emitErrnoError(formatOne(translate("failed to get attributes of %s"), quotefArg(refFile)), currentErrno())
+            return 1
+        }
+        aSec = refStat.atimeSec
+        aNsec = refStat.atimeNsec
+        mSec = refStat.mtimeSec
+        mNsec = refStat.mtimeNsec
+        dateSet = true
+        if (hasFlex) {
+            if ((changeTimes & 1) != 0) {
+                let ts = parseDateBasic(flexDate, TimeSpec { ok: true, sec: aSec, nsec: aNsec })
+                if (!ts.ok) {
+                    emitError(formatOne(translate("invalid date format %s"), quoteArg(flexDate)))
+                    return 1
+                }
+                aSec = ts.sec
+                aNsec = ts.nsec
+            }
+            if ((changeTimes & 2) != 0) {
+                let ts = parseDateBasic(flexDate, TimeSpec { ok: true, sec: mSec, nsec: mNsec })
+                if (!ts.ok) {
+                    emitError(formatOne(translate("invalid date format %s"), quoteArg(flexDate)))
+                    return 1
+                }
+                mSec = ts.sec
+                mNsec = ts.nsec
+            }
+        }
+    } else if (hasFlex) {
+        let now = currentTimespec()
+        let ts = parseDateBasic(flexDate, now)
+        if (!ts.ok) {
+            emitError(formatOne(translate("invalid date format %s"), quoteArg(flexDate)))
+            return 1
+        }
+        aSec = ts.sec
+        aNsec = ts.nsec
+        mSec = ts.sec
+        mNsec = ts.nsec
+        dateSet = true
+    }
+
+    let mut amtimeNow = false
+    if (!dateSet) {
+        if (changeTimes == 3) {
+            amtimeNow = true
+        } else {
+            aNsec = utimeNow()
+            mNsec = utimeNow()
+        }
+    }
+
+    if (files.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
+        return 1
+    }
+
+    let mut ok = true
+    let mut fi = 0
+    while (fi < files.length) {
+        if (!touchOne(files[fi].clone(), changeTimes, noCreate, noDeref, amtimeNow, aSec, aNsec, mSec, mNsec)) {
+            ok = false
+        }
+        fi = fi + 1
+    }
+    if (ok) { return 0 }
+    return 1
 }

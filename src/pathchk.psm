@@ -1,0 +1,255 @@
+// GNU coreutils pathchk behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn lstat(path: String borrow, statBuffer: Usize) -> Int
+private extern fn pathconf(path: String borrow, name: Int) -> I64
+
+macos {
+    fn pcNameMax() -> Int { return 4 }
+    fn pcPathMax() -> Int { return 5 }
+}
+linux {
+    fn pcNameMax() -> Int { return 3 }
+    fn pcPathMax() -> Int { return 4 }
+}
+
+const POSIX_PATH_MAX: I64 = 256
+const POSIX_NAME_MAX: I64 = 14
+const ERR_NOENT = 2
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... NAME...\n"), programName())
+        .concat(translate("Diagnose invalid or non-portable file names.\n\n"))
+        .concat(translate("  -p     check for most POSIX systems\n"))
+        .concat(translate("  -P     check for empty names and leading \"-\"\n"))
+        .concat(translate("      --portability\n         check for all POSIX systems (equivalent to -p -P)\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("pathchk"))
+    return writeMessage(message, 1)
+}
+
+fn isPortableByte(b: Int) -> Bool {
+    if (b >= 65 and b <= 90) { return true }   // A-Z
+    if (b >= 97 and b <= 122) { return true }  // a-z
+    if (b >= 48 and b <= 57) { return true }   // 0-9
+    return b == 47 or b == 46 or b == 95 or b == 45 // /, ., _, -
+}
+
+fn noLeadingHyphen(file: String) -> Bool {
+    let mut i = 0
+    while (i < file.length) {
+        if (file.byteAt(i) == 45) {
+            if (i == 0 or file.byteAt(i - 1) == 47) {
+                emitError(formatOne(translate("leading '-' in a component of file name %s"), quoteArg(file)))
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn portableCharsOnly(file: String) -> Bool {
+    let mut i = 0
+    while (i < file.length) {
+        let b = file.byteAt(i)
+        if (isPortableByte(b) == false) {
+            let mut ch = file.substring(i, 1)
+            emitError(formatTwo(translate("non-portable character %s in file name %s"), quoteArg(ch), quoteArg(file)))
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn validateFileName(file: String, basic: Bool, extra: Bool) -> Bool {
+    let fileLen = file.length as I64
+    if (extra and noLeadingHyphen(file) == false) {
+        return false
+    }
+    if ((basic or extra) and fileLen == (0 as I64)) {
+        emitError(translate("empty file name"))
+        return false
+    }
+
+    let mut fileExists = false
+    if (basic) {
+        if (portableCharsOnly(file) == false) { return false }
+    } else {
+        let st = Buffer.new(256)
+        setErrno(0)
+        if (lstat(file, st.address) == 0) {
+            fileExists = true
+        } else {
+            let err = currentErrno()
+            if (err != ERR_NOENT or fileLen == (0 as I64)) {
+                emitErrnoError(quotefArg(file), err)
+                return false
+            }
+        }
+    }
+
+    if (basic or (fileExists == false and POSIX_PATH_MAX <= fileLen)) {
+        let mut maxSize = POSIX_PATH_MAX
+        if (basic == false) {
+            let mut dir = "."
+            if (file.startsWith("/")) { dir = "/" }
+            setErrno(0)
+            let size = pathconf(dir, pcPathMax())
+            if (size < (0 as I64) and currentErrno() != 0) {
+                emitErrnoError(formatOne(translate("%s: unable to determine maximum file name length"), dir), currentErrno())
+                return false
+            }
+            if (size >= (0 as I64)) { maxSize = size }
+            else { maxSize = 9223372036854775807 as I64 }
+        }
+        if (maxSize <= fileLen) {
+            emitError(formatThree(translate("limit %s exceeded by length %s of file name %s"),
+                                  (maxSize - (1 as I64)).toString(), fileLen.toString(), quoteArg(file)))
+            return false
+        }
+    }
+
+    let mut checkComponents = basic
+    if (checkComponents == false and fileExists == false) {
+        let mut i = 0
+        while (i < file.length) {
+            while (i < file.length and file.byteAt(i) == 47) { i = i + 1 }
+            if (i >= file.length) { break }
+            let mut end = i
+            while (end < file.length and file.byteAt(end) != 47) { end = end + 1 }
+            if (((end - i) as I64) > POSIX_NAME_MAX) {
+                checkComponents = true
+                break
+            }
+            i = end
+        }
+    }
+
+    if (checkComponents) {
+        let mut nameMax = POSIX_NAME_MAX
+        let mut knownMax: I64 = 0
+        if (basic) { knownMax = POSIX_NAME_MAX }
+
+        let mut i = 0
+        while (i < file.length) {
+            while (i < file.length and file.byteAt(i) == 47) { i = i + 1 }
+            if (i >= file.length) { break }
+            let mut end = i
+            while (end < file.length and file.byteAt(end) != 47) { end = end + 1 }
+
+            if (knownMax != (0 as I64)) {
+                nameMax = knownMax
+            } else {
+                let mut dir = "."
+                if (i > 0) { dir = file.substring(0, i) }
+                setErrno(0)
+                let len = pathconf(dir, pcNameMax())
+                if (len >= (0 as I64)) {
+                    nameMax = len
+                } else {
+                    let err = currentErrno()
+                    if (err == 0) {
+                        nameMax = 9223372036854775807 as I64
+                    } else if (err == ERR_NOENT) {
+                        knownMax = nameMax
+                    } else {
+                        emitErrnoError(quotefArg(dir), err)
+                        return false
+                    }
+                }
+            }
+
+            let compLen = (end - i) as I64
+            if (nameMax < compLen) {
+                let comp = file.substring(i, end - i)
+                emitError(formatThree(translate("limit %s exceeded by length %s of file name component %s"),
+                                      nameMax.toString(), compLen.toString(), quoteArg(comp)))
+                return false
+            }
+            i = end
+        }
+    }
+    return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut basic = false
+    let mut extra = false
+    let candidates: Vec<String> = ["portability", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // pathchk uses getopt_long with leading '+': stop at the first NAME.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { basic = true extra = true }
+            else if (matched == 1) { return usage() }
+            else if (matched == 2) { return emitVersion("pathchk", "Paul Eggert, David MacKenzie, and Jim Meyering") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "p") { basic = true }
+                else if (flag == "P") { extra = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        parseOptions = false
+        operands.push(arg.concat(""))
+        i = i + 1
+    }
+
+    if (operands.length == 0) {
+        emitMissingOperand()
+        return 1
+    }
+
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        if (validateFileName(operands[k], basic, extra) == false) {
+            ok = false
+        }
+        k = k + 1
+    }
+    if (ok) { return 0 }
+    return 1
+}

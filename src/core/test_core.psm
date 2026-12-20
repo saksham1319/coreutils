@@ -1,0 +1,501 @@
+// Shared GNU coreutils test / [ implementation. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
+import std.io
+import std.process
+import std.string
+
+private extern fn access(path: String borrow, mode: Int) -> Int
+private extern fn geteuid() -> U32
+private extern fn getegid() -> U32
+private extern fn isatty(fd: Int) -> Int
+private extern fn strcoll(a: String borrow, b: String borrow) -> Int
+
+struct TestState {
+    args: Vec<String>
+    pos: Int
+    failed: Bool
+}
+
+fn syntaxError(inout st: TestState, msg: String) -> Bool {
+    if (!st.failed) {
+        st.failed = true
+        eprint(formatTwo("%s: %s\n", programName(), msg))
+    }
+    return false
+}
+
+fn beyond(inout st: TestState) -> Bool {
+    let prev = st.args[st.pos - 1].clone()
+    return syntaxError(st, formatOne(translate("missing argument after %s"), quoteArg(prev)))
+}
+
+fn isSpaceByte(b: Int) -> Bool {
+    return b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13
+}
+
+fn isDigitByte(b: Int) -> Bool {
+    return b >= 48 and b <= 57
+}
+
+// Parse arbitrary-length integer matching GNU test.c find_int.
+// Returns normalized string: "0" or optional '-' + digits without leading zeros.
+// Returns "" on error (and sets st.failed).
+fn findIntNorm(inout st: TestState, raw: String) -> String {
+    let mut i = 0
+    while (i < raw.length and isSpaceByte(raw.byteAt(i))) { i = i + 1 }
+    let mut neg = false
+    if (i < raw.length and raw.byteAt(i) == 43) {
+        i = i + 1
+    } else if (i < raw.length and raw.byteAt(i) == 45) {
+        neg = true
+        i = i + 1
+    }
+    let start = i
+    if (i >= raw.length or !isDigitByte(raw.byteAt(i))) {
+        let _ = syntaxError(st, formatOne(translate("invalid integer %s"), quoteArg(raw)))
+        return ""
+    }
+    while (i < raw.length and isDigitByte(raw.byteAt(i))) { i = i + 1 }
+    let endDigits = i
+    while (i < raw.length and isSpaceByte(raw.byteAt(i))) { i = i + 1 }
+    if (i != raw.length) {
+        let _ = syntaxError(st, formatOne(translate("invalid integer %s"), quoteArg(raw)))
+        return ""
+    }
+    let mut nz = start
+    while (nz < endDigits and raw.byteAt(nz) == 48) { nz = nz + 1 }
+    if (nz == endDigits) { return "0" }
+    let mag = raw.substring(nz, endDigits - nz)
+    if (neg) { return "-".concat(mag) }
+    return mag
+}
+
+fn cmpBigInt(a: String, b: String) -> Int {
+    let aNeg = a.byteAt(0) == 45
+    let bNeg = b.byteAt(0) == 45
+    if (aNeg and !bNeg) { return -1 }
+    if (!aNeg and bNeg) { return 1 }
+    let mut am = a
+    let mut bm = b
+    if (aNeg) {
+        am = a.substring(1, a.length - 1)
+        bm = b.substring(1, b.length - 1)
+    }
+    let mut cmp = 0
+    if (am.length < bm.length) { cmp = -1 }
+    else if (am.length > bm.length) { cmp = 1 }
+    else {
+        let mut k = 0
+        while (k < am.length) {
+            if (am.byteAt(k) < bm.byteAt(k)) {
+                cmp = -1
+                break
+            }
+            if (am.byteAt(k) > bm.byteAt(k)) {
+                cmp = 1
+                break
+            }
+            k = k + 1
+        }
+    }
+    if (aNeg) { return -cmp }
+    return cmp
+}
+
+fn parseFdNonNeg(norm: String) -> Int {
+    if (norm.byteAt(0) == 45) { return -1 }
+    if (norm.length > 10) { return -1 }
+    let mut val: I64 = 0 as I64
+    let mut i = 0
+    while (i < norm.length) {
+        val = val * (10 as I64) + ((norm.byteAt(i) - 48) as I64)
+        i = i + 1
+    }
+    if (val > (2147483647 as I64)) { return -1 }
+    return val as Int
+}
+
+fn binopCode(s: String) -> Int {
+    if (s == "=" or s == "==") { return 1 }
+    if (s == "!=") { return 2 }
+    if (s == ">") { return 3 }
+    if (s == "<") { return 4 }
+    if (s == "-eq") { return 5 }
+    if (s == "-ne") { return 6 }
+    if (s == "-lt") { return 7 }
+    if (s == "-le") { return 8 }
+    if (s == "-gt") { return 9 }
+    if (s == "-ge") { return 10 }
+    if (s == "-ot") { return 11 }
+    if (s == "-nt") { return 12 }
+    if (s == "-ef") { return 13 }
+    return -1
+}
+
+fn unaryAdvance(inout st: TestState) -> Bool {
+    st.pos = st.pos + 1
+    if (st.pos >= st.args.length) {
+        return beyond(st)
+    }
+    st.pos = st.pos + 1
+    return true
+}
+
+fn evalUnary(inout st: TestState) -> Bool {
+    let op = st.args[st.pos].clone()
+    let ch = op.byteAt(1)
+    if (ch == 101) { // -e
+        if (!unaryAdvance(st)) { return false }
+        return statFull(st.args[st.pos - 1].clone()).ok
+    }
+    if (ch == 114) { // -r
+        if (!unaryAdvance(st)) { return false }
+        return access(st.args[st.pos - 1].clone(), 4) == 0
+    }
+    if (ch == 119) { // -w
+        if (!unaryAdvance(st)) { return false }
+        return access(st.args[st.pos - 1].clone(), 2) == 0
+    }
+    if (ch == 120) { // -x
+        if (!unaryAdvance(st)) { return false }
+        return access(st.args[st.pos - 1].clone(), 1) == 0
+    }
+    if (ch == 78) { // -N
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        if (!s.ok) { return false }
+        return compareTimespec(s.mtimeSec, s.mtimeNsec, s.atimeSec, s.atimeNsec) > 0
+    }
+    if (ch == 79) { // -O
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        if (!s.ok) { return false }
+        return s.uid == geteuid()
+    }
+    if (ch == 71) { // -G
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        if (!s.ok) { return false }
+        return s.gid == getegid()
+    }
+    if (ch == 102) { // -f
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isRegMode(s.mode)
+    }
+    if (ch == 100) { // -d
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isDirMode(s.mode)
+    }
+    if (ch == 115) { // -s
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and s.size > (0 as I64)
+    }
+    if (ch == 83) { // -S
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isSockMode(s.mode)
+    }
+    if (ch == 99) { // -c
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isChrMode(s.mode)
+    }
+    if (ch == 98) { // -b
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isBlkMode(s.mode)
+    }
+    if (ch == 112) { // -p
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and isFifoMode(s.mode)
+    }
+    if (ch == 76 or ch == 104) { // -L, -h
+        if (!unaryAdvance(st)) { return false }
+        let s = lstatFull(st.args[st.pos - 1].clone())
+        return s.ok and isSymlinkMode(s.mode)
+    }
+    if (ch == 117) { // -u
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and (s.mode & 2048) != 0
+    }
+    if (ch == 103) { // -g
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and (s.mode & 1024) != 0
+    }
+    if (ch == 107) { // -k
+        if (!unaryAdvance(st)) { return false }
+        let s = statFull(st.args[st.pos - 1].clone())
+        return s.ok and (s.mode & 512) != 0
+    }
+    if (ch == 116) { // -t
+        if (!unaryAdvance(st)) { return false }
+        let norm = findIntNorm(st, st.args[st.pos - 1].clone())
+        if (st.failed) { return false }
+        let fd = parseFdNonNeg(norm)
+        if (fd < 0) { return false }
+        return isatty(fd) != 0
+    }
+    if (ch == 110) { // -n
+        if (!unaryAdvance(st)) { return false }
+        return st.args[st.pos - 1].length > 0
+    }
+    if (ch == 122) { // -z
+        if (!unaryAdvance(st)) { return false }
+        return st.args[st.pos - 1].length == 0
+    }
+    return syntaxError(st, formatOne(translate("%s: unary operator expected"), quoteArg(op)))
+}
+
+fn evalBinary(inout st: TestState, lIsL: Bool, bop: Int) -> Bool {
+    if (lIsL) { st.pos = st.pos + 1 }
+    let opIdx = st.pos + 1
+    let rIsL = opIdx < st.args.length - 2 and st.args[opIdx + 1] == "-l"
+    if (rIsL) { st.pos = st.pos + 1 }
+    st.pos = st.pos + 3
+
+    let lhs = st.args[opIdx - 1].clone()
+    let opStr = st.args[opIdx].clone()
+    let mut rhs = st.args[opIdx + 1].clone()
+    if (rIsL) { rhs = st.args[opIdx + 2].clone() }
+
+    if (bop >= 5 and bop <= 10) {
+        let mut lNorm = ""
+        if (lIsL) { lNorm = lhs.length.toString() }
+        else { lNorm = findIntNorm(st, lhs) }
+        if (st.failed) { return false }
+        let mut rNorm = ""
+        if (rIsL) { rNorm = rhs.length.toString() }
+        else { rNorm = findIntNorm(st, rhs) }
+        if (st.failed) { return false }
+        let cmp = cmpBigInt(lNorm, rNorm)
+        if (bop == 5) { return cmp == 0 }
+        if (bop == 6) { return cmp != 0 }
+        if (bop == 7) { return cmp < 0 }
+        if (bop == 8) { return cmp <= 0 }
+        if (bop == 9) { return cmp > 0 }
+        return cmp >= 0
+    }
+    if (bop == 11 or bop == 12) {
+        if (lIsL or rIsL) {
+            return syntaxError(st, formatOne(translate("%s does not accept -l"), opStr))
+        }
+        let s1 = statFull(lhs)
+        let s2 = statFull(rhs)
+        if (!s1.ok and !s2.ok) { return false }
+        if (!s1.ok) { return bop == 11 }
+        if (!s2.ok) { return bop == 12 }
+        let cmp = compareTimespec(s1.mtimeSec, s1.mtimeNsec, s2.mtimeSec, s2.mtimeNsec)
+        if (bop == 11) { return cmp < 0 }
+        return cmp > 0
+    }
+    if (bop == 13) {
+        if (lIsL or rIsL) {
+            return syntaxError(st, translate("-ef does not accept -l"))
+        }
+        let s1 = statFull(lhs)
+        let s2 = statFull(rhs)
+        return s1.ok and s2.ok and s1.dev == s2.dev and s1.ino == s2.ino
+    }
+    if (bop == 1) { return lhs == rhs }
+    if (bop == 2) { return lhs != rhs }
+    let cmp = strcoll(lhs, rhs)
+    if (bop == 4) { return cmp < 0 }
+    return cmp > 0
+}
+
+fn evalOne(inout st: TestState) -> Bool {
+    let v = st.args[st.pos].length > 0
+    st.pos = st.pos + 1
+    return v
+}
+
+fn evalTwo(inout st: TestState) -> Bool {
+    let a = st.args[st.pos].clone()
+    if (a == "!") {
+        st.pos = st.pos + 1
+        return !evalOne(st)
+    }
+    if (a.length == 2 and a.byteAt(0) == 45) {
+        return evalUnary(st)
+    }
+    st.pos = st.pos + 1
+    return beyond(st)
+}
+
+fn evalTerm(inout st: TestState) -> Bool {
+    let mut negated = false
+    while (st.pos < st.args.length and st.args[st.pos] == "!") {
+        st.pos = st.pos + 1
+        if (st.pos >= st.args.length) { return beyond(st) }
+        negated = !negated
+    }
+    if (st.pos >= st.args.length) { return beyond(st) }
+    let mut val = false
+    let cur = st.args[st.pos].clone()
+    if (cur == "(") {
+        st.pos = st.pos + 1
+        if (st.pos >= st.args.length) { return beyond(st) }
+        let mut nargs = 1
+        while (st.pos + nargs < st.args.length and st.args[st.pos + nargs] != ")") {
+            nargs = nargs + 1
+            if (nargs == 4) {
+                nargs = st.args.length - st.pos
+                break
+            }
+        }
+        val = evalPosix(st, nargs)
+        if (st.failed) { return false }
+        if (st.pos >= st.args.length) {
+            return syntaxError(st, formatOne(translate("%s expected"), quoteArg(")")))
+        }
+        let closeTok = st.args[st.pos].clone()
+        if (closeTok != ")") {
+            return syntaxError(st, formatTwo(translate("%s expected, found %s"), quoteArg(")"), quoteArg(closeTok)))
+        }
+        st.pos = st.pos + 1
+    } else if (4 <= st.args.length - st.pos and cur == "-l" and binopCode(st.args[st.pos + 2].clone()) >= 0) {
+        val = evalBinary(st, true, binopCode(st.args[st.pos + 2].clone()))
+    } else if (3 <= st.args.length - st.pos and binopCode(st.args[st.pos + 1].clone()) >= 0) {
+        val = evalBinary(st, false, binopCode(st.args[st.pos + 1].clone()))
+    } else if (cur.length == 2 and cur.byteAt(0) == 45 and cur.byteAt(1) != 97 and cur.byteAt(1) != 111) {
+        val = evalUnary(st)
+    } else {
+        val = cur.length > 0
+        st.pos = st.pos + 1
+    }
+    if (negated) { return !val }
+    return val
+}
+
+fn evalAnd(inout st: TestState) -> Bool {
+    let mut val = true
+    loop {
+        let t = evalTerm(st)
+        if (st.failed) { return false }
+        val = val and t
+        if (!(st.pos < st.args.length and st.args[st.pos] == "-a")) {
+            return val
+        }
+        st.pos = st.pos + 1
+    }
+}
+
+fn evalOr(inout st: TestState) -> Bool {
+    let mut val = false
+    loop {
+        let t = evalAnd(st)
+        if (st.failed) { return false }
+        val = val or t
+        if (!(st.pos < st.args.length and st.args[st.pos] == "-o")) {
+            return val
+        }
+        st.pos = st.pos + 1
+    }
+}
+
+fn evalExpr(inout st: TestState) -> Bool {
+    if (st.pos >= st.args.length) { return beyond(st) }
+    return evalOr(st)
+}
+
+fn evalThree(inout st: TestState) -> Bool {
+    let a = st.args[st.pos].clone()
+    let b = st.args[st.pos + 1].clone()
+    let c = st.args[st.pos + 2].clone()
+    let bop = binopCode(b)
+    if (bop >= 0) { return evalBinary(st, false, bop) }
+    if (a == "!") {
+        st.pos = st.pos + 1
+        return !evalTwo(st)
+    }
+    if (a == "(" and c == ")") {
+        st.pos = st.pos + 1
+        let v = evalOne(st)
+        st.pos = st.pos + 1
+        return v
+    }
+    if (b == "-a" or b == "-o" or b == ">" or b == "<") {
+        return evalExpr(st)
+    }
+    return syntaxError(st, formatOne(translate("%s: binary operator expected"), quoteArg(b)))
+}
+
+fn evalPosix(inout st: TestState, nargs: Int) -> Bool {
+    if (nargs == 1) { return evalOne(st) }
+    if (nargs == 2) { return evalTwo(st) }
+    if (nargs == 3) { return evalThree(st) }
+    if (nargs == 4) {
+        if (st.args[st.pos] == "!") {
+            st.pos = st.pos + 1
+            return !evalThree(st)
+        }
+        if (st.args[st.pos] == "(" and st.args[st.pos + 3] == ")") {
+            st.pos = st.pos + 1
+            let v = evalTwo(st)
+            st.pos = st.pos + 1
+            return v
+        }
+    }
+    return evalExpr(st)
+}
+
+fn testUsage() -> Int {
+    let message = translate("Usage: test EXPRESSION\n  or:  test\n  or:  [ EXPRESSION ]\n  or:  [ ]\n  or:  [ OPTION\n")
+        .concat(translate("Exit with the status determined by EXPRESSION.\n\n"))
+        .concat(translate("      --help        display this help and exit\n"))
+        .concat(translate("      --version     output version information and exit\n"))
+        .concat(ancillaryInfo("test"))
+    return writeMessage(message, 2)
+}
+
+public fn runTest(isBracket: Bool) -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut end = argc
+    if (isBracket) {
+        if (argc == 2) {
+            if (process.args[1] == "--help") {
+                return testUsage()
+            }
+            if (process.args[1] == "--version") {
+                return emitVersionWithStatus("[", "Kevin Braunsdorf, Matthew Bradburn", 2)
+            }
+        }
+        if (argc < 2 or process.args[argc - 1] != "]") {
+            let msg = formatTwo("%s: %s\n", programName(), formatOne(translate("missing %s"), quoteArg("]")))
+            eprint(msg)
+            return 2
+        }
+        end = argc - 1
+    }
+
+    let mut args: Vec<String> = []
+    let mut i = 1
+    while (i < end) {
+        args.push(process.args[i].clone())
+        i = i + 1
+    }
+    if (args.length == 0) { return 1 }
+
+    let mut st = TestState { args: args, pos: 0, failed: false }
+    let val = evalPosix(st, st.args.length)
+    if (st.failed) {
+        return 2
+    }
+    if (st.pos != st.args.length) {
+        let msg = formatTwo("%s: %s\n", programName(), formatOne(translate("extra argument %s"), quoteArg(st.args[st.pos].clone())))
+        eprint(msg)
+        return 2
+    }
+    if (val) { return 0 }
+    return 1
+}

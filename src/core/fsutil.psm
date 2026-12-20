@@ -1,0 +1,365 @@
+// Shared POSIX stat/lstat/dirent/strmode helpers. GPL-3.0-or-later.
+import core.cli
+import std.core.vec
+import std.mem
+import std.platform
+import std.string
+import std.sys
+
+private extern fn stat(path: String borrow, buf: Usize) -> Int
+private extern fn lstat(path: String borrow, buf: Usize) -> Int
+private extern fn fstat(fd: Int, buf: Usize) -> Int
+private extern fn opendir(path: String borrow) -> Usize
+private extern fn readdir(dirp: Usize) -> Usize
+private extern fn closedir(dirp: Usize) -> Int
+
+public struct FileStat {
+    public ok: Bool
+    public dev: U64
+    public ino: U64
+    public mode: Int
+    public nlink: U64
+    public uid: U32
+    public gid: U32
+    public size: I64
+}
+
+public struct FullStat {
+    public ok: Bool
+    public dev: U64
+    public ino: U64
+    public mode: Int
+    public nlink: U64
+    public uid: U32
+    public gid: U32
+    public rdev: U64
+    public size: I64
+    public blksize: I64
+    public blocks: I64
+    public atimeSec: I64
+    public atimeNsec: I64
+    public mtimeSec: I64
+    public mtimeNsec: I64
+    public ctimeSec: I64
+    public ctimeNsec: I64
+    public birthSec: I64
+    public birthNsec: I64
+}
+
+fn emptyFullStat() -> FullStat {
+    return FullStat {
+        ok: false,
+        dev: 0 as U64,
+        ino: 0 as U64,
+        mode: 0,
+        nlink: 0 as U64,
+        uid: 0 as U32,
+        gid: 0 as U32,
+        rdev: 0 as U64,
+        size: 0 as I64,
+        blksize: 0 as I64,
+        blocks: 0 as I64,
+        atimeSec: 0 as I64,
+        atimeNsec: 0 as I64,
+        mtimeSec: 0 as I64,
+        mtimeNsec: 0 as I64,
+        ctimeSec: 0 as I64,
+        ctimeNsec: 0 as I64,
+        birthSec: 0 as I64,
+        birthNsec: 0 as I64
+    }
+}
+
+fn emptyStat() -> FileStat {
+    return FileStat {
+        ok: false,
+        dev: 0 as U64,
+        ino: 0 as U64,
+        mode: 0,
+        nlink: 0 as U64,
+        uid: 0 as U32,
+        gid: 0 as U32,
+        size: 0 as I64
+    }
+}
+
+macos {
+    fn parseStat(buf: Buffer) -> FileStat {
+        return FileStat {
+            ok: true,
+            dev: buf.readU32LE(0) as U64,
+            ino: buf.readU64LE(8),
+            mode: buf.readU16LE(4) as Int,
+            nlink: buf.readU16LE(6) as U64,
+            uid: buf.readU32LE(16),
+            gid: buf.readU32LE(20),
+            size: buf.readI64LE(96)
+        }
+    }
+    fn parseFullStat(buf: Buffer) -> FullStat {
+        return FullStat {
+            ok: true,
+            dev: buf.readU32LE(0) as U64,
+            ino: buf.readU64LE(8),
+            mode: buf.readU16LE(4) as Int,
+            nlink: buf.readU16LE(6) as U64,
+            uid: buf.readU32LE(16),
+            gid: buf.readU32LE(20),
+            rdev: buf.readU32LE(24) as U64,
+            size: buf.readI64LE(96),
+            blksize: buf.readI32LE(112) as I64,
+            blocks: buf.readI64LE(104),
+            atimeSec: buf.readI64LE(32),
+            atimeNsec: buf.readI64LE(40),
+            mtimeSec: buf.readI64LE(48),
+            mtimeNsec: buf.readI64LE(56),
+            ctimeSec: buf.readI64LE(64),
+            ctimeNsec: buf.readI64LE(72),
+            birthSec: buf.readI64LE(80),
+            birthNsec: buf.readI64LE(88)
+        }
+    }
+    fn direntNameOffset() -> Usize { return 21 as Usize }
+}
+linux {
+    fn parseStat(buf: Buffer) -> FileStat {
+        if (platform.architecture == Architecture.X86_64) {
+            return FileStat {
+                ok: true,
+                dev: buf.readU64LE(0),
+                ino: buf.readU64LE(8),
+                mode: buf.readU32LE(24) as Int,
+                nlink: buf.readU64LE(16),
+                uid: buf.readU32LE(28),
+                gid: buf.readU32LE(32),
+                size: buf.readI64LE(48)
+            }
+        }
+        return FileStat {
+            ok: true,
+            dev: buf.readU64LE(0),
+            ino: buf.readU64LE(8),
+            mode: buf.readU32LE(16) as Int,
+            nlink: buf.readU32LE(20) as U64,
+            uid: buf.readU32LE(24),
+            gid: buf.readU32LE(28),
+            size: buf.readI64LE(48)
+        }
+    }
+    fn parseFullStat(buf: Buffer) -> FullStat {
+        if (platform.architecture == Architecture.X86_64) {
+            return FullStat {
+                ok: true,
+                dev: buf.readU64LE(0),
+                ino: buf.readU64LE(8),
+                mode: buf.readU32LE(24) as Int,
+                nlink: buf.readU64LE(16),
+                uid: buf.readU32LE(28),
+                gid: buf.readU32LE(32),
+                rdev: buf.readU64LE(40),
+                size: buf.readI64LE(48),
+                blksize: buf.readI64LE(56),
+                blocks: buf.readI64LE(64),
+                atimeSec: buf.readI64LE(72),
+                atimeNsec: buf.readI64LE(80),
+                mtimeSec: buf.readI64LE(88),
+                mtimeNsec: buf.readI64LE(96),
+                ctimeSec: buf.readI64LE(104),
+                ctimeNsec: buf.readI64LE(112),
+                birthSec: 0 as I64,
+                birthNsec: 0 as I64
+            }
+        }
+        return FullStat {
+            ok: true,
+            dev: buf.readU64LE(0),
+            ino: buf.readU64LE(8),
+            mode: buf.readU32LE(16) as Int,
+            nlink: buf.readU32LE(20) as U64,
+            uid: buf.readU32LE(24),
+            gid: buf.readU32LE(28),
+            rdev: buf.readU64LE(32),
+            size: buf.readI64LE(48),
+            blksize: buf.readI32LE(56) as I64,
+            blocks: buf.readI64LE(64),
+            atimeSec: buf.readI64LE(72),
+            atimeNsec: buf.readI64LE(80),
+            mtimeSec: buf.readI64LE(88),
+            mtimeNsec: buf.readI64LE(96),
+            ctimeSec: buf.readI64LE(104),
+            ctimeNsec: buf.readI64LE(112),
+            birthSec: 0 as I64,
+            birthNsec: 0 as I64
+        }
+    }
+    fn direntNameOffset() -> Usize { return 19 as Usize }
+}
+
+public fn statFile(path: String) -> FileStat {
+    let buf = Buffer.new(256)
+    setErrno(0)
+    if (stat(path, buf.address) != 0) { return emptyStat() }
+    return parseStat(buf)
+}
+
+public fn lstatFile(path: String) -> FileStat {
+    let buf = Buffer.new(256)
+    setErrno(0)
+    if (lstat(path, buf.address) != 0) { return emptyStat() }
+    return parseStat(buf)
+}
+
+public fn statFull(path: String) -> FullStat {
+    let buf = Buffer.new(256)
+    setErrno(0)
+    if (stat(path, buf.address) != 0) { return emptyFullStat() }
+    return parseFullStat(buf)
+}
+
+public fn lstatFull(path: String) -> FullStat {
+    let buf = Buffer.new(256)
+    setErrno(0)
+    if (lstat(path, buf.address) != 0) { return emptyFullStat() }
+    return parseFullStat(buf)
+}
+
+public fn fstatFull(fd: Int) -> FullStat {
+    let buf = Buffer.new(256)
+    setErrno(0)
+    if (fstat(fd, buf.address) != 0) { return emptyFullStat() }
+    return parseFullStat(buf)
+}
+
+public fn compareTimespec(s1: I64, ns1: I64, s2: I64, ns2: I64) -> Int {
+    if (s1 < s2) { return -1 }
+    if (s1 > s2) { return 1 }
+    if (ns1 < ns2) { return -1 }
+    if (ns1 > ns2) { return 1 }
+    return 0
+}
+
+public fn isDirMode(mode: Int) -> Bool {
+    return (mode & 61440) == 16384
+}
+
+public fn isSymlinkMode(mode: Int) -> Bool {
+    return (mode & 61440) == 40960
+}
+
+public fn isRegMode(mode: Int) -> Bool {
+    return (mode & 61440) == 32768
+}
+
+public fn isBlkMode(mode: Int) -> Bool {
+    return (mode & 61440) == 24576
+}
+
+public fn isChrMode(mode: Int) -> Bool {
+    return (mode & 61440) == 8192
+}
+
+public fn isFifoMode(mode: Int) -> Bool {
+    return (mode & 61440) == 4096
+}
+
+public fn isSockMode(mode: Int) -> Bool {
+    return (mode & 61440) == 49152
+}
+
+public fn sameFile(a: FileStat, b: FileStat) -> Bool {
+    return a.ok and b.ok and a.dev == b.dev and a.ino == b.ino
+}
+
+public fn joinPath(dir: String, name: String) -> String {
+    if (dir.endsWith("/")) { return dir.concat(name) }
+    return dir.concat("/", name)
+}
+
+public fn baseNameSimple(path: String) -> String {
+    let mut end = path.length
+    while (end > 1 and path.byteAt(end - 1) == 47) { end = end - 1 }
+    let trimmed = path.substring(0, end)
+    if (trimmed == "/") { return "/" }
+    let slash = trimmed.lastIndexOf("/")
+    if (slash < 0) { return trimmed }
+    return trimmed.substring(slash + 1, trimmed.length - slash - 1)
+}
+
+public fn dirNameSimple(path: String) -> String {
+    let mut end = path.length
+    while (end > 1 and path.byteAt(end - 1) == 47) { end = end - 1 }
+    let trimmed = path.substring(0, end)
+    let slash = trimmed.lastIndexOf("/")
+    if (slash < 0) { return "." }
+    if (slash == 0) { return "/" }
+    return trimmed.substring(0, slash)
+}
+
+fn readEntryName(addr: Usize) -> String {
+    let mut out = Buffer.withCapacity(64)
+    let mut i: Usize = 0 as Usize
+    loop {
+        let b = loadU8(addr + i)
+        if (b == (0 as U8)) { break }
+        out.push(b)
+        i = i + (1 as Usize)
+    }
+    return out.toString()
+}
+
+// List directory entries excluding "." and "..".
+// Returns none on opendir failure (errno preserved).
+public fn listDirEntries(path: String) -> Vec<String>? {
+    setErrno(0)
+    let dirp = opendir(path)
+    if (dirp == (0 as Usize)) { return none }
+    let mut entries: Vec<String> = []
+    let off = direntNameOffset()
+    loop {
+        let ent = readdir(dirp)
+        if (ent == (0 as Usize)) { break }
+        let name = readEntryName(ent + off)
+        if (name != "." and name != "..") {
+            entries.push(name)
+        }
+    }
+    let _ = closedir(dirp)
+    return entries
+}
+
+public fn formatOctal4(value: Int) -> String {
+    let v = value & 4095
+    let digits = "01234567"
+    let d0 = (v / 512) % 8
+    let d1 = (v / 64) % 8
+    let d2 = (v / 8) % 8
+    let d3 = v % 8
+    return digits.substring(d0, 1).concat(
+        digits.substring(d1, 1),
+        digits.substring(d2, 1),
+        digits.substring(d3, 1)
+    )
+}
+
+// Formats the 9 permission characters matching GNU strmode(mode) + 1.
+public fn formatPerm9(mode: Int) -> String {
+    let mut s = ""
+    if ((mode & 256) != 0) { s = s.concat("r") } else { s = s.concat("-") }
+    if ((mode & 128) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 2048) != 0) {
+        if ((mode & 64) != 0) { s = s.concat("s") } else { s = s.concat("S") }
+    } else if ((mode & 64) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+
+    if ((mode & 32) != 0) { s = s.concat("r") } else { s = s.concat("-") }
+    if ((mode & 16) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 1024) != 0) {
+        if ((mode & 8) != 0) { s = s.concat("s") } else { s = s.concat("S") }
+    } else if ((mode & 8) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+
+    if ((mode & 4) != 0) { s = s.concat("r") } else { s = s.concat("-") }
+    if ((mode & 2) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 512) != 0) {
+        if ((mode & 1) != 0) { s = s.concat("t") } else { s = s.concat("T") }
+    } else if ((mode & 1) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+    return s
+}

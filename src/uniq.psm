@@ -1,57 +1,752 @@
+// GNU coreutils uniq behavior. GPL-3.0-or-later.
+import core.cli
+import core.expand_common
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let mut text = ""
-    let mut count = false
-    let mut duplicates = false
-    let mut unique = false
-    let mut ignoreCase = false
-    let mut index = 1
-    while (index < process.args.count) {
-        if (process.args[index].equals("-c")) {
-            count = true
-            index = index + 1
-        } else if (process.args[index].equals("-d")) {
-            duplicates = true
-            index = index + 1
-        } else if (process.args[index].equals("-u")) {
-            unique = true
-            index = index + 1
-        } else if (process.args[index].equals("-i")) {
-            ignoreCase = true
-            index = index + 1
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [INPUT [OUTPUT]]\n"), programName())
+        .concat(translate("Filter adjacent matching lines from INPUT (or standard input),\nwriting to OUTPUT (or standard output).\n\nWith no options, matching lines are merged to the first occurrence.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -c, --count\n         prefix lines by the number of occurrences\n"))
+        .concat(translate("  -d, --repeated\n         only print duplicate lines, one for each group\n"))
+        .concat(translate("  -D\n         print all duplicate lines\n"))
+        .concat(translate("      --all-repeated[=METHOD]\n         like -D, but allow separating groups with an empty line;\n         METHOD={none(default),prepend,separate}\n"))
+        .concat(translate("  -f, --skip-fields=N\n         avoid comparing the first N fields\n"))
+        .concat(translate("      --group[=METHOD]\n         show all items, separating groups with an empty line;\n         METHOD={separate(default),prepend,append,both}\n"))
+        .concat(translate("  -i, --ignore-case\n         ignore differences in case when comparing\n"))
+        .concat(translate("  -s, --skip-chars=N\n         avoid comparing the first N characters\n"))
+        .concat(translate("  -u, --unique\n         only print unique lines\n"))
+        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
+        .concat(translate("  -w, --check-chars=N\n         compare no more than N characters in lines\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nA field is a run of blanks (usually spaces and/or TABs), then non-blank\ncharacters.  Fields are skipped before chars.\n"))
+        .concat(translate("\n'uniq' does not detect repeated lines unless they are adjacent.\nYou may want to sort the input first, or use 'sort -u' without 'uniq'.\n"))
+        .concat(ancillaryInfo("uniq"))
+    return writeMessage(message, 1)
+}
+
+fn uniqMaxI64() -> I64 { return 9223372036854775807 as I64 }
+
+fn parseSizeOpt(text: String) -> I64? {
+    if (text.length == 0) { return none }
+    let mut i = 0
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9)) {
+        i = i + 1
+    }
+    if (i >= text.length) { return none }
+    if (text.byteAt(i) == 45) { return none }
+    if (text.byteAt(i) == 43) { i = i + 1 }
+    if (i >= text.length) { return none }
+    let mut val: I64 = 0 as I64
+    let mut overflow = false
+    let limit = uniqMaxI64()
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let d = (ch - 48) as I64
+        if (overflow or val > (limit - d) / (10 as I64)) {
+            overflow = true
         } else {
+            val = val * (10 as I64) + d
+        }
+        i = i + 1
+    }
+    if (overflow) { return limit }
+    return val
+}
+
+fn writeAllFd(fd: Int, buf: Buffer, len: Int) -> Bool {
+    let mut off = 0
+    while (off < len) {
+        setErrno(0)
+        let n = write(fd, buf.address + (off as Usize), (len - off) as Usize)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            return false
+        }
+        off = off + (n as Int)
+    }
+    return true
+}
+
+fn flushFdOut(fd: Int, inout out: Buffer, force: Bool) -> Bool {
+    if (out.length == 0) { return true }
+    if (force or out.length >= 65536) {
+        if (writeAllFd(fd, out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn appendBytes(inout dst: Buffer, src: Buffer, start: Int, len: Int) {
+    let mut i = 0
+    while (i < len) {
+        dst.push(src.readU8(start + i))
+        i = i + 1
+    }
+}
+
+fn asciiLower(b: Int) -> Int {
+    if (b >= 65 and b <= 90) { return b + 32 }
+    return b
+}
+
+struct FieldRange {
+    start: Int
+    len: Int
+}
+
+fn findField(line: Buffer, skipFields: I64, skipChars: I64, checkChars: I64, multi: Bool, wide: Buffer, inout mbState: Buffer) -> FieldRange {
+    let lim = line.length - 1
+    let mut lp = 0
+    let mut fi: I64 = 0 as I64
+    while (fi < skipFields and lp < lim) {
+        while (lp < lim) {
+            let mc = decodeMbChar(line, lp, true, multi, wide, mbState)
+            if (mc.ch != 10 and isTabBlank(mc.ch) == false) { break }
+            lp = lp + mc.len
+        }
+        while (lp < lim) {
+            let mc = decodeMbChar(line, lp, true, multi, wide, mbState)
+            if (mc.ch == 10 or isTabBlank(mc.ch)) { break }
+            lp = lp + mc.len
+        }
+        fi = fi + (1 as I64)
+    }
+
+    let mut ci: I64 = 0 as I64
+    while (ci < skipChars and lp < lim) {
+        let mc = decodeMbChar(line, lp, true, multi, wide, mbState)
+        lp = lp + mc.len
+        ci = ci + (1 as I64)
+    }
+
+    let mut len = 0
+    if (((lim - lp) as I64) <= checkChars) {
+        len = lim - lp
+    } else if (multi == false) {
+        len = checkChars as Int
+    } else {
+        let mut ep = lp
+        let mut wi: I64 = 0 as I64
+        while (wi < checkChars and ep < lim) {
+            let mc = decodeMbChar(line, ep, true, multi, wide, mbState)
+            ep = ep + mc.len
+            wi = wi + (1 as I64)
+        }
+        len = ep - lp
+    }
+    return FieldRange { start: lp, len: len }
+}
+
+fn fieldsDifferent(a: Buffer, af: FieldRange, b: Buffer, bf: FieldRange, ignoreCase: Bool) -> Bool {
+    if (af.len != bf.len) { return true }
+    let mut i = 0
+    while (i < af.len) {
+        let mut ab = a.readU8(af.start + i) as Int
+        let mut bb = b.readU8(bf.start + i) as Int
+        if (ignoreCase) {
+            ab = asciiLower(ab)
+            bb = asciiLower(bb)
+        }
+        if (ab != bb) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn emitUniqLine(
+    outFd: Int,
+    inout out: Buffer,
+    line: Buffer,
+    isMatch: Bool,
+    lineCount: I64,
+    outputUnique: Bool,
+    outputFirstRep: Bool,
+    outputLaterRep: Bool,
+    countOcc: Bool
+) -> Bool {
+    let mut show = false
+    if (lineCount == (0 as I64)) { show = outputUnique }
+    else if (isMatch == false) { show = outputFirstRep }
+    else { show = outputLaterRep }
+    if (show == false) { return true }
+
+    if (countOcc) {
+        let numStr = (lineCount + (1 as I64)).toString()
+        let mut pad = 7 - numStr.length
+        while (pad > 0) {
+            out.push(32 as U8)
+            pad = pad - 1
+        }
+        let mut ni = 0
+        while (ni < numStr.length) {
+            out.push(numStr.byteAt(ni) as U8)
+            ni = ni + 1
+        }
+        out.push(32 as U8)
+    }
+    appendBytes(out, line, 0, line.length)
+    return flushFdOut(outFd, out, false)
+}
+
+struct UniqReader {
+    buf: Buffer
+    pos: Int
+    len: Int
+    eof: Bool
+}
+
+fn readLine(fd: Int, path: String, inout r: UniqReader, delim: U8, inout line: Buffer) -> Int {
+    line.clear()
+    let mut gotAny = false
+    loop {
+        if (r.pos >= r.len) {
+            if (r.eof) {
+                if (gotAny == false) { return 0 }
+                line.push(delim)
+                return 1
+            }
+            setErrno(0)
+            let n = read(fd, r.buf.address, 65536)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+                return -1
+            }
+            if (n == (0 as I64)) {
+                r.eof = true
+                if (gotAny == false) { return 0 }
+                line.push(delim)
+                return 1
+            }
+            r.pos = 0
+            r.len = n as Int
+        }
+        while (r.pos < r.len) {
+            let b = r.buf.readU8(r.pos)
+            r.pos = r.pos + 1
+            gotAny = true
+            line.push(b)
+            if (b == delim) { return 1 }
+        }
+    }
+}
+
+fn matchEnumArg(optName: String, val: String, options: Vec<String>) -> Int {
+    let mut exact = -1
+    let mut prefixMatch = -1
+    let mut prefixCount = 0
+    let mut i = 0
+    while (i < options.length) {
+        if (options[i] == val) {
+            exact = i
             break
         }
+        if (options[i].startsWith(val)) {
+            prefixMatch = i
+            prefixCount = prefixCount + 1
+        }
+        i = i + 1
     }
-    if (process.args.count > index and process.args[index] != "-") { text = readFile(process.args[index]) }
-    else { text = readAll() }
-    let lines = text.lines()
-    let mut previous = ""
-    let mut first = true
-    let mut occurrences = 0
-    for line in lines {
-        let mut same = false
-        if (ignoreCase) { same = line.equalsIgnoreCase(previous) }
-        else { same = line == previous }
-        if (first or !same) {
-            if (!first and (!unique or occurrences == 1)) {
-                if (count) { println(occurrences.toString() + " " + previous) }
-                else if (!duplicates or occurrences > 1) { println(previous) }
-            }
-            occurrences = 1
-            previous = line
-            first = false
-        } else {
-            occurrences = occurrences + 1
+    if (exact >= 0) { return exact }
+    if (prefixCount == 1) { return prefixMatch }
+    if (prefixCount > 1) {
+        emitError(formatTwo(translate("ambiguous argument %s for %s"), quoteArg(val), quoteArg(optName)))
+    } else {
+        emitError(formatTwo(translate("invalid argument %s for %s"), quoteArg(val), quoteArg(optName)))
+    }
+    let mut valid = translate("Valid arguments are:")
+    let mut k = 0
+    while (k < options.length) {
+        valid = valid.concat("\n  - ", quoteArg(options[k].clone()))
+        k = k + 1
+    }
+    eprintln(valid)
+    tryHelp()
+    return -1
+}
+
+fn strictPosix2() -> Bool {
+    let mut ver: I64 = 200809 as I64
+    macos { ver = 200112 as I64 }
+    if let env = process.env("_POSIX2_VERSION") {
+        if let parsed = parseSizeOpt(env) {
+            ver = parsed
         }
     }
-    if (!first) {
-        if (!unique or occurrences == 1) {
-            if (count) { println(occurrences.toString() + " " + previous) }
-            else if (!duplicates or occurrences > 1) { println(previous) }
+    return ver >= (200112 as I64) and ver < (200809 as I64)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut skipFields: I64 = 0 as I64
+    let mut skipChars: I64 = 0 as I64
+    let mut checkChars: I64 = uniqMaxI64()
+    let mut countOcc = false
+    let mut outputUnique = true
+    let mut outputFirstRep = true
+    let mut outputLaterRep = false
+    let mut ignoreCase = false
+    let mut delimitGroups = 0 // 0=none, 1=prepend, 2=separate
+    let mut grouping = 0      // 0=none, 1=prepend, 2=append, 3=separate, 4=both
+    let mut outputOptUsed = false
+    let mut skipFieldType = 0 // 0=none, 1=obsolete, 2=new
+    let mut delim: U8 = 10 as U8
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+    let strictPosix = posixlyCorrect()
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("count")
+    longOpts.push("repeated")
+    longOpts.push("all-repeated")
+    longOpts.push("group")
+    longOpts.push("ignore-case")
+    longOpts.push("unique")
+    longOpts.push("skip-fields")
+    longOpts.push("skip-chars")
+    longOpts.push("check-chars")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    let mut delimMethods: Vec<String> = []
+    delimMethods.push("none")
+    delimMethods.push("prepend")
+    delimMethods.push("separate")
+
+    let mut groupMethods: Vec<String> = []
+    groupMethods.push("prepend")
+    groupMethods.push("append")
+    groupMethods.push("separate")
+    groupMethods.push("both")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or (strictPosix and files.length > 0)) {
+            if (files.length == 2) {
+                emitExtraOperand(arg)
+                return 1
+            }
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("+") and arg.length > 1 and strictPosix2() == false) {
+            if let parsed = parseSizeOpt(arg.clone()) {
+                skipChars = parsed
+                i = i + 1
+                continue
+            }
+        }
+        if (arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            if (files.length == 2) {
+                emitExtraOperand(arg)
+                return 1
+            }
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 10) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 11) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("uniq", "Richard M. Stallman and David MacKenzie")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                countOcc = true
+                outputOptUsed = true
+            } else if (matched == 1) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                outputUnique = false
+                outputOptUsed = true
+            } else if (matched == 2) {
+                outputUnique = false
+                outputLaterRep = true
+                outputOptUsed = true
+                if (hasEq) {
+                    let m = matchEnumArg("--all-repeated", val, delimMethods)
+                    if (m < 0) { return 1 }
+                    delimitGroups = m
+                } else {
+                    delimitGroups = 0
+                }
+            } else if (matched == 3) {
+                if (hasEq) {
+                    let m = matchEnumArg("--group", val, groupMethods)
+                    if (m < 0) { return 1 }
+                    grouping = m + 1
+                } else {
+                    grouping = 3
+                }
+            } else if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                ignoreCase = true
+            } else if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                outputFirstRep = false
+                outputOptUsed = true
+            } else if (matched == 9) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                delim = 0 as U8
+            } else {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 6) {
+                    skipFieldType = 2
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        skipFields = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of fields to skip")))
+                        return 1
+                    }
+                } else if (matched == 7) {
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        skipChars = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of bytes to skip")))
+                        return 1
+                    }
+                } else if (matched == 8) {
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        checkChars = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of bytes to compare")))
+                        return 1
+                    }
+                }
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch >= 48 and ch <= 57) {
+                if (skipFieldType == 2) { skipFields = 0 as I64 }
+                let d = (ch - 48) as I64
+                if (skipFields > (uniqMaxI64() - d) / (10 as I64)) { skipFields = uniqMaxI64() }
+                else { skipFields = skipFields * (10 as I64) + d }
+                skipFieldType = 1
+                j = j + 1
+            } else if (ch == 99) {
+                countOcc = true
+                outputOptUsed = true
+                j = j + 1
+            } else if (ch == 100) {
+                outputUnique = false
+                outputOptUsed = true
+                j = j + 1
+            } else if (ch == 68) {
+                outputUnique = false
+                outputLaterRep = true
+                delimitGroups = 0
+                outputOptUsed = true
+                j = j + 1
+            } else if (ch == 105) {
+                ignoreCase = true
+                j = j + 1
+            } else if (ch == 117) {
+                outputFirstRep = false
+                outputOptUsed = true
+                j = j + 1
+            } else if (ch == 122) {
+                delim = 0 as U8
+                j = j + 1
+            } else if (ch == 102 or ch == 115 or ch == 119) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 102) {
+                    skipFieldType = 2
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        skipFields = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of fields to skip")))
+                        return 1
+                    }
+                } else if (ch == 115) {
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        skipChars = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of bytes to skip")))
+                        return 1
+                    }
+                } else {
+                    if let parsed = parseSizeOpt(sval.clone()) {
+                        checkChars = parsed
+                    } else {
+                        emitError(sval.concat(": ", translate("invalid number of bytes to compare")))
+                        return 1
+                    }
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (grouping != 0 and outputOptUsed) {
+        emitError(translate("--group is mutually exclusive with -c/-d/-D/-u"))
+        tryHelp()
+        return 1
+    }
+    if (countOcc and outputLaterRep) {
+        emitError(translate("printing all duplicated lines and repeat counts is meaningless"))
+        tryHelp()
+        return 1
+    }
+
+    let mut inPath = "-"
+    let mut outPath = "-"
+    if (files.length >= 1) { inPath = files[0].clone() }
+    if (files.length >= 2) { outPath = files[1].clone() }
+
+    let mut inFd = 0
+    if (inPath != "-") {
+        setErrno(0)
+        inFd = open(inPath.clone(), 0)
+        if (inFd < 0) {
+            emitErrnoError(quotefArg(inPath), currentErrno())
+            return 1
+        }
+    }
+    let mut outFd = 1
+    if (outPath != "-") {
+        setErrno(0)
+        outFd = open(outPath.clone(), 577, 438)
+        if (outFd < 0) {
+            emitErrnoError(quotefArg(outPath), currentErrno())
+            if (inFd != 0) { close(inFd) }
+            return 1
+        }
+    }
+
+    let mut reader = UniqReader {
+        buf: Buffer.new(65536),
+        pos: 0,
+        len: 0,
+        eof: false
+    }
+    let mut out = Buffer.withCapacity(65536)
+    let mut line1 = Buffer.withCapacity(256)
+    let mut line2 = Buffer.withCapacity(256)
+    let multi = isMultibyteLocale()
+    let mut mbState = Buffer.new(128)
+    let wide = Buffer.new(4)
+
+    if (outputUnique and outputFirstRep and countOcc == false) {
+        let mut havePrev = false
+        let mut prevField = FieldRange { start: 0, len: 0 }
+        let mut firstGroupPrinted = false
+        let mut useLine1 = true
+
+        loop {
+            let mut status = 0
+            if (useLine1) {
+                status = readLine(inFd, inPath.clone(), reader, delim, line1)
+            } else {
+                status = readLine(inFd, inPath.clone(), reader, delim, line2)
+            }
+            if (status < 0) { return 1 }
+            if (status == 0) { break }
+
+            let mut thisField = FieldRange { start: 0, len: 0 }
+            let mut newGroup = true
+            if (useLine1) {
+                thisField = findField(line1, skipFields, skipChars, checkChars, multi, wide, mbState)
+                if (havePrev) {
+                    newGroup = fieldsDifferent(line1, thisField, line2, prevField, ignoreCase)
+                }
+            } else {
+                thisField = findField(line2, skipFields, skipChars, checkChars, multi, wide, mbState)
+                if (havePrev) {
+                    newGroup = fieldsDifferent(line2, thisField, line1, prevField, ignoreCase)
+                }
+            }
+
+            if (newGroup and grouping != 0) {
+                if (grouping == 1 or grouping == 4 or (firstGroupPrinted and (grouping == 2 or grouping == 3))) {
+                    out.push(delim)
+                }
+            }
+            if (newGroup or grouping != 0) {
+                if (useLine1) { appendBytes(out, line1, 0, line1.length) }
+                else { appendBytes(out, line2, 0, line2.length) }
+                if (flushFdOut(outFd, out, false) == false) { return 1 }
+                prevField = thisField
+                havePrev = true
+                firstGroupPrinted = true
+                useLine1 = useLine1 == false
+            }
+        }
+        if ((grouping == 4 or grouping == 2) and firstGroupPrinted) {
+            out.push(delim)
+        }
+    } else {
+        let mut st0 = readLine(inFd, inPath.clone(), reader, delim, line1)
+        if (st0 < 0) { return 1 }
+        if (st0 == 1) {
+            let mut prevIs1 = true
+            let mut prevField = findField(line1, skipFields, skipChars, checkChars, multi, wide, mbState)
+            let mut matchCount: I64 = 0 as I64
+            let mut firstDelim = true
+
+            loop {
+                let mut st = 0
+                if (prevIs1) {
+                    st = readLine(inFd, inPath.clone(), reader, delim, line2)
+                } else {
+                    st = readLine(inFd, inPath.clone(), reader, delim, line1)
+                }
+                if (st < 0) { return 1 }
+                if (st == 0) { break }
+
+                let mut thisField = FieldRange { start: 0, len: 0 }
+                let mut isMatch = false
+                if (prevIs1) {
+                    thisField = findField(line2, skipFields, skipChars, checkChars, multi, wide, mbState)
+                    isMatch = fieldsDifferent(line2, thisField, line1, prevField, ignoreCase) == false
+                } else {
+                    thisField = findField(line1, skipFields, skipChars, checkChars, multi, wide, mbState)
+                    isMatch = fieldsDifferent(line1, thisField, line2, prevField, ignoreCase) == false
+                }
+                if (isMatch) {
+                    if (matchCount == uniqMaxI64()) {
+                        if (countOcc) {
+                            emitError(translate("too many repeated lines"))
+                            return 1
+                        }
+                    } else {
+                        matchCount = matchCount + (1 as I64)
+                    }
+                }
+
+                if (delimitGroups != 0) {
+                    if (isMatch == false) {
+                        if (matchCount > (0 as I64)) { firstDelim = false }
+                    } else if (matchCount == (1 as I64)) {
+                        if (delimitGroups == 1 or (delimitGroups == 2 and firstDelim == false)) {
+                            out.push(delim)
+                        }
+                    }
+                }
+
+                if (isMatch == false or outputLaterRep) {
+                    let mut ok = false
+                    if (prevIs1) {
+                        ok = emitUniqLine(outFd, out, line1, isMatch, matchCount, outputUnique, outputFirstRep, outputLaterRep, countOcc)
+                    } else {
+                        ok = emitUniqLine(outFd, out, line2, isMatch, matchCount, outputUnique, outputFirstRep, outputLaterRep, countOcc)
+                    }
+                    if (ok == false) { return 1 }
+                    prevIs1 = prevIs1 == false
+                    prevField = thisField
+                    if (isMatch == false) { matchCount = 0 as I64 }
+                }
+            }
+
+            let mut ok = false
+            if (prevIs1) {
+                ok = emitUniqLine(outFd, out, line1, false, matchCount, outputUnique, outputFirstRep, outputLaterRep, countOcc)
+            } else {
+                ok = emitUniqLine(outFd, out, line2, false, matchCount, outputUnique, outputFirstRep, outputLaterRep, countOcc)
+            }
+            if (ok == false) { return 1 }
+        }
+    }
+
+    if (flushFdOut(outFd, out, true) == false) { return 1 }
+    if (inFd != 0) {
+        setErrno(0)
+        if (close(inFd) != 0) {
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(inPath)), currentErrno())
+            return 1
+        }
+    }
+    if (outFd != 1) {
+        setErrno(0)
+        if (close(outFd) != 0) {
+            emitErrnoError(quotefArg(outPath), currentErrno())
+            return 1
         }
     }
     return 0

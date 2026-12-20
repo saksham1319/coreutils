@@ -1,0 +1,485 @@
+// Shared chown/chgrp core. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.identity
+import std.core.vec
+import std.mem
+import std.process
+import std.string
+
+private extern fn chown(path: String borrow, uid: U32, gid: U32) -> Int
+private extern fn lchown(path: String borrow, uid: U32, gid: U32) -> Int
+
+fn noId() -> U32 { return 4294967295 as U32 }
+
+fn parseNumericId(text: String) -> U32? {
+    if (text.length == 0) { return none }
+    let mut val: U64 = 0 as U64
+    let mut i = 0
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        val = val * (10 as U64) + ((ch - 48) as U64)
+        if (val > (4294967294 as U64)) { return none }
+        i = i + 1
+    }
+    return val as U32
+}
+
+struct OwnerSpec {
+    ok: Bool
+    uid: U32
+    gid: U32
+    userName: String
+    groupName: String
+}
+
+fn parseGroupSpec(spec: String) -> OwnerSpec {
+    let mut gid = noId()
+    let mut gName = spec.clone()
+    if let found = lookupGroupGidByName(spec.clone()) {
+        gid = found
+    } else if let num = parseNumericId(spec.clone()) {
+        gid = num
+    } else {
+        emitError(formatOne(translate("invalid group: %s"), quoteArg(spec)))
+        return OwnerSpec { ok: false, uid: noId(), gid: noId(), userName: "", groupName: "" }
+    }
+    return OwnerSpec { ok: true, uid: noId(), gid: gid, userName: "", groupName: gName }
+}
+
+fn parseOwnerSpec(spec: String) -> OwnerSpec {
+    let mut sep = spec.indexOf(":")
+    let mut usedDot = false
+    if (sep < 0) {
+        sep = spec.indexOf(".")
+        if (sep >= 0) { usedDot = true }
+    }
+    let _ = usedDot
+    if (sep < 0) {
+        let info = lookupUserByName(spec.clone())
+        if (info.found) {
+            return OwnerSpec { ok: true, uid: info.uid, gid: noId(), userName: info.name, groupName: "" }
+        }
+        if let num = parseNumericId(spec.clone()) {
+            return OwnerSpec { ok: true, uid: num, gid: noId(), userName: spec, groupName: "" }
+        }
+        emitError(formatOne(translate("invalid user: %s"), quoteArg(spec)))
+        return OwnerSpec { ok: false, uid: noId(), gid: noId(), userName: "", groupName: "" }
+    }
+
+    let uPart = spec.substring(0, sep)
+    let gPart = spec.substring(sep + 1, spec.length - sep - 1)
+    let mut uid = noId()
+    let mut gid = noId()
+    let mut uName = ""
+    let mut gName = ""
+    let mut autoGid = false
+
+    if (uPart.length > 0) {
+        let info = lookupUserByName(uPart.clone())
+        if (info.found) {
+            uid = info.uid
+            uName = info.name
+            if (gPart.length == 0) {
+                gid = info.gid
+                autoGid = true
+                if let gn = lookupGroupName(gid) { gName = gn }
+                else { gName = formatU32(gid) }
+            }
+        } else if let num = parseNumericId(uPart.clone()) {
+            uid = num
+            uName = uPart
+            if (gPart.length == 0) {
+                emitError(formatOne(translate("invalid spec: %s"), quoteArg(spec)))
+                return OwnerSpec { ok: false, uid: noId(), gid: noId(), userName: "", groupName: "" }
+            }
+        } else {
+            emitError(formatOne(translate("invalid user: %s"), quoteArg(uPart)))
+            return OwnerSpec { ok: false, uid: noId(), gid: noId(), userName: "", groupName: "" }
+        }
+    }
+
+    if (gPart.length > 0) {
+        if let found = lookupGroupGidByName(gPart.clone()) {
+            gid = found
+            gName = gPart
+        } else if let num = parseNumericId(gPart.clone()) {
+            gid = num
+            gName = gPart
+        } else {
+            emitError(formatOne(translate("invalid group: %s"), quoteArg(gPart)))
+            return OwnerSpec { ok: false, uid: noId(), gid: noId(), userName: "", groupName: "" }
+        }
+    }
+    let _ = autoGid
+    return OwnerSpec { ok: true, uid: uid, gid: gid, userName: uName, groupName: gName }
+}
+
+fn formatUserName(uid: U32) -> String {
+    let info = lookupUserByUid(uid)
+    if (info.found) { return info.name }
+    return formatU32(uid)
+}
+
+fn formatGroupNameStr(gid: U32) -> String {
+    if let name = lookupGroupName(gid) { return name }
+    return formatU32(gid)
+}
+
+fn specLabel(u: String, g: String) -> String {
+    if (u != "" and g != "") { return u.concat(":", g) }
+    if (u != "") { return u }
+    return g
+}
+
+struct ChownOpts {
+    isChgrp: Bool
+    uid: U32
+    gid: U32
+    reqUid: U32
+    reqGid: U32
+    userName: String
+    groupName: String
+    deref: Bool
+    traverse: Int // 0=-P, 1=-H, 2=-L
+    recurse: Bool
+    forceSilent: Bool
+    verbosity: Int // 0=off, 1=changes, 2=verbose
+    preserveRoot: Bool
+    rootStat: FileStat
+}
+
+fn applyOwner(path: String, isRootLevel: Bool, opts: ChownOpts) -> Bool {
+    let followStat = opts.traverse == 2 or (opts.traverse == 1 and isRootLevel) or (opts.recurse == false and opts.deref)
+    let st = if (followStat) { statFile(path.clone()) } else { lstatFile(path.clone()) }
+    if (st.ok == false) {
+        if (opts.forceSilent == false) {
+            emitErrnoError(formatOne(translate("cannot access %s"), quoteArg(path)), currentErrno())
+        }
+        return false
+    }
+
+    if (opts.recurse and opts.preserveRoot and sameFile(st, opts.rootStat)) {
+        emitError(formatOne(translate("it is dangerous to operate recursively on %s"), quoteArg(path)))
+        emitError(translate("use --no-preserve-root to override this failsafe"))
+        return false
+    }
+
+    let mut ok = true
+    let oldU = if (opts.uid != noId()) { formatUserName(st.uid) } else { "" }
+    let oldG = if (opts.gid != noId()) { formatGroupNameStr(st.gid) } else { "" }
+    let newU = if (opts.uid != noId()) { opts.userName.clone() } else { "" }
+    let newG = if (opts.gid != noId()) { opts.groupName.clone() } else { "" }
+    let excluded = (opts.reqUid != noId() and st.uid != opts.reqUid) or (opts.reqGid != noId() and st.gid != opts.reqGid)
+    if (excluded) {
+        if (opts.verbosity == 2) {
+            let kind = if (opts.isChgrp) { "group of " } else { "ownership of " }
+            let _ = writeStdout(kind.concat(quoteArg(path), " retained as ", specLabel(oldU, oldG), "\n"))
+        }
+    } else {
+        let changed = (opts.uid != noId() and st.uid != opts.uid) or (opts.gid != noId() and st.gid != opts.gid)
+
+        let mut rc = 0
+        setErrno(0)
+        if (opts.deref) {
+            rc = chown(path.clone(), opts.uid, opts.gid)
+        } else {
+            rc = lchown(path.clone(), opts.uid, opts.gid)
+        }
+        if (rc != 0) {
+            let e = currentErrno()
+            if (opts.forceSilent == false) {
+                if (opts.isChgrp) {
+                    emitErrnoError(formatOne(translate("changing group of %s"), quoteArg(path)), e)
+                } else {
+                    emitErrnoError(formatOne(translate("changing ownership of %s"), quoteArg(path)), e)
+                }
+            }
+            if (opts.verbosity == 2) {
+                let kind = if (opts.isChgrp) { "failed to change group of " } else { "failed to change ownership of " }
+                let _ = writeStdout(kind.concat(quoteArg(path), " from ", specLabel(oldU, oldG), " to ", specLabel(newU, newG), "\n"))
+            }
+            ok = false
+        } else {
+            if (changed and opts.verbosity > 0) {
+                let kind = if (opts.isChgrp) { "changed group of " } else { "changed ownership of " }
+                let _ = writeStdout(kind.concat(quoteArg(path), " from ", specLabel(oldU, oldG), " to ", specLabel(newU, newG), "\n"))
+            } else if (changed == false and opts.verbosity == 2) {
+                let kind = if (opts.isChgrp) { "group of " } else { "ownership of " }
+                let _ = writeStdout(kind.concat(quoteArg(path), " retained as ", specLabel(newU, newG), "\n"))
+            }
+        }
+    }
+
+    if (opts.recurse and isDirMode(st.mode) and (isSymlinkMode(st.mode) == false or followStat)) {
+        if let entries = listDirEntries(path.clone()) {
+            let mut ei = 0
+            while (ei < entries.length) {
+                let child = joinPath(path.clone(), entries[ei].clone())
+                if (applyOwner(child, false, opts) == false) {
+                    ok = false
+                }
+                ei = ei + 1
+            }
+        } else {
+            if (opts.forceSilent == false) {
+                emitErrnoError(formatOne(translate("cannot read directory %s"), quoteArg(path)), currentErrno())
+            }
+            ok = false
+        }
+    }
+
+    return ok
+}
+
+fn chownUsage(isChgrp: Bool) -> Int {
+    let prog = programName()
+    let name = if (isChgrp) { "chgrp" } else { "chown" }
+    let target = if (isChgrp) { "GROUP" } else { "[OWNER][:[GROUP]]" }
+    let message = formatTwo(translate("Usage: %s [OPTION]... %s FILE...\n"), prog, target)
+        .concat(formatOne(translate("  or:  %s [OPTION]... --reference=RFILE FILE...\n"), prog))
+        .concat(translate("Change the owner and/or group of each FILE.\n"))
+        .concat(translate("  -c, --changes          like verbose but report only when a change is made\n"))
+        .concat(translate("  -f, --silent, --quiet  suppress most error messages\n"))
+        .concat(translate("  -v, --verbose          output a diagnostic for every file processed\n"))
+        .concat(translate("      --dereference      affect the referent of each symbolic link (default)\n"))
+        .concat(translate("  -h, --no-dereference   affect symbolic links instead of any referenced file\n"))
+        .concat(translate("      --from=CURRENT_OWNER:CURRENT_GROUP  change only if current owner/group match\n"))
+        .concat(translate("      --no-preserve-root do not treat '/' specially (the default)\n"))
+        .concat(translate("      --preserve-root    fail to operate recursively on '/'\n"))
+        .concat(translate("      --reference=RFILE  use RFILE's owner and/or group\n"))
+        .concat(translate("  -R, --recursive        operate on files and directories recursively\n"))
+        .concat(translate("  -H                     traverse command-line symlink to directory\n"))
+        .concat(translate("  -L                     traverse every symbolic link to a directory\n"))
+        .concat(translate("  -P                     do not traverse any symbolic links (default)\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo(name))
+    return writeMessage(message, 1)
+}
+
+public fn runChownOrChgrp(isChgrp: Bool) -> Int {
+    initializeLocale()
+    let name = if (isChgrp) { "chgrp" } else { "chown" }
+    let args = process.args
+    let mut deref = -1
+    let mut traverse = 0 // 0=-P, 1=-H, 2=-L
+    let mut recurse = false
+    let mut forceSilent = false
+    let mut verbosity = 0
+    let mut preserveRoot = false
+    let mut hasRef = false
+    let mut refFile = ""
+    let mut hasFrom = false
+    let mut fromStr = ""
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("recursive")
+    longOpts.push("changes")
+    longOpts.push("dereference")
+    longOpts.push("from")
+    longOpts.push("no-dereference")
+    longOpts.push("no-preserve-root")
+    longOpts.push("preserve-root")
+    longOpts.push("quiet")
+    longOpts.push("silent")
+    longOpts.push("reference")
+    longOpts.push("verbose")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            operands.push(arg)
+            i = i + 1
+            if (posixlyCorrect()) { endOpts = true }
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let optName = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(optName.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(optName)
+                return 1
+            }
+            if (matched == 11) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return chownUsage(isChgrp)
+            }
+            if (matched == 12) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion(name, "David MacKenzie and Jim Meyering")
+            }
+            if (matched == 3 or matched == 9) {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 3) {
+                    hasFrom = true
+                    fromStr = sval
+                } else {
+                    hasRef = true
+                    refFile = sval
+                }
+            } else {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                if (matched == 0) { recurse = true }
+                else if (matched == 1) { verbosity = 1 }
+                else if (matched == 2) { deref = 1 }
+                else if (matched == 4) { deref = 0 }
+                else if (matched == 5) { preserveRoot = false }
+                else if (matched == 6) { preserveRoot = true }
+                else if (matched == 7 or matched == 8) { forceSilent = true }
+                else if (matched == 10) { verbosity = 2 }
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 72) { traverse = 1 }
+            else if (ch == 76) { traverse = 2 }
+            else if (ch == 80) { traverse = 0 }
+            else if (ch == 82) { recurse = true }
+            else if (ch == 99) { verbosity = 1 }
+            else if (ch == 102) { forceSilent = true }
+            else if (ch == 104) { deref = 0 }
+            else if (ch == 118) { verbosity = 2 }
+            else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (recurse) {
+        if (traverse == 0) {
+            if (deref == 1) {
+                emitError(translate("-R --dereference requires either -H or -L"))
+                return 1
+            }
+            deref = 0
+        }
+    } else {
+        traverse = 0
+    }
+    let effDeref = deref != 0
+
+    let mut reqUid = noId()
+    let mut reqGid = noId()
+    if (hasFrom) {
+        let fspec = parseOwnerSpec(fromStr)
+        if (fspec.ok == false) { return 1 }
+        reqUid = fspec.uid
+        reqGid = fspec.gid
+    }
+
+    let mut uid = noId()
+    let mut gid = noId()
+    let mut uName = ""
+    let mut gName = ""
+    let mut fileStart = 0
+
+    if (hasRef) {
+        if (operands.length < 1) {
+            emitMissingOperand()
+            return 1
+        }
+        let rst = statFile(refFile.clone())
+        if (rst.ok == false) {
+            emitErrnoError(formatOne(translate("failed to get attributes of %s"), quoteArg(refFile)), currentErrno())
+            return 1
+        }
+        if (isChgrp == false) {
+            uid = rst.uid
+            uName = formatUserName(uid)
+        }
+        gid = rst.gid
+        gName = formatGroupNameStr(gid)
+    } else {
+        if (operands.length < 2) {
+            if (operands.length == 0) {
+                emitMissingOperand()
+            } else {
+                emitError(formatOne(translate("missing operand after %s"), quoteArg(operands[0].clone())))
+                tryHelp()
+            }
+            return 1
+        }
+        let spec = if (isChgrp) { parseGroupSpec(operands[0].clone()) } else { parseOwnerSpec(operands[0].clone()) }
+        if (spec.ok == false) { return 1 }
+        uid = spec.uid
+        gid = spec.gid
+        uName = spec.userName
+        gName = spec.groupName
+        fileStart = 1
+    }
+
+    let rootStat = statFile("/")
+    if (recurse and preserveRoot and rootStat.ok == false) {
+        emitErrnoError(formatOne(translate("failed to get attributes of %s"), quoteArg("/")), currentErrno())
+        return 1
+    }
+
+    let opts = ChownOpts {
+        isChgrp: isChgrp,
+        uid: uid,
+        gid: gid,
+        reqUid: reqUid,
+        reqGid: reqGid,
+        userName: uName,
+        groupName: gName,
+        deref: effDeref,
+        traverse: traverse,
+        recurse: recurse,
+        forceSilent: forceSilent,
+        verbosity: verbosity,
+        preserveRoot: preserveRoot,
+        rootStat: rootStat
+    }
+
+    let mut ok = true
+    let mut k = fileStart
+    while (k < operands.length) {
+        if (applyOwner(operands[k].clone(), true, opts) == false) {
+            ok = false
+        }
+        k = k + 1
+    }
+    if (ok) { return 0 }
+    return 1
+}

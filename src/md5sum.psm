@@ -1,0 +1,6 @@
+// GNU coreutils md5sum behavior. GPL-3.0-or-later.
+import core.digest
+
+fn main() -> Int {
+    return runDigestTool(0, "md5sum")
+}

@@ -1,0 +1,269 @@
+// GNU coreutils mknod behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.mode
+import std.core.vec
+import std.io
+import std.process
+import std.string
+
+private extern fn mknod(path: String borrow, mode: Int, dev: U64) -> Int
+private extern fn mkfifo(path: String borrow, mode: Int) -> Int
+private extern fn lchmod(path: String borrow, mode: Int) -> Int
+private extern fn umask(mask: Int) -> Int
+
+macos {
+    fn makeDev(major: U64, minor: U64) -> U64 {
+        return ((major << (24 as U64)) | minor) & (4294967295 as U64)
+    }
+    fn hasNoDev(dev: U64) -> Bool {
+        return dev == (4294967295 as U64)
+    }
+    fn chmodNode(path: String, mode: Int) -> Int {
+        return lchmod(path, mode)
+    }
+}
+linux {
+    private extern fn chmod(path: String borrow, mode: Int) -> Int
+    fn makeDev(major: U64, minor: U64) -> U64 {
+        return ((major & (4095 as U64)) << (8 as U64)) |
+               ((major & (4294963200 as U64)) << (32 as U64)) |
+               (minor & (255 as U64)) |
+               ((minor & (4294967040 as U64)) << (12 as U64))
+    }
+    fn hasNoDev(dev: U64) -> Bool { return false }
+    fn chmodNode(path: String, mode: Int) -> Int {
+        return chmod(path, mode)
+    }
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... NAME TYPE [MAJOR MINOR]\n"), programName())
+        .concat(translate("Create the special file NAME of the given TYPE.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -m, --mode=MODE\n         set file permission bits to MODE, not a=rw - umask\n"))
+        .concat(translate("  -Z\n         set the SELinux security context to default type\n"))
+        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nBoth MAJOR and MINOR must be specified when TYPE is b, c, or u, and they\nmust be omitted when TYPE is p.  If MAJOR or MINOR begins with 0x or 0X,\nit is interpreted as hexadecimal; otherwise, if it begins with 0, as octal;\notherwise, as decimal.  TYPE may be:\n"))
+        .concat(translate("\n  b      create a block (buffered) special file\n  c, u   create a character (unbuffered) special file\n  p      create a FIFO\n"))
+        .concat(builtinWarning("mknod"))
+        .concat(ancillaryInfo("mknod"))
+    return writeMessage(message, 1)
+}
+
+fn parseDeviceNumber(text: String) -> U64? {
+    if (text.length == 0) { return none }
+    let mut base: U64 = 10
+    let mut i = 0
+    if (text.byteAt(0) == 48) {
+        if (text.length >= 2 and (text.byteAt(1) == 120 or text.byteAt(1) == 88)) {
+            base = 16 as U64
+            i = 2
+            if (i >= text.length) { return none }
+        } else {
+            base = 8 as U64
+        }
+    }
+    let maxNum: U64 = 4294967295
+    let mut val: U64 = 0
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        let mut digit = -1
+        if (ch >= 48 and ch <= 57) { digit = ch - 48 }
+        else if (ch >= 97 and ch <= 102) { digit = ch - 87 }
+        else if (ch >= 65 and ch <= 70) { digit = ch - 55 }
+        if (digit < 0 or (digit as U64) >= base) { return none }
+        let d = digit as U64
+        if (val > (maxNum - d) / base) { return none }
+        val = val * base + d
+        i = i + 1
+    }
+    return val
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut hasMode = false
+    let mut modeSpec = ""
+    let candidates: Vec<String> = ["context", "mode", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitError(translate("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel"))
+                }
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    modeSpec = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong("mode")
+                        return 1
+                    }
+                    i = i + 1
+                    modeSpec = process.args[i]
+                }
+                hasMode = true
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 2) { return usage() }
+            if (matched == 3) { return emitVersion("mknod", "David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "Z") { }
+                else if (flag == "m") {
+                    if (j + 1 < arg.length) {
+                        modeSpec = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        modeSpec = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort("m")
+                        return 1
+                    }
+                    hasMode = true
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    let mut newMode = MODE_RW_UGO
+    if (hasMode) {
+        let compiled = compileMode(modeSpec)
+        if (compiled.valid == false) {
+            emitError(translate("invalid mode"))
+            return 1
+        }
+        let umaskVal = umask(0)
+        umask(umaskVal)
+        newMode = adjustMode(MODE_RW_UGO, false, umaskVal, compiled)
+        if ((newMode & (MODE_ALL_BITS ^ MODE_RWX_UGO)) != 0) {
+            emitError(translate("mode must specify only file permission bits"))
+            return 1
+        }
+    }
+
+    let mut expected = 4
+    if (operands.length == 0 or (operands.length >= 2 and operands[1].startsWith("p"))) {
+        expected = 2
+    }
+
+    if (operands.length < expected) {
+        if (operands.length == 0) {
+            emitError(translate("missing operand"))
+        } else {
+            emitError(formatOne(translate("missing operand after %s"), quoteArg(operands[operands.length - 1])))
+        }
+        if (expected == 4 and operands.length == 2) {
+            eprintln(translate("Special files require major and minor device numbers."))
+        }
+        tryHelp()
+        return 1
+    }
+
+    if (expected < operands.length) {
+        emitError(formatOne(translate("extra operand %s"), quoteArg(operands[expected])))
+        if (expected == 2 and operands.length == 4) {
+            eprintln(translate("Fifos do not have major and minor device numbers."))
+        }
+        tryHelp()
+        return 1
+    }
+
+    let name = operands[0]
+    let kind = operands[1]
+    if (kind.length == 0) {
+        emitError(formatOne(translate("invalid device type %s"), quoteArg(kind)))
+        tryHelp()
+        return 1
+    }
+    let ch = kind.byteAt(0)
+    if (ch == 112) { // 'p'
+        setErrno(0)
+        if (mkfifo(name, newMode) != 0) {
+            emitErrnoError(quotefArg(name), currentErrno())
+            return 1
+        }
+    } else if (ch == 98 or ch == 99 or ch == 117) { // 'b', 'c', 'u'
+        let mut nodeType = 8192 // S_IFCHR
+        if (ch == 98) { nodeType = 24576 } // S_IFBLK
+        let sMaj = operands[2]
+        let sMin = operands[3]
+        let majOpt = parseDeviceNumber(sMaj)
+        if (majOpt == none) {
+            emitError(formatOne(translate("invalid major device number %s"), quoteArg(sMaj)))
+            return 1
+        }
+        let minOpt = parseDeviceNumber(sMin)
+        if (minOpt == none) {
+            emitError(formatOne(translate("invalid minor device number %s"), quoteArg(sMin)))
+            return 1
+        }
+        let dev = makeDev(expect(majOpt), expect(minOpt))
+        if (hasNoDev(dev)) {
+            emitError(formatTwo(translate("invalid device %s %s"), sMaj, sMin))
+            return 1
+        }
+        setErrno(0)
+        if (mknod(name, newMode | nodeType, dev) != 0) {
+            emitErrnoError(quotefArg(name), currentErrno())
+            return 1
+        }
+    } else {
+        emitError(formatOne(translate("invalid device type %s"), quoteArg(kind)))
+        tryHelp()
+        return 1
+    }
+
+    if (hasMode) {
+        setErrno(0)
+        if (chmodNode(name, newMode) != 0) {
+            emitErrnoError(formatOne(translate("cannot set permissions of %s"), quoteArg(name)), currentErrno())
+            return 1
+        }
+    }
+    return 0
+}

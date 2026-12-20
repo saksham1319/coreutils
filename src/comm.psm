@@ -1,37 +1,544 @@
-import std.io
-import std.fs
+// GNU coreutils comm behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    if (process.args.count != 3) {
-        eprintln("comm: usage: comm FILE1 FILE2")
-        return 1
-    }
-    let left = readFile(process.args[1]).lines()
-    let right = readFile(process.args[2]).lines()
-    let mut i = 0
-    let mut j = 0
-    while (i < left.length or j < right.length) {
-        if (i >= left.length) {
-            println("\t".concat(right[j]))
-            j = j + 1
-        } else if (j >= right.length) {
-            println(left[i])
-            i = i + 1
-        } else {
-            let order = left[i].compare(right[j])
-            if (order < 0) {
-                println(left[i])
-                i = i + 1
-            } else if (order > 0) {
-                println("\t".concat(right[j]))
-                j = j + 1
-            } else {
-                println("\t\t".concat(left[i]))
-                i = i + 1
-                j = j + 1
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn strcoll(a: Usize, b: Usize) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE1 FILE2\n"), prog)
+        .concat(translate("Compare sorted files FILE1 and FILE2 line by line.\n"))
+        .concat(translate("\nWhen FILE1 or FILE2 is -, read standard input.\n"))
+        .concat(translate("\nWith no options, produce three-column output.  Column one contains\nlines unique to FILE1, column two contains lines unique to FILE2,\nand column three contains lines common to both files.\n"))
+        .concat(translate("  -1     suppress column 1 (lines unique to FILE1)\n"))
+        .concat(translate("  -2     suppress column 2 (lines unique to FILE2)\n"))
+        .concat(translate("  -3     suppress column 3 (lines that appear in both files)\n"))
+        .concat(translate("      --check-order\n         check that the input is correctly sorted,\n         even if all input lines are pairable\n"))
+        .concat(translate("      --nocheck-order\n         do not check that the input is correctly sorted\n"))
+        .concat(translate("      --output-delimiter=STR\n         separate columns with STR\n"))
+        .concat(translate("      --total\n         output a summary\n"))
+        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nComparisons honor the rules specified by 'LC_COLLATE'.\n"))
+        .concat(formatTwo(translate("\nExamples:\n  %s -12 file1 file2  Print only lines present in both file1 and file2.\n  %s -3 file1 file2  Print lines in file1 not in file2, and vice versa.\n"), prog, prog))
+        .concat(ancillaryInfo("comm"))
+    return writeMessage(message, 1)
+}
+
+fn isHardCollate() -> Bool {
+    let mut loc = ""
+    if let v = process.env("LC_ALL") { loc = v }
+    if (loc == "") { if let v = process.env("LC_COLLATE") { loc = v } }
+    if (loc == "") { if let v = process.env("LANG") { loc = v } }
+    if (loc == "" or loc == "C" or loc == "POSIX") { return false }
+    return true
+}
+
+struct Reader {
+    fd: Int
+    path: String
+    buf: Buffer
+    pos: Int
+    len: Int
+    eof: Bool
+}
+
+fn readLineStatus(inout r: Reader, delim: U8, inout lineOut: Buffer) -> Int {
+    // Returns 1 = got line, 0 = EOF, -1 = read error
+    lineOut.clear()
+    let mut gotAny = false
+    loop {
+        if (r.pos >= r.len) {
+            if (r.eof) {
+                if (gotAny == false) { return 0 }
+                lineOut.push(delim)
+                return 1
+            }
+            setErrno(0)
+            let n = read(r.fd, r.buf.address, 65536)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(r.path.clone()), currentErrno())
+                return -1
+            }
+            if (n == (0 as I64)) {
+                r.eof = true
+                if (gotAny == false) { return 0 }
+                lineOut.push(delim)
+                return 1
+            }
+            r.pos = 0
+            r.len = n as Int
+        }
+        while (r.pos < r.len) {
+            let b = r.buf.readU8(r.pos)
+            r.pos = r.pos + 1
+            gotAny = true
+            lineOut.push(b)
+            if (b == delim) {
+                return 1
             }
         }
+    }
+}
+
+fn compareRaw(a: Buffer, b: Buffer) -> Int {
+    let al = a.length - 1
+    let bl = b.length - 1
+    let mut minLen = al
+    if (bl < minLen) { minLen = bl }
+    let mut i = 0
+    while (i < minLen) {
+        let ab = a.readU8(i) as Int
+        let bb = b.readU8(i) as Int
+        if (ab < bb) { return -1 }
+        if (ab > bb) { return 1 }
+        i = i + 1
+    }
+    if (al < bl) { return -1 }
+    if (al > bl) { return 1 }
+    return 0
+}
+
+fn compareColl(a: Buffer, b: Buffer) -> Int {
+    // Compare NUL-separated segments using strcoll, matching gnulib memcoll.
+    let al = a.length - 1
+    let bl = b.length - 1
+    let mut ao = 0
+    let mut bo = 0
+    let mut abuf = Buffer.withCapacity(al + 1)
+    let mut bbuf = Buffer.withCapacity(bl + 1)
+    while (ao <= al and bo <= bl) {
+        abuf.clear()
+        while (ao < al and a.readU8(ao) != (0 as U8)) {
+            abuf.push(a.readU8(ao))
+            ao = ao + 1
+        }
+        abuf.push(0 as U8)
+        bbuf.clear()
+        while (bo < bl and b.readU8(bo) != (0 as U8)) {
+            bbuf.push(b.readU8(bo))
+            bo = bo + 1
+        }
+        bbuf.push(0 as U8)
+        let c = strcoll(abuf.address, bbuf.address)
+        if (c != 0) { return c }
+        let aMore = ao < al
+        let bMore = bo < bl
+        if (aMore == false and bMore == false) { return 0 }
+        if (aMore == false) { return -1 }
+        if (bMore == false) { return 1 }
+        ao = ao + 1
+        bo = bo + 1
+    }
+    return 0
+}
+
+fn compareLines(a: Buffer, b: Buffer, hardCollate: Bool) -> Int {
+    if (hardCollate) {
+        return compareColl(a, b)
+    }
+    return compareRaw(a, b)
+}
+
+fn appendBuf(inout dst: Buffer, src: Buffer) {
+    let mut i = 0
+    while (i < src.length) {
+        dst.push(src.readU8(i))
+        i = i + 1
+    }
+}
+
+fn writeColLine(inout out: Buffer, line: Buffer, col: Int, only1: Bool, only2: Bool, both: Bool, colSep: Buffer) -> Bool {
+    if (col == 1) {
+        if (only1 == false) { return true }
+    } else if (col == 2) {
+        if (only2 == false) { return true }
+        if (only1) { appendBuf(out, colSep) }
+    } else {
+        if (both == false) { return true }
+        if (only1) { appendBuf(out, colSep) }
+        if (only2) { appendBuf(out, colSep) }
+    }
+    appendBuf(out, line)
+    if (out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn copyBuf(inout dst: Buffer, src: Buffer) {
+    dst.clear()
+    appendBuf(dst, src)
+}
+
+struct OrderState {
+    seenUnpairable: Bool
+    warned1: Bool
+    warned2: Bool
+}
+
+fn checkOrder(prev: Buffer, cur: Buffer, whatfile: Int, checkMode: Int, hardCollate: Bool, inout st: OrderState) -> Bool {
+    // Returns false if fatal (--check-order)
+    if (checkMode == 2) { return true } // disabled
+    if (checkMode != 1 and st.seenUnpairable == false) { return true }
+    if (whatfile == 1 and st.warned1) { return true }
+    if (whatfile == 2 and st.warned2) { return true }
+    if (compareLines(prev, cur, hardCollate) > 0) {
+        let tmpl = translate("file %d is not in sorted order")
+        emitError(tmpl.replace("%d", whatfile.toString()))
+        if (checkMode == 1) { return false }
+        if (whatfile == 1) { st.warned1 = true }
+        else { st.warned2 = true }
+    }
+    return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let hardCollate = isHardCollate()
+    let args = process.args
+    let mut only1 = true
+    let mut only2 = true
+    let mut both = true
+    let mut delim: U8 = 10 as U8
+    let mut totalOpt = false
+    let mut checkMode = 0 // 0=default, 1=enabled, 2=disabled
+    let mut colSepSet = false
+    let mut colSepStr = "\t"
+    let mut colSep = Buffer.withCapacity(16)
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("check-order")
+    longOpts.push("nocheck-order")
+    longOpts.push("output-delimiter")
+    longOpts.push("total")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("comm", "Richard M. Stallman and David MacKenzie")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                checkMode = 1
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                checkMode = 2
+                i = i + 1
+                continue
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                totalOpt = true
+                i = i + 1
+                continue
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                delim = 0 as U8
+                i = i + 1
+                continue
+            }
+            if (matched == 2) {
+                let mut sepVal = ""
+                if (hasEq) {
+                    sepVal = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sepVal = args[i].clone()
+                }
+                if (colSepSet and colSepStr != sepVal) {
+                    emitError(translate("multiple output delimiters specified"))
+                    return 1
+                }
+                colSepSet = true
+                colSepStr = sepVal
+                i = i + 1
+                continue
+            }
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 49) { only1 = false }
+            else if (ch == 50) { only2 = false }
+            else if (ch == 51) { both = false }
+            else if (ch == 122) { delim = 0 as U8 }
+            else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (colSepStr.length == 0) {
+        colSep.push(0 as U8)
+    } else {
+        let mut k = 0
+        while (k < colSepStr.length) {
+            colSep.push(colSepStr.byteAt(k) as U8)
+            k = k + 1
+        }
+    }
+
+    if (files.length < 2) {
+        if (files.length == 0) {
+            emitMissingOperand()
+        } else {
+            emitError(formatOne(translate("missing operand after %s"), quoteArg(files[files.length - 1].clone())))
+            tryHelp()
+        }
+        return 1
+    }
+    if (files.length > 2) {
+        emitExtraOperand(files[2].clone())
+        return 1
+    }
+
+    let path1 = files[0].clone()
+    let path2 = files[1].clone()
+    let bothStdin = path1 == "-" and path2 == "-"
+    let mut r1 = Reader { fd: 0, path: path1.clone(), buf: Buffer.new(65536), pos: 0, len: 0, eof: false }
+    if (path1 != "-") {
+        setErrno(0)
+        r1.fd = open(path1.clone(), 0)
+        if (r1.fd < 0) {
+            emitErrnoError(quotefArg(path1), currentErrno())
+            return 1
+        }
+    }
+    let mut r2 = Reader { fd: 0, path: path2.clone(), buf: Buffer.new(65536), pos: 0, len: 0, eof: false }
+    if (path2 != "-") {
+        setErrno(0)
+        r2.fd = open(path2.clone(), 0)
+        if (r2.fd < 0) {
+            emitErrnoError(quotefArg(path2), currentErrno())
+            if (r1.fd != 0) { close(r1.fd) }
+            return 1
+        }
+    }
+
+    let mut cur1 = Buffer.withCapacity(128)
+    let mut prev1 = Buffer.withCapacity(128)
+    let mut prevPrev1 = Buffer.withCapacity(128)
+    let mut hasPrev1 = false
+    let mut hasPrevPrev1 = false
+
+    let mut cur2 = Buffer.withCapacity(128)
+    let mut prev2 = Buffer.withCapacity(128)
+    let mut prevPrev2 = Buffer.withCapacity(128)
+    let mut hasPrev2 = false
+    let mut hasPrevPrev2 = false
+
+    let mut s1 = readLineStatus(r1, delim, cur1)
+    if (s1 < 0) { return 1 }
+    let mut s2 = 0
+    if (bothStdin) {
+        s2 = readLineStatus(r1, delim, cur2)
+    } else {
+        s2 = readLineStatus(r2, delim, cur2)
+    }
+    if (s2 < 0) { return 1 }
+
+    let mut out = Buffer.withCapacity(65536)
+    let mut total1: I64 = 0 as I64
+    let mut total2: I64 = 0 as I64
+    let mut total3: I64 = 0 as I64
+    let mut st = OrderState { seenUnpairable: false, warned1: false, warned2: false }
+
+    while (s1 == 1 or s2 == 1) {
+        let mut order = 0
+        if (s1 == 0) { order = 1 }
+        else if (s2 == 0) { order = -1 }
+        else { order = compareLines(cur1, cur2, hardCollate) }
+
+        if (order == 0) {
+            total3 = total3 + (1 as I64)
+            if (writeColLine(out, cur2, 3, only1, only2, both, colSep) == false) { return 1 }
+        } else {
+            st.seenUnpairable = true
+            if (order < 0) {
+                total1 = total1 + (1 as I64)
+                if (writeColLine(out, cur1, 1, only1, only2, both, colSep) == false) { return 1 }
+            } else {
+                total2 = total2 + (1 as I64)
+                if (writeColLine(out, cur2, 2, only1, only2, both, colSep) == false) { return 1 }
+            }
+        }
+
+        if (order <= 0) {
+            if (hasPrev1) {
+                copyBuf(prevPrev1, prev1)
+                hasPrevPrev1 = true
+            }
+            copyBuf(prev1, cur1)
+            hasPrev1 = true
+            s1 = readLineStatus(r1, delim, cur1)
+            if (s1 < 0) { return 1 }
+            if (s1 == 1) {
+                if (checkOrder(prev1, cur1, 1, checkMode, hardCollate, st) == false) {
+                    if (out.length > 0) { let _ = writeStdoutBytes(out, out.length) }
+                    return 1
+                }
+            } else if (hasPrevPrev1) {
+                if (checkOrder(prevPrev1, prev1, 1, checkMode, hardCollate, st) == false) {
+                    if (out.length > 0) { let _ = writeStdoutBytes(out, out.length) }
+                    return 1
+                }
+            }
+        }
+        if (order >= 0) {
+            if (hasPrev2) {
+                copyBuf(prevPrev2, prev2)
+                hasPrevPrev2 = true
+            }
+            copyBuf(prev2, cur2)
+            hasPrev2 = true
+            if (bothStdin) {
+                s2 = readLineStatus(r1, delim, cur2)
+            } else {
+                s2 = readLineStatus(r2, delim, cur2)
+            }
+            if (s2 < 0) { return 1 }
+            if (s2 == 1) {
+                if (checkOrder(prev2, cur2, 2, checkMode, hardCollate, st) == false) {
+                    if (out.length > 0) { let _ = writeStdoutBytes(out, out.length) }
+                    return 1
+                }
+            } else if (hasPrevPrev2) {
+                if (checkOrder(prevPrev2, prev2, 2, checkMode, hardCollate, st) == false) {
+                    if (out.length > 0) { let _ = writeStdoutBytes(out, out.length) }
+                    return 1
+                }
+            }
+        }
+    }
+
+    if (path1 != "-") {
+        setErrno(0)
+        if (close(r1.fd) != 0) {
+            emitErrnoError(quotefArg(path1), currentErrno())
+            return 1
+        }
+    }
+    if (path2 != "-") {
+        setErrno(0)
+        if (close(r2.fd) != 0) {
+            emitErrnoError(quotefArg(path2), currentErrno())
+            return 1
+        }
+    }
+
+    if (totalOpt) {
+        let t1 = total1.toString()
+        let t2 = total2.toString()
+        let t3 = total3.toString()
+        let lbl = translate("total")
+        let mut ti = 0
+        while (ti < t1.length) {
+            out.push(t1.byteAt(ti) as U8)
+            ti = ti + 1
+        }
+        appendBuf(out, colSep)
+        ti = 0
+        while (ti < t2.length) {
+            out.push(t2.byteAt(ti) as U8)
+            ti = ti + 1
+        }
+        appendBuf(out, colSep)
+        ti = 0
+        while (ti < t3.length) {
+            out.push(t3.byteAt(ti) as U8)
+            ti = ti + 1
+        }
+        appendBuf(out, colSep)
+        ti = 0
+        while (ti < lbl.length) {
+            out.push(lbl.byteAt(ti) as U8)
+            ti = ti + 1
+        }
+        out.push(delim)
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return 1
+    }
+
+    if (st.warned1 or st.warned2) {
+        emitError(translate("input is not in sorted order"))
+        return 1
     }
     return 0
 }

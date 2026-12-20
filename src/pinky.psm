@@ -1,0 +1,196 @@
+// GNU coreutils pinky behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.identity
+import core.timeutil
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn setutxent()
+private extern fn getutxent() -> Usize
+private extern fn endutxent()
+
+macos {
+    fn utTypeOff() -> Usize { return 296 as Usize }
+    fn utUserOff() -> Usize { return 0 as Usize }
+    fn utUserLen() -> Int { return 256 }
+    fn utLineOff() -> Usize { return 260 as Usize }
+    fn utLineLen() -> Int { return 32 }
+    fn utTvOff() -> Usize { return 304 as Usize }
+    fn utHostOff() -> Usize { return 320 as Usize }
+    fn utHostLen() -> Int { return 256 }
+    fn userProcessType() -> Int { return 7 }
+}
+linux {
+    fn utTypeOff() -> Usize { return 0 as Usize }
+    fn utUserOff() -> Usize { return 44 as Usize }
+    fn utUserLen() -> Int { return 32 }
+    fn utLineOff() -> Usize { return 8 as Usize }
+    fn utLineLen() -> Int { return 32 }
+    fn utTvOff() -> Usize { return 340 as Usize }
+    fn utHostOff() -> Usize { return 76 as Usize }
+    fn utHostLen() -> Int { return 256 }
+    fn userProcessType() -> Int { return 7 }
+}
+
+fn readFixedStr(addr: Usize, maxLen: Int) -> String {
+    let mut b = Buffer.withCapacity(maxLen)
+    let mut i = 0
+    while (i < maxLen) {
+        let ch = loadU8(addr + (i as Usize))
+        if (ch == (0 as U8)) { break }
+        b.push(ch)
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn padRight(s: String, w: Int) -> String {
+    let mut pad = w - s.length
+    let mut out = s
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [USER]...\n"), prog)
+        .concat(translate("  -l              produce long format output for the specified USERs\n"))
+        .concat(translate("  -f              omit the line of column headings in short format\n"))
+        .concat(translate("  -w              omit the user's full name in short format\n"))
+        .concat(translate("  -i              omit the user's full name and remote host in short format\n"))
+        .concat(translate("  -q              omit the user's full name, remote host and idle time\n"))
+        .concat(translate("  -s              do short format output, this is the default\n"))
+        .concat(translate("      --help      display this help and exit\n"))
+        .concat(translate("      --version   output version information and exit\n"))
+        .concat(ancillaryInfo("pinky"))
+    return writeMessage(message, 1)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut longFormat = false
+    let mut includeHeading = true
+    let mut includeFullname = true
+    let mut includeWhere = true
+
+    let mut longNames: Vec<String> = []
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut users: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 0) { return usage() }
+            return emitVersionWithStatus("pinky", "Joseph Arceneaux, David MacKenzie, Kaveh Ghazi", 1)
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 108) { longFormat = true }
+                else if (ch == 115) { longFormat = false }
+                else if (ch == 102) { includeHeading = false }
+                else if (ch == 119) { includeFullname = false }
+                else if (ch == 105) {
+                    includeFullname = false
+                    includeWhere = false
+                } else if (ch == 113) {
+                    includeFullname = false
+                    includeWhere = false
+                } else if (ch == 98 or ch == 104 or ch == 112) { }
+                else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        users.push(arg)
+        i = i + 1
+    }
+
+    if (longFormat) {
+        if (users.length == 0) {
+            emitError(translate("no username specified; at least one must be specified when using -l"))
+            tryHelp()
+            return 1
+        }
+        let mut ui = 0
+        while (ui < users.length) {
+            let name = users[ui].clone()
+            let info = lookupUserByName(name.clone())
+            if (!info.found) {
+                let _ = writeStdout("Login name: ".concat(padRight(name, 28), "In real life:  ???\n"))
+            } else {
+                let _ = writeStdout("Login name: ".concat(padRight(info.name.clone(), 28), "In real life:  ", info.name, "\n"))
+            }
+            ui = ui + 1
+        }
+        return 0
+    }
+
+    if (includeHeading) {
+        let mut hdr = padRight("Login", 9)
+        if (includeFullname) { hdr = hdr.concat(padRight("Name", 21)) }
+        hdr = hdr.concat(padRight("Tty", 9), padRight("When", 17))
+        if (includeWhere) { hdr = hdr.concat("Where") }
+        let _ = writeStdout(hdr.concat("\n"))
+    }
+
+    setutxent()
+    loop {
+        let ptr = getutxent()
+        if (ptr == (0 as Usize)) { break }
+        let utType = loadU32(ptr + utTypeOff()) as Int
+        if (utType != userProcessType()) { continue }
+        let name = readFixedStr(ptr + utUserOff(), utUserLen())
+        if (users.length > 0) {
+            let mut matched = false
+            let mut ui = 0
+            while (ui < users.length) {
+                if (users[ui] == name) {
+                    matched = true
+                    break
+                }
+                ui = ui + 1
+            }
+            if (!matched) { continue }
+        }
+        let line = readFixedStr(ptr + utLineOff(), utLineLen())
+        let sec = loadU64(ptr + utTvOff()) as I64
+        let host = readFixedStr(ptr + utHostOff(), utHostLen())
+        let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+        let mut row = padRight(name.clone(), 9)
+        if (includeFullname) { row = row.concat(padRight(name, 21)) }
+        row = row.concat(padRight(line, 9), padRight(tStr, 17))
+        if (includeWhere) { row = row.concat(host) }
+        let _ = writeStdout(row.concat("\n"))
+    }
+    endutxent()
+    return 0
+}

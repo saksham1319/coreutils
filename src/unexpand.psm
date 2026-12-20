@@ -1,21 +1,371 @@
-import std.io
-import std.fs
+// GNU coreutils unexpand behavior. GPL-3.0-or-later.
+import core.cli
+import core.expand_common
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Convert blanks in each FILE to tabs, writing to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -a, --all\n         convert all blanks, instead of just initial blanks\n"))
+        .concat(translate("      --first-only\n         convert only leading sequences of blanks (overrides -a)\n"))
+        .concat(translate("  -t, --tabs=N\n         have tabs N characters apart instead of 8 (enables -a)\n"))
+        .concat(emitTabListInfo())
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("unexpand"))
+    return writeMessage(message, 1)
+}
+
+fn unexpandFiles(files: Vec<String>, spec: TabSpec, convertEntireLine: Bool) -> Int {
+    let input = Buffer.new(65536)
+    let mut carry = Buffer.new(0)
+    let mut out = Buffer.withCapacity(65536)
+    let mut pending = Buffer.withCapacity(256)
+    let multi = isMultibyteLocale()
+    let mut mbState = Buffer.new(128)
+    let wide = Buffer.new(4)
+
+    let mut convert = true
+    let mut column: I64 = 0 as I64
+    let mut tabIndex = 0
+    let mut oneBlankBeforeTabStop = false
+    let mut prevBlank = true
+    let mut exitStatus = 0
+    let mut fileIdx = 0
+
+    while (fileIdx < files.length) {
+        let path = files[fileIdx].clone()
+        fileIdx = fileIdx + 1
+        let fd = openInputFd(path.clone())
+        if (fd < 0) {
+            exitStatus = 1
+            continue
+        }
+        let mut eof = false
+        loop {
+            if (eof == false) {
+                let n = readChunk(fd, input, path.clone())
+                if (n < (0 as I64)) {
+                    exitStatus = 1
+                    break
+                }
+                if (n == (0 as I64)) {
+                    eof = true
+                } else {
+                    carry.append(input.slice(0, n as Int))
+                }
+            }
+
+            let mut pos = 0
+            while (pos < carry.length) {
+                let mc = decodeMbChar(carry, pos, eof, multi, wide, mbState)
+                if (mc.needMore) { break }
+
+                let mut emitBytes = true
+                if (convert) {
+                    let blank = isTabBlank(mc.ch)
+                    if (blank) {
+                        let tn = getNextTabColumn(spec, column, tabIndex)
+                        if (tn.overflow) {
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                        tabIndex = tn.tabIndex
+                        if (tn.lastTab) {
+                            convert = false
+                        }
+                        if (convert) {
+                            if (mc.ch == 9 and mc.len == 1) {
+                                column = tn.column
+                                if (pending.length > 0) {
+                                    pending.writeU8(0, 9 as U8)
+                                }
+                            } else {
+                                let w = charDisplayWidth(mc.ch) as I64
+                                column = column + w
+                                if ((prevBlank and column >= tn.column) == false) {
+                                    if (column == tn.column) {
+                                        oneBlankBeforeTabStop = true
+                                    }
+                                    let mut k = 0
+                                    while (k < mc.len) {
+                                        pending.push(carry.readU8(pos + k))
+                                        k = k + 1
+                                    }
+                                    prevBlank = true
+                                    pos = pos + mc.len
+                                    continue
+                                }
+                                emitBytes = false
+                                out.push(9 as U8)
+                                if (out.length >= 65536) {
+                                    if (flushOut(out, true) == false) {
+                                        if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                                        return 1
+                                    }
+                                }
+                                if (pending.length > 0) {
+                                    pending.writeU8(0, 9 as U8)
+                                } else {
+                                    pending.push(9 as U8)
+                                }
+                            }
+                            if (oneBlankBeforeTabStop) {
+                                let first = pending.readU8(0)
+                                pending.clear()
+                                pending.push(first)
+                            } else {
+                                pending.clear()
+                            }
+                        }
+                    } else if (mc.ch == 8 and mc.len == 1) {
+                        if (column > (0 as I64)) { column = column - (1 as I64) }
+                        if (tabIndex > 0) { tabIndex = tabIndex - 1 }
+                    } else {
+                        let w = charDisplayWidth(mc.ch) as I64
+                        if (column > (9223372036854775807 as I64) - w) {
+                            emitError(translate("input line is too long"))
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                        column = column + w
+                    }
+
+                    if (pending.length > 0) {
+                        if (pending.length > 1 and oneBlankBeforeTabStop) {
+                            pending.writeU8(0, 9 as U8)
+                        }
+                        let mut k = 0
+                        while (k < pending.length) {
+                            out.push(pending.readU8(k))
+                            k = k + 1
+                        }
+                        if (out.length >= 65536) {
+                            if (flushOut(out, true) == false) {
+                                if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                                return 1
+                            }
+                        }
+                        pending.clear()
+                        oneBlankBeforeTabStop = false
+                    }
+
+                    prevBlank = blank
+                    if (convertEntireLine == false and blank == false) {
+                        convert = false
+                    }
+                }
+
+                if (emitBytes) {
+                    let mut k = 0
+                    while (k < mc.len) {
+                        out.push(carry.readU8(pos + k))
+                        k = k + 1
+                    }
+                    if (out.length >= 65536) {
+                        if (flushOut(out, true) == false) {
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                    }
+                }
+
+                if (mc.ch == 10 and mc.len == 1) {
+                    convert = true
+                    column = 0 as I64
+                    tabIndex = 0
+                    oneBlankBeforeTabStop = false
+                    prevBlank = true
+                    pending.clear()
+                }
+                pos = pos + mc.len
+            }
+
+            if (pos > 0) {
+                if (pos == carry.length) {
+                    carry.clear()
+                } else {
+                    let rest = carry.slice(pos, carry.length - pos)
+                    carry.clear()
+                    carry.append(rest)
+                }
+            }
+            if (eof and carry.length == 0) { break }
+        }
+        if (closeInputFd(fd, path.clone()) == false) {
+            exitStatus = 1
+        }
+    }
+
+    if (pending.length > 0) {
+        if (pending.length > 1 and oneBlankBeforeTabStop) {
+            pending.writeU8(0, 9 as U8)
+        }
+        let mut k = 0
+        while (k < pending.length) {
+            out.push(pending.readU8(k))
+            k = k + 1
+        }
+    }
+
+    if (flushOut(out, true) == false) { return 1 }
+    return exitStatus
+}
 
 fn main() -> Int {
-    let mut input = ""
-    if (process.args.count > 1 and process.args[1] != "-") { input = readFile(process.args[1]) }
-    else { input = readAll() }
-    for line in input.lines() {
-        let mut leading = 0
-        while (leading < line.length and line.charAt(leading) == ' ') {
-            leading = leading + 1
+    initializeLocale()
+    let args = process.args
+    let mut convertEntireLine = false
+    let mut convertFirstOnly = false
+    let mut haveTabval = false
+    let mut tabval: I64 = 0 as I64
+    let mut spec = newTabSpec()
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("tabs")
+    longOpts.push("all")
+    longOpts.push("first-only")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
         }
-        let tabs = leading / 8
-        let spaces = leading % 8
-        print("\t".repeat(tabs))
-        print(" ".repeat(spaces))
-        println(line.substring(leading, line.length - leading))
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("unexpand", "David MacKenzie")
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                convertEntireLine = true
+                i = i + 1
+                continue
+            }
+            if (matched == 2) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                convertFirstOnly = true
+                i = i + 1
+                continue
+            }
+            if (matched == 0) {
+                let mut tabsArg = ""
+                if (hasEq) {
+                    tabsArg = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    tabsArg = args[i].clone()
+                }
+                convertEntireLine = true
+                if (parseTabStops(spec, tabsArg) == false) { return 1 }
+                i = i + 1
+                continue
+            }
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 97) {
+                convertEntireLine = true
+                j = j + 1
+            } else if (ch == 44) {
+                if (haveTabval) {
+                    addTabStop(spec, tabval)
+                }
+                haveTabval = false
+                j = j + 1
+            } else if (ch == 116) {
+                convertEntireLine = true
+                let mut tabsArg = ""
+                if (j + 1 < arg.length) {
+                    tabsArg = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("t")
+                        return 1
+                    }
+                    i = i + 1
+                    tabsArg = args[i].clone()
+                }
+                if (parseTabStops(spec, tabsArg) == false) { return 1 }
+                break
+            } else if (ch >= 48 and ch <= 57) {
+                if (haveTabval == false) {
+                    tabval = 0 as I64
+                    haveTabval = true
+                }
+                let d = (ch - 48) as I64
+                if (tabval > ((9223372036854775807 as I64) - d) / (10 as I64)) {
+                    emitError(translate("tab stop is too large"))
+                    return 1
+                }
+                tabval = tabval * (10 as I64) + d
+                j = j + 1
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
     }
-    return 0
+
+    if (convertFirstOnly) {
+        convertEntireLine = false
+    }
+    if (haveTabval) {
+        addTabStop(spec, tabval)
+    }
+    if (finalizeTabStops(spec) == false) { return 1 }
+    if (files.length == 0) {
+        files.push("-")
+    }
+    return unexpandFiles(files, spec, convertEntireLine)
 }

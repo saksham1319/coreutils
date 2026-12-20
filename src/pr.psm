@@ -1,0 +1,298 @@
+// GNU coreutils pr behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.timeutil
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
+        .concat(translate("Paginate or columnate FILE(s) for printing.\n\n"))
+        .concat(translate("  -d, --double-space       double space the output\n"))
+        .concat(translate("  -f, -F, --form-feed      use form feeds instead of newlines to separate pages\n"))
+        .concat(translate("  -h, --header=HEADER      use a centered HEADER instead of filename in page header\n"))
+        .concat(translate("  -l, --length=PAGE_LENGTH set the page length to PAGE_LENGTH (66) lines\n"))
+        .concat(translate("  -n, --number-lines       number lines\n"))
+        .concat(translate("  -o, --indent=MARGIN      offset each line with MARGIN zero spaces\n"))
+        .concat(translate("  -t, --omit-header        omit page headers and trailers\n"))
+        .concat(translate("  -T, --omit-pagination    omit page headers and trailers, eliminate form feeds\n"))
+        .concat(translate("      --help               display this help and exit\n"))
+        .concat(translate("      --version            output version information and exit\n"))
+        .concat(ancillaryInfo("pr"))
+    return writeMessage(message, 1)
+}
+
+fn readAllLines(fd: Int) -> Vec<String> {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n <= (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
+    }
+    let text = raw.toString()
+    let mut lines: Vec<String> = []
+    let mut pos = 0
+    while (pos < text.length) {
+        let nl = text.indexOf("\n", pos)
+        if (nl < 0) {
+            lines.push(text.substring(pos, text.length - pos))
+            break
+        }
+        lines.push(text.substring(pos, nl - pos))
+        pos = nl + 1
+    }
+    return lines
+}
+
+fn makeSpaces(n: Int) -> String {
+    let mut b = Buffer.withCapacity(n)
+    let mut i = 0
+    while (i < n) {
+        b.push(32 as U8)
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn padLeft(s: String, w: Int) -> String {
+    let mut pad = w - s.length
+    let mut out = ""
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out.concat(s)
+}
+
+fn paginateFile(name: String, lines: Vec<String>, pageLen: Int, doubleSpace: Bool, numberLines: Bool, omitHeader: Bool, hasHeader: Bool, customHeader: String, indent: Int, formFeed: Bool) {
+    let indStr = makeSpaces(indent)
+    let title = if (hasHeader) { customHeader } else if (name == "-") { "" } else { name.clone() }
+    let tsSec = if (name == "-") {
+        currentTimespec().sec
+    } else {
+        let st = statFull(name)
+        if (st.ok) { st.mtimeSec } else { currentTimespec().sec }
+    }
+    let dateStr = formatEpoch(tsSec, 0 as I64, "%Y-%m-%d %H:%M", false)
+    let bodyCap = if (omitHeader) { pageLen } else if (pageLen > 10) { pageLen - 10 } else { 1 }
+    let step = if (doubleSpace) { 2 } else { 1 }
+
+    let mut page = 1
+    let mut idx = 0
+    let mut lineNo = 1
+    while (idx < lines.length or (lines.length == 0 and page == 1)) {
+        if (!omitHeader) {
+            let hdr = "\n\n".concat(dateStr, "  ", title, "  Page ", page.toString(), "\n\n\n")
+            let _ = writeStdout(hdr)
+        }
+        let mut used = 0
+        while (idx < lines.length and used < bodyCap) {
+            let mut row = indStr.clone()
+            if (numberLines) {
+                row = row.concat(padLeft(lineNo.toString(), 5), "\t")
+            }
+            row = row.concat(lines[idx].clone(), "\n")
+            let _ = writeStdout(row)
+            used = used + 1
+            if (doubleSpace and used < bodyCap) {
+                let _ = writeStdout("\n")
+                used = used + 1
+            }
+            idx = idx + 1
+            lineNo = lineNo + 1
+        }
+        let _ = step
+        if (!omitHeader) {
+            if (formFeed) {
+                let mut ff = Buffer.withCapacity(1)
+                ff.push(12 as U8)
+                let _ = writeStdoutBytes(ff, 1)
+            } else {
+                while (used < bodyCap) {
+                    let _ = writeStdout("\n")
+                    used = used + 1
+                }
+                let _ = writeStdout("\n\n\n\n\n")
+            }
+        }
+        if (lines.length == 0) { break }
+        page = page + 1
+    }
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut pageLen = 66
+    let mut doubleSpace = false
+    let mut numberLines = false
+    let mut omitHeader = false
+    let mut hasHeader = false
+    let mut header = ""
+    let mut indent = 0
+    let mut formFeed = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("double-space")
+    longNames.push("form-feed")
+    longNames.push("header")
+    longNames.push("length")
+    longNames.push("number-lines")
+    longNames.push("indent")
+    longNames.push("omit-header")
+    longNames.push("omit-pagination")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 8) { return usage() }
+            if (idx == 9) {
+                return emitVersionWithStatus("pr", "Pete TerMaat, Roland Huebner", 1)
+            }
+            if (idx == 0) { doubleSpace = true }
+            else if (idx == 1) { formFeed = true }
+            else if (idx == 4) { numberLines = true }
+            else if (idx == 6 or idx == 7) { omitHeader = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 2) {
+                    header = val
+                    hasHeader = true
+                } else if (idx == 3) {
+                    let p = val.parseInt()
+                    if (p == none or expect(p) <= 0) {
+                        emitError(formatOne(translate("invalid -l argument %s"), quoteArg(val)))
+                        return 1
+                    }
+                    pageLen = expect(p)
+                } else if (idx == 5) {
+                    let p = val.parseInt()
+                    if (p == none or expect(p) < 0) {
+                        emitError(formatOne(translate("invalid -o argument %s"), quoteArg(val)))
+                        return 1
+                    }
+                    indent = expect(p)
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 100) { doubleSpace = true }
+                else if (ch == 102 or ch == 70) { formFeed = true }
+                else if (ch == 110) { numberLines = true }
+                else if (ch == 116 or ch == 84) { omitHeader = true }
+                else if (ch == 104 or ch == 108 or ch == 111) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 104) {
+                        header = val
+                        hasHeader = true
+                    } else if (ch == 108) {
+                        let p = val.parseInt()
+                        if (p == none or expect(p) <= 0) {
+                            emitError(formatOne(translate("invalid -l argument %s"), quoteArg(val)))
+                            return 1
+                        }
+                        pageLen = expect(p)
+                    } else {
+                        let p = val.parseInt()
+                        if (p == none or expect(p) < 0) {
+                            emitError(formatOne(translate("invalid -o argument %s"), quoteArg(val)))
+                            return 1
+                        }
+                        indent = expect(p)
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        files.push("-")
+    }
+    let mut status = 0
+    let mut fi = 0
+    while (fi < files.length) {
+        let name = files[fi].clone()
+        if (name == "-") {
+            let lines = readAllLines(0)
+            paginateFile(name, lines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+        } else {
+            setErrno(0)
+            let fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(name, currentErrno())
+                status = 1
+            } else {
+                let lines = readAllLines(fd)
+                let _ = close(fd)
+                paginateFile(name, lines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+            }
+        }
+        fi = fi + 1
+    }
+    return status
+}

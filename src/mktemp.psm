@@ -1,0 +1,314 @@
+// GNU coreutils mktemp behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn mkdir(path: String borrow, mode: Int) -> Int
+private extern fn unlink(path: String borrow) -> Int
+private extern fn rmdir(path: String borrow) -> Int
+private extern fn lstat(path: String borrow, statBuffer: Usize) -> Int
+
+macos {
+    private extern fn arc4random_buf(buf: Usize, nbytes: Usize)
+    fn fillRandom(buf: Buffer, count: Int) {
+        arc4random_buf(buf.address, count as Usize)
+    }
+    fn openExclFlags() -> Int { return 2 | 512 | 2048 } // O_RDWR | O_CREAT | O_EXCL
+}
+linux {
+    private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+    fn fillRandom(buf: Buffer, count: Int) {
+        let fd = open("/dev/urandom", 0)
+        if (fd >= 0) {
+            read(fd, buf.address, count as Usize)
+            close(fd)
+        }
+    }
+    fn openExclFlags() -> Int { return 2 | 64 | 128 } // O_RDWR | O_CREAT | O_EXCL
+}
+
+const ERR_EXIST = 17
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [TEMPLATE]\n"), programName())
+        .concat(translate("Create a temporary file or directory, safely, and print its name.\nTEMPLATE must contain at least 3 consecutive 'X's in last component.\nIf TEMPLATE is not specified, use tmp.XXXXXXXXXX, and --tmpdir is implied.\nFiles are created u+rw, and directories u+rwx, minus umask restrictions.\n\n"))
+        .concat(translate("  -d, --directory\n         create a directory, not a file\n"))
+        .concat(translate("  -u, --dry-run\n         do not create anything; merely print a name (unsafe)\n"))
+        .concat(translate("  -q, --quiet\n         suppress diagnostics about file/dir-creation failure\n"))
+        .concat(translate("      --suffix=SUFF\n         append SUFF to TEMPLATE; SUFF must not contain a slash.\n         This option is implied if TEMPLATE does not end in X\n"))
+        .concat(translate("  -p DIR, --tmpdir[=DIR]\n         interpret TEMPLATE relative to DIR;\n         if DIR is not specified, use $TMPDIR if set, else /tmp.\n         With this option, TEMPLATE must not be an absolute name;\n         unlike with -t, TEMPLATE may contain slashes,\n         but mktemp creates only the final component\n"))
+        .concat(translate("  -t\n         interpret TEMPLATE as a single file name component,\n         relative to a directory: $TMPDIR, if set;\n         else the directory specified via -p; else /tmp [deprecated]\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("mktemp"))
+    return writeMessage(message, 1)
+}
+
+fn countTrailingX(text: String, end: Int) -> Int {
+    let mut n = 0
+    let mut i = end
+    while (i > 0 and text.byteAt(i - 1) == 88) { // 'X'
+        n = n + 1
+        i = i - 1
+    }
+    return n
+}
+
+fn joinDir(dir: String, name: String) -> String {
+    if (dir.endsWith("/")) { return dir.concat(name) }
+    return dir.concat("/", name)
+}
+
+fn randomName(prefix: String, xCount: Int, suffix: String) -> String {
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let randBuf = Buffer.new(xCount)
+    fillRandom(randBuf, xCount)
+    let mut mid = ""
+    let mut i = 0
+    while (i < xCount) {
+        let idx = (randBuf.readU8(i) as Int) % 62
+        mid = mid.concat(alphabet.substring(idx, 1))
+        i = i + 1
+    }
+    return prefix.concat(mid, suffix)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut createDir = false
+    let mut dryRun = false
+    let mut quiet = false
+    let mut useDestDir = false
+    let mut deprecatedT = false
+    let mut destDirArg = ""
+    let mut hasSuffix = false
+    let mut suffixArg = ""
+    let candidates: Vec<String> = ["directory", "quiet", "dry-run", "suffix", "tmpdir", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    suffixArg = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong("suffix")
+                        return 1
+                    }
+                    i = i + 1
+                    suffixArg = process.args[i]
+                }
+                hasSuffix = true
+                i = i + 1
+                continue
+            }
+            if (matched == 4) {
+                useDestDir = true
+                if (hasEq) { destDirArg = optionValuePart(arg) }
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { createDir = true }
+            else if (matched == 1) { quiet = true }
+            else if (matched == 2) { dryRun = true }
+            else if (matched == 5) { return usage() }
+            else if (matched == 6) { return emitVersion("mktemp", "Jim Meyering and Eric Blake") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "d") { createDir = true }
+                else if (flag == "q") { quiet = true }
+                else if (flag == "u") { dryRun = true }
+                else if (flag == "t") { useDestDir = true deprecatedT = true }
+                else if (flag == "V") { return emitVersion("mktemp", "Jim Meyering and Eric Blake") }
+                else if (flag == "p") {
+                    useDestDir = true
+                    if (j + 1 < arg.length) {
+                        destDirArg = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        destDirArg = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort("p")
+                        return 1
+                    }
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length >= 2) {
+        emitError(translate("too many templates"))
+        tryHelp()
+        return 1
+    }
+
+    let mut template = "tmp.XXXXXXXXXX"
+    if (operands.length == 0) {
+        useDestDir = true
+    } else {
+        template = operands[0].concat("")
+    }
+
+    let mut suff = ""
+    let mut prefixEnd = template.length
+    if (hasSuffix) {
+        if (template.length == 0 or template.endsWith("X") == false) {
+            emitError(formatOne(translate("with --suffix, template %s must end in X"), quoteArg(template)))
+            return 1
+        }
+        suff = suffixArg
+        prefixEnd = template.length
+        template = template.concat(suff)
+    } else {
+        let lastX = template.lastIndexOf("X")
+        if (lastX < 0) {
+            prefixEnd = template.length
+            suff = ""
+        } else {
+            prefixEnd = lastX + 1
+            suff = template.substring(prefixEnd, template.length - prefixEnd)
+        }
+    }
+
+    if (suff.contains("/")) {
+        emitError(formatOne(translate("invalid suffix %s, contains directory separator"), quoteArg(suff)))
+        return 1
+    }
+
+    let xCount = countTrailingX(template, prefixEnd)
+    if (xCount < 3) {
+        let mut shown = template.clone()
+        if (hasSuffix) { shown = template.substring(0, prefixEnd) }
+        emitError(formatOne(translate("too few X's in template %s"), quoteArg(shown)))
+        return 1
+    }
+
+    let mut fullTemplate = template.clone()
+    let mut prefixOffset = prefixEnd - xCount
+    if (useDestDir) {
+        let mut destDir = "/tmp"
+        if (deprecatedT) {
+            if let env = process.env("TMPDIR") {
+                if (env.length > 0) { destDir = env }
+                else if (destDirArg.length > 0) { destDir = destDirArg }
+            } else if (destDirArg.length > 0) {
+                destDir = destDirArg
+            }
+            if (template.contains("/")) {
+                emitError(formatOne(translate("invalid template, %s, contains directory separator"), quoteArg(template)))
+                return 1
+            }
+        } else {
+            if (destDirArg.length > 0) {
+                destDir = destDirArg
+            } else if let env = process.env("TMPDIR") {
+                if (env.length > 0) { destDir = env }
+            }
+            if (template.startsWith("/")) {
+                emitError(formatOne(translate("invalid template, %s; with --tmpdir, it may not be absolute"), quoteArg(template)))
+                return 1
+            }
+        }
+        fullTemplate = joinDir(destDir, template)
+        prefixOffset = fullTemplate.length - suff.length - xCount
+    }
+
+    let prefix = fullTemplate.substring(0, prefixOffset)
+    let mut created = ""
+    let mut succeeded = false
+    let mut attempt = 0
+    let st = Buffer.new(256)
+    let flags = openExclFlags()
+
+    while (attempt < 1000) {
+        let candidate = randomName(prefix, xCount, suff)
+        setErrno(0)
+        if (dryRun) {
+            if (lstat(candidate, st.address) != 0 and currentErrno() == 2) {
+                created = candidate
+                succeeded = true
+                break
+            }
+        } else if (createDir) {
+            if (mkdir(candidate, 448) == 0) { // 0700
+                created = candidate
+                succeeded = true
+                break
+            }
+            if (currentErrno() != ERR_EXIST) { break }
+        } else {
+            let fd = open(candidate, flags, 384) // 0600
+            if (fd >= 0) {
+                if (close(fd) == 0) {
+                    created = candidate
+                    succeeded = true
+                }
+                break
+            }
+            if (currentErrno() != ERR_EXIST) { break }
+        }
+        attempt = attempt + 1
+    }
+
+    if (succeeded == false) {
+        if (quiet == false) {
+            if (createDir) {
+                emitErrnoError(formatOne(translate("failed to create directory via template %s"), quoteArg(fullTemplate)), currentErrno())
+            } else {
+                emitErrnoError(formatOne(translate("failed to create file via template %s"), quoteArg(fullTemplate)), currentErrno())
+            }
+        }
+        return 1
+    }
+
+    if (writeMessage(created.concat("\n"), 1) != 0) {
+        if (dryRun == false) {
+            if (createDir) { rmdir(created) }
+            else { unlink(created) }
+        }
+        return 1
+    }
+    return 0
+}

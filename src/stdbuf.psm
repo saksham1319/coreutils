@@ -1,0 +1,182 @@
+// GNU coreutils stdbuf behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn setenv(name: String borrow, value: String borrow, overwrite: Int) -> Int
+private extern fn execvp(file: String borrow, argv: Usize) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s OPTION... COMMAND\n"), prog)
+        .concat(translate("Run COMMAND, with modified buffering operations for its standard streams.\n\n"))
+        .concat(translate("  -i, --input=MODE   adjust standard input stream buffering\n"))
+        .concat(translate("  -o, --output=MODE  adjust standard output stream buffering\n"))
+        .concat(translate("  -e, --error=MODE   adjust standard error stream buffering\n"))
+        .concat(translate("      --help         display this help and exit\n"))
+        .concat(translate("      --version      output version information and exit\n"))
+        .concat(ancillaryInfo("stdbuf"))
+    return writeMessage(message, 125)
+}
+
+fn validMode(mode: String) -> Bool {
+    if (mode == "0" or mode == "L") { return true }
+    if (mode.length == 0) { return false }
+    let mut i = 0
+    while (i < mode.length and mode.byteAt(i) >= 48 and mode.byteAt(i) <= 57) {
+        i = i + 1
+    }
+    if (i == 0) { return false }
+    if (i == mode.length) { return true }
+    let suf = mode.substring(i, mode.length - i)
+    return suf == "K" or suf == "M" or suf == "G" or suf == "KB" or suf == "MB" or suf == "GB" or suf == "KiB" or suf == "MiB" or suf == "GiB"
+}
+
+fn makeCStr(s: String) -> Buffer {
+    let mut b = Buffer.withCapacity(s.length + 1)
+    let mut i = 0
+    while (i < s.length) {
+        b.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    return b
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut hasIn = false
+    let mut inMode = ""
+    let mut hasOut = false
+    let mut outMode = ""
+    let mut hasErr = false
+    let mut errMode = ""
+
+    let mut longNames: Vec<String> = []
+    longNames.push("input")
+    longNames.push("output")
+    longNames.push("error")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (arg == "--") {
+            i = i + 1
+            break
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 125
+            }
+            if (idx == -2) { return 125 }
+            if (idx == 3) { return usage() }
+            if (idx == 4) {
+                return emitVersionWithStatus("stdbuf", "Padraig Brady", 125)
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 125
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (!validMode(val)) {
+                emitError(formatOne(translate("invalid mode %s"), quoteArg(val)))
+                return 125
+            }
+            if (idx == 0) {
+                hasIn = true
+                inMode = val
+            } else if (idx == 1) {
+                hasOut = true
+                outMode = val
+            } else if (idx == 2) {
+                hasErr = true
+                errMode = val
+            }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("-") and arg.length > 1) {
+            let ch = arg.byteAt(1)
+            if (ch == 105 or ch == 111 or ch == 101) {
+                let mut val = ""
+                if (arg.length > 2) {
+                    val = arg.substring(2, arg.length - 2)
+                } else if (i + 1 < argc) {
+                    i = i + 1
+                    val = process.args[i].clone()
+                } else {
+                    emitOptionRequiresArgShort(arg.substring(1, 1))
+                    return 125
+                }
+                if (!validMode(val)) {
+                    emitError(formatOne(translate("invalid mode %s"), quoteArg(val)))
+                    return 125
+                }
+                if (ch == 105) {
+                    hasIn = true
+                    inMode = val
+                } else if (ch == 111) {
+                    hasOut = true
+                    outMode = val
+                } else {
+                    hasErr = true
+                    errMode = val
+                }
+                i = i + 1
+                continue
+            }
+            emitInvalidOption(arg.substring(1, 1))
+            return 125
+        }
+        break
+    }
+
+    if (i >= argc) {
+        emitMissingOperand()
+        return 125
+    }
+    if (!hasIn and !hasOut and !hasErr) {
+        emitError(translate("you must specify a buffering mode option"))
+        tryHelp()
+        return 125
+    }
+
+    if (hasIn) { let _ = setenv("_STDBUF_I", inMode, 1) }
+    if (hasOut) { let _ = setenv("_STDBUF_O", outMode, 1) }
+    if (hasErr) { let _ = setenv("_STDBUF_E", errMode, 1) }
+
+    let cmd = process.args[i].clone()
+    let mut cmdArgs: Vec<Buffer> = []
+    let mut argvBuf = Buffer.new((argc - i + 1) * 8)
+    let mut ai = 0
+    while (i + ai < argc) {
+        let cb = makeCStr(process.args[i + ai].clone())
+        argvBuf.writeU64LE(ai * 8, cb.address as U64)
+        cmdArgs.push(cb)
+        ai = ai + 1
+    }
+    argvBuf.writeU64LE(ai * 8, 0 as U64)
+
+    setErrno(0)
+    let _ = execvp(cmd, argvBuf.address)
+    let err = currentErrno()
+    emitErrnoError(formatOne(translate("failed to run command %s"), quoteArg(cmd)), err)
+    if (err == 2) { return 127 }
+    return 126
+}

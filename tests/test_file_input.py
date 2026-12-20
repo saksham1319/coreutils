@@ -14,7 +14,7 @@ class NamedFileInputTests(unittest.TestCase):
             path = Path(directory) / 'input'
             path.write_bytes(b'alpha\nbeta\n')
             for name, options in [
-                ('base64', []), ('cksum', []), ('cut', ['-d', 'x']),
+                ('base64', []), ('cksum', []), ('cut', ['-d', 'x', '-f1']),
                 ('expand', []), ('fmt', []), ('fold', ['-w', '4']), ('head', []), ('od', []),
                 ('shuf', []), ('sort', []), ('sum', []), ('tac', []),
                 ('tail', []), ('unexpand', []), ('uniq', []), ('wc', []),

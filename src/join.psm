@@ -1,23 +1,611 @@
+// GNU coreutils join behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn strcasecmp(a: String borrow, b: String borrow) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE1 FILE2\n"), prog)
+        .concat(translate("For each pair of input lines with identical join fields, write a line to\nstandard output.  The default join field is the first, delimited by blanks.\n\n"))
+        .concat(translate("  -a FILENUM             also print unpairable lines from file FILENUM (1 or 2)\n"))
+        .concat(translate("  -e STRING              replace missing (empty) input fields with STRING\n"))
+        .concat(translate("  -i, --ignore-case      ignore differences in case when comparing fields\n"))
+        .concat(translate("  -j FIELD               equivalent to '-1 FIELD -2 FIELD'\n"))
+        .concat(translate("  -o FORMAT              obey FORMAT while constructing output line\n"))
+        .concat(translate("  -t CHAR                use CHAR as input and output field separator\n"))
+        .concat(translate("  -v FILENUM             like -a FILENUM, but suppress joined output lines\n"))
+        .concat(translate("  -1 FIELD               join on this FIELD of file 1\n"))
+        .concat(translate("  -2 FIELD               join on this FIELD of file 2\n"))
+        .concat(translate("      --check-order      check that the input is correctly sorted\n"))
+        .concat(translate("      --nocheck-order    do not check that the input is correctly sorted\n"))
+        .concat(translate("      --header           treat the first line in each file as field headers\n"))
+        .concat(translate("  -z, --zero-terminated  line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help             display this help and exit\n"))
+        .concat(translate("      --version          output version information and exit\n"))
+        .concat(ancillaryInfo("join"))
+    return writeMessage(message, 1)
+}
+
+struct OutSpec {
+    fileNum: Int // 0=join field, 1=file1, 2=file2
+    fieldIdx: Int // 0-based
+}
+
+struct JoinCfg {
+    joinField1: Int // 0-based
+    joinField2: Int // 0-based
+    printUnpairable1: Bool
+    printUnpairable2: Bool
+    printPairables: Bool
+    ignoreCase: Bool
+    hasTab: Bool
+    tabByte: Int
+    eolByte: Int
+    emptyFiller: String
+    hasEmptyFiller: Bool
+    autoformat: Bool
+    outSpecs: Vec<OutSpec>
+    checkOrder: Int // 0=default, 1=enabled, 2=disabled
+    headerLine: Bool
+    issuedDisorder1: Bool
+    issuedDisorder2: Bool
+    disorderFound: Bool
+}
+
+fn isBlank(b: Int) -> Bool { return b == 32 or b == 9 }
+
+fn splitFields(line: String, hasTab: Bool, tabByte: Int) -> Vec<String> {
+    let mut fields: Vec<String> = []
+    let len = line.length
+    if (hasTab) {
+        let mut start = 0
+        let mut i = 0
+        while (i < len) {
+            if (line.byteAt(i) == tabByte) {
+                fields.push(line.substring(start, i - start))
+                start = i + 1
+            }
+            i = i + 1
+        }
+        fields.push(line.substring(start, len - start))
+        return fields
+    }
+    let mut i = 0
+    while (i < len and isBlank(line.byteAt(i))) { i = i + 1 }
+    while (i < len) {
+        let start = i
+        while (i < len and !isBlank(line.byteAt(i))) { i = i + 1 }
+        fields.push(line.substring(start, i - start))
+        while (i < len and isBlank(line.byteAt(i))) { i = i + 1 }
+    }
+    return fields
+}
+
+fn sliceBuf(raw: Buffer, start: Int, count: Int) -> String {
+    let mut b = Buffer.withCapacity(count)
+    let mut i = 0
+    while (i < count) {
+        b.push(raw.readU8(start + i))
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn readLinesFd(fd: Int, eolByte: Int) -> Vec<String> {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
+    }
+    let mut lines: Vec<String> = []
+    let total = raw.length
+    let mut start = 0
+    let mut i = 0
+    while (i < total) {
+        if ((raw.readU8(i) as Int) == eolByte) {
+            lines.push(sliceBuf(raw, start, i - start))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if (start < total) {
+        lines.push(sliceBuf(raw, start, total - start))
+    }
+    return lines
+}
+
+fn fieldAt(fields: Vec<String>, idx: Int) -> String {
+    if (idx >= 0 and idx < fields.length) {
+        return fields[idx].clone()
+    }
+    return ""
+}
+
+fn cmpKeys(a: String, b: String, ignoreCase: Bool) -> Int {
+    if (ignoreCase) {
+        let c = strcasecmp(a, b)
+        if (c < 0) { return -1 }
+        if (c > 0) { return 1 }
+        return 0
+    }
+    let minLen = if (a.length < b.length) { a.length } else { b.length }
+    let mut i = 0
+    while (i < minLen) {
+        let ab = a.byteAt(i)
+        let bb = b.byteAt(i)
+        if (ab < bb) { return -1 }
+        if (ab > bb) { return 1 }
+        i = i + 1
+    }
+    if (a.length < b.length) { return -1 }
+    if (a.length > b.length) { return 1 }
+    return 0
+}
+
+fn pushStr(inout out: Buffer, s: String) {
+    let mut i = 0
+    while (i < s.length) {
+        out.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn outField(inout out: Buffer, val: String, cfg: JoinCfg) {
+    if (val.length == 0 and cfg.hasEmptyFiller) {
+        pushStr(out, cfg.emptyFiller.clone())
+    } else {
+        pushStr(out, val)
+    }
+}
+
+fn outDelim(inout out: Buffer, cfg: JoinCfg) {
+    if (cfg.hasTab) { out.push(cfg.tabByte as U8) }
+    else { out.push(32 as U8) }
+}
+
+fn emitJoinLine(f1: Vec<String>, f2: Vec<String>, has1: Bool, has2: Bool, cfg: JoinCfg, inout out: Buffer) {
+    let empty: Vec<String> = []
+    if (cfg.outSpecs.length > 0) {
+        let mut i = 0
+        while (i < cfg.outSpecs.length) {
+            if (i > 0) { outDelim(out, cfg) }
+            let fn_ = cfg.outSpecs[i].fileNum
+            let fi = cfg.outSpecs[i].fieldIdx
+            if (fn_ == 0) {
+                if (has1) { outField(out, fieldAt(f1, cfg.joinField1), cfg) }
+                else { outField(out, fieldAt(f2, cfg.joinField2), cfg) }
+            } else if (fn_ == 1) {
+                if (has1) { outField(out, fieldAt(f1, fi), cfg) }
+                else { outField(out, "", cfg) }
+            } else {
+                if (has2) { outField(out, fieldAt(f2, fi), cfg) }
+                else { outField(out, "", cfg) }
+            }
+            i = i + 1
+        }
+        out.push(cfg.eolByte as U8)
+        return
+    }
+    let _ = empty
+    let key = if (has1) { fieldAt(f1, cfg.joinField1) } else { fieldAt(f2, cfg.joinField2) }
+    outField(out, key, cfg)
+    if (has1) {
+        let mut i = 0
+        while (i < f1.length) {
+            if (i != cfg.joinField1) {
+                outDelim(out, cfg)
+                outField(out, f1[i].clone(), cfg)
+            }
+            i = i + 1
+        }
+    }
+    if (has2) {
+        let mut i = 0
+        while (i < f2.length) {
+            if (i != cfg.joinField2) {
+                outDelim(out, cfg)
+                outField(out, f2[i].clone(), cfg)
+            }
+            i = i + 1
+        }
+    }
+    out.push(cfg.eolByte as U8)
+}
+
+fn parsePositiveField(s: String) -> Int {
+    let parsed = s.parseInt()
+    if (parsed == none) { return -1 }
+    let v = expect(parsed)
+    if (v <= 0) { return -1 }
+    return v - 1
+}
+
+fn parseOutSpec(spec: String, inout cfg: JoinCfg) -> Bool {
+    if (spec == "auto") {
+        cfg.autoformat = true
+        return true
+    }
+    let mut pos = 0
+    while (pos < spec.length) {
+        while (pos < spec.length and (spec.byteAt(pos) == 44 or spec.byteAt(pos) == 32 or spec.byteAt(pos) == 9)) {
+            pos = pos + 1
+        }
+        if (pos >= spec.length) { break }
+        let start = pos
+        while (pos < spec.length and spec.byteAt(pos) != 44 and spec.byteAt(pos) != 32 and spec.byteAt(pos) != 9) {
+            pos = pos + 1
+        }
+        let tok = spec.substring(start, pos - start)
+        if (tok == "0") {
+            cfg.outSpecs.push(OutSpec { fileNum: 0, fieldIdx: 0 })
+            continue
+        }
+        if (tok.length < 3 or tok.byteAt(1) != 46 or (tok.byteAt(0) != 49 and tok.byteAt(0) != 50)) {
+            emitError(formatOne(translate("invalid field spec: %s"), quoteArg(tok)))
+            return false
+        }
+        let fnum = tok.byteAt(0) - 48
+        let fidx = parsePositiveField(tok.substring(2, tok.length - 2))
+        if (fidx < 0) {
+            emitError(formatOne(translate("invalid field spec: %s"), quoteArg(tok)))
+            return false
+        }
+        cfg.outSpecs.push(OutSpec { fileNum: fnum, fieldIdx: fidx })
+    }
+    return true
+}
+
+fn checkOrderPair(prevKey: String, curKey: String, fileName: String, lineNum: Int, which: Int, inout cfg: JoinCfg) -> Bool {
+    if (cfg.checkOrder == 2) { return true }
+    if (cmpKeys(prevKey, curKey, cfg.ignoreCase) > 0) {
+        cfg.disorderFound = true
+        let already = if (which == 1) { cfg.issuedDisorder1 } else { cfg.issuedDisorder2 }
+        if (!already) {
+            emitError(formatThree("%s:%s: is not sorted", fileName, lineNum.toString(), ""))
+            if (which == 1) { cfg.issuedDisorder1 = true } else { cfg.issuedDisorder2 = true }
+            if (cfg.checkOrder == 1) { return false }
+        }
+    }
+    return true
+}
+
+fn cloneFieldVec(src: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = []
+    let mut i = 0
+    while (i < src.length) {
+        out.push(src[i].clone())
+        i = i + 1
+    }
+    return out
+}
 
 fn main() -> Int {
-    if (process.args.count != 3) {
-        eprintln("join: usage: join FILE1 FILE2")
+    initializeLocale()
+    let argc = process.args.count
+    let mut cfg = JoinCfg {
+        joinField1: 0,
+        joinField2: 0,
+        printUnpairable1: false,
+        printUnpairable2: false,
+        printPairables: true,
+        ignoreCase: false,
+        hasTab: false,
+        tabByte: 32,
+        eolByte: 10,
+        emptyFiller: "",
+        hasEmptyFiller: false,
+        autoformat: false,
+        outSpecs: [],
+        checkOrder: 0,
+        headerLine: false,
+        issuedDisorder1: false,
+        issuedDisorder2: false,
+        disorderFound: false
+    }
+
+    let mut longNames: Vec<String> = []
+    longNames.push("check-order")
+    longNames.push("nocheck-order")
+    longNames.push("header")
+    longNames.push("ignore-case")
+    longNames.push("zero-terminated")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 5) { return usage() }
+            if (idx == 6) {
+                return emitVersionWithStatus("join", "Mike Haertel", 1)
+            }
+            if (idx == 0) { cfg.checkOrder = 1 }
+            else if (idx == 1) { cfg.checkOrder = 2 }
+            else if (idx == 2) { cfg.headerLine = true }
+            else if (idx == 3) { cfg.ignoreCase = true }
+            else if (idx == 4) { cfg.eolByte = 0 }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 105) { cfg.ignoreCase = true }
+                else if (ch == 122) { cfg.eolByte = 0 }
+                else if (ch == 97 or ch == 118 or ch == 101 or ch == 106 or ch == 111 or ch == 116 or ch == 49 or ch == 50) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 97 or ch == 118) {
+                        if (val == "1") { cfg.printUnpairable1 = true }
+                        else if (val == "2") { cfg.printUnpairable2 = true }
+                        else {
+                            emitError(formatOne(translate("invalid file number: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        if (ch == 118) { cfg.printPairables = false }
+                    } else if (ch == 101) {
+                        cfg.emptyFiller = val
+                        cfg.hasEmptyFiller = true
+                    } else if (ch == 106) {
+                        let f = parsePositiveField(val)
+                        if (f < 0) {
+                            emitError(formatOne(translate("invalid field number: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        cfg.joinField1 = f
+                        cfg.joinField2 = f
+                    } else if (ch == 49) {
+                        let f = parsePositiveField(val)
+                        if (f < 0) {
+                            emitError(formatOne(translate("invalid field number: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        cfg.joinField1 = f
+                    } else if (ch == 50) {
+                        let f = parsePositiveField(val)
+                        if (f < 0) {
+                            emitError(formatOne(translate("invalid field number: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        cfg.joinField2 = f
+                    } else if (ch == 111) {
+                        if (!parseOutSpec(val, cfg)) { return 1 }
+                    } else if (ch == 116) {
+                        cfg.hasTab = true
+                        if (val.length == 0) { cfg.tabByte = 0 }
+                        else { cfg.tabByte = val.byteAt(0) }
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length < 2) {
+        if (files.length == 0) {
+            emitMissingOperand()
+        } else {
+            emitError(formatOne(translate("missing operand after %s"), quoteArg(files[0].clone())))
+            tryHelp()
+        }
         return 1
     }
-    let left = readFile(process.args[1]).lines()
-    let right = readFile(process.args[2]).lines()
-    for a in left {
-        let aFields = a.split(" ")
-        if (aFields.length == 0) { continue }
-        for b in right {
-            let bFields = b.split(" ")
-            if (bFields.length > 0 and aFields[0].equals(bFields[0])) {
-                println(a.concat(" ").concat(b))
+    if (files.length > 2) {
+        emitExtraOperand(files[2].clone())
+        return 1
+    }
+
+    let name1 = files[0].clone()
+    let name2 = files[1].clone()
+    let mut fd1 = 0
+    if (name1 != "-") {
+        setErrno(0)
+        fd1 = open(name1, 0, 0)
+        if (fd1 < 0) {
+            emitErrnoError(name1, currentErrno())
+            return 1
+        }
+    }
+    let lines1 = readLinesFd(fd1, cfg.eolByte)
+    if (name1 != "-") { let _ = close(fd1) }
+
+    let mut fd2 = 0
+    let mut lines2: Vec<String> = []
+    if (name2 == "-" and name1 == "-") {
+        lines2 = []
+    } else {
+        if (name2 != "-") {
+            setErrno(0)
+            fd2 = open(name2, 0, 0)
+            if (fd2 < 0) {
+                emitErrnoError(name2, currentErrno())
+                return 1
             }
         }
+        lines2 = readLinesFd(fd2, cfg.eolByte)
+        if (name2 != "-") { let _ = close(fd2) }
+    }
+
+    let mut p1 = 0
+    let mut p2 = 0
+    let mut out = Buffer.withCapacity(4096)
+
+    if (cfg.headerLine) {
+        let h1 = if (p1 < lines1.length) { splitFields(lines1[p1].clone(), cfg.hasTab, cfg.tabByte) } else { [] }
+        let h2 = if (p2 < lines2.length) { splitFields(lines2[p2].clone(), cfg.hasTab, cfg.tabByte) } else { [] }
+        if (p1 < lines1.length or p2 < lines2.length) {
+            emitJoinLine(h1, h2, p1 < lines1.length, p2 < lines2.length, cfg, out)
+            if (p1 < lines1.length) { p1 = p1 + 1 }
+            if (p2 < lines2.length) { p2 = p2 + 1 }
+        }
+    }
+
+    let mut hasPrev1 = false
+    let mut prev1 = ""
+    let mut hasPrev2 = false
+    let mut prev2 = ""
+    let emptyF: Vec<String> = []
+
+    while (p1 < lines1.length and p2 < lines2.length) {
+        let f1 = splitFields(lines1[p1].clone(), cfg.hasTab, cfg.tabByte)
+        let f2 = splitFields(lines2[p2].clone(), cfg.hasTab, cfg.tabByte)
+        let k1 = fieldAt(f1, cfg.joinField1)
+        let k2 = fieldAt(f2, cfg.joinField2)
+        if (hasPrev1) {
+            if (!checkOrderPair(prev1, k1, name1, p1 + 1, 1, cfg)) {
+                let _ = writeStdoutBytes(out, out.length)
+                return 1
+            }
+        }
+        if (hasPrev2) {
+            if (!checkOrderPair(prev2, k2, name2, p2 + 1, 2, cfg)) {
+                let _ = writeStdoutBytes(out, out.length)
+                return 1
+            }
+        }
+        let cmp = cmpKeys(k1, k2, cfg.ignoreCase)
+        if (cmp < 0) {
+            if (cfg.printUnpairable1) {
+                emitJoinLine(f1, emptyF, true, false, cfg, out)
+            }
+            prev1 = k1
+            hasPrev1 = true
+            p1 = p1 + 1
+        } else if (cmp > 0) {
+            if (cfg.printUnpairable2) {
+                emitJoinLine(emptyF, f2, false, true, cfg, out)
+            }
+            prev2 = k2
+            hasPrev2 = true
+            p2 = p2 + 1
+        } else {
+            // Collect matching runs in both files
+            let mut g1: Vec<Vec<String>> = []
+            let mut g2: Vec<Vec<String>> = []
+            while (p1 < lines1.length) {
+                let rf = splitFields(lines1[p1].clone(), cfg.hasTab, cfg.tabByte)
+                let rk = fieldAt(rf, cfg.joinField1)
+                if (g1.length > 0 and cmpKeys(rk, k1, cfg.ignoreCase) != 0) { break }
+                g1.push(rf)
+                prev1 = rk
+                hasPrev1 = true
+                p1 = p1 + 1
+            }
+            while (p2 < lines2.length) {
+                let rf = splitFields(lines2[p2].clone(), cfg.hasTab, cfg.tabByte)
+                let rk = fieldAt(rf, cfg.joinField2)
+                if (g2.length > 0 and cmpKeys(rk, k2, cfg.ignoreCase) != 0) { break }
+                g2.push(rf)
+                prev2 = rk
+                hasPrev2 = true
+                p2 = p2 + 1
+            }
+            if (cfg.printPairables) {
+                let mut a = 0
+                while (a < g1.length) {
+                    let mut b = 0
+                    while (b < g2.length) {
+                        emitJoinLine(cloneFieldVec(g1[a]), cloneFieldVec(g2[b]), true, true, cfg, out)
+                        b = b + 1
+                    }
+                    a = a + 1
+                }
+            }
+        }
+    }
+
+    while (p1 < lines1.length) {
+        let f1 = splitFields(lines1[p1].clone(), cfg.hasTab, cfg.tabByte)
+        let k1 = fieldAt(f1, cfg.joinField1)
+        if (hasPrev1) {
+            if (!checkOrderPair(prev1, k1, name1, p1 + 1, 1, cfg)) {
+                let _ = writeStdoutBytes(out, out.length)
+                return 1
+            }
+        }
+        if (cfg.printUnpairable1) {
+            emitJoinLine(f1, emptyF, true, false, cfg, out)
+        }
+        prev1 = k1
+        hasPrev1 = true
+        p1 = p1 + 1
+    }
+
+    while (p2 < lines2.length) {
+        let f2 = splitFields(lines2[p2].clone(), cfg.hasTab, cfg.tabByte)
+        let k2 = fieldAt(f2, cfg.joinField2)
+        if (hasPrev2) {
+            if (!checkOrderPair(prev2, k2, name2, p2 + 1, 2, cfg)) {
+                let _ = writeStdoutBytes(out, out.length)
+                return 1
+            }
+        }
+        if (cfg.printUnpairable2) {
+            emitJoinLine(emptyF, f2, false, true, cfg, out)
+        }
+        prev2 = k2
+        hasPrev2 = true
+        p2 = p2 + 1
+    }
+
+    if (out.length > 0 and !writeStdoutBytes(out, out.length)) {
+        return reportWriteError(1)
+    }
+    if (cfg.disorderFound) {
+        emitError(translate("input is not in sorted order"))
+        return 1
     }
     return 0
 }

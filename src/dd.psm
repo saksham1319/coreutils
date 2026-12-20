@@ -1,0 +1,292 @@
+// GNU coreutils dd behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
+
+macos {
+    fn openOutCreate() -> Int { return 1 | 512 } // O_WRONLY | O_CREAT
+    fn openTruncFlag() -> Int { return 1024 }
+    fn openAppendFlag() -> Int { return 8 }
+}
+linux {
+    fn openOutCreate() -> Int { return 1 | 64 }
+    fn openTruncFlag() -> Int { return 512 }
+    fn openAppendFlag() -> Int { return 1024 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(translate("Usage: %s [OPERAND]...\n  or:  %s OPTION\n"), prog, prog)
+        .concat(translate("Copy a file, converting and formatting according to the operands.\n\n"))
+        .concat(translate("  bs=BYTES        read and write up to BYTES bytes at a time (default: 512)\n"))
+        .concat(translate("  cbs=BYTES       convert BYTES bytes at a time\n"))
+        .concat(translate("  conv=CONVS      convert the file as per the comma separated symbol list\n"))
+        .concat(translate("  count=N         copy only N input blocks\n"))
+        .concat(translate("  ibs=BYTES       read up to BYTES bytes at a time (default: 512)\n"))
+        .concat(translate("  if=FILE         read from FILE instead of stdin\n"))
+        .concat(translate("  obs=BYTES       write BYTES bytes at a time (default: 512)\n"))
+        .concat(translate("  of=FILE         write to FILE instead of stdout\n"))
+        .concat(translate("  seek=N          skip N obs-sized output blocks\n"))
+        .concat(translate("  skip=N          skip N ibs-sized input blocks\n"))
+        .concat(translate("  status=LEVEL    'none' suppresses everything, 'noxfer' suppresses transfer stats\n"))
+        .concat(translate("      --help      display this help and exit\n"))
+        .concat(translate("      --version   output version information and exit\n"))
+        .concat(ancillaryInfo("dd"))
+    return writeMessage(message, 1)
+}
+
+fn parseDdNum(raw: String) -> I64? {
+    if (raw.length == 0) { return none }
+    let mut i = 0
+    let mut val: I64 = 0 as I64
+    let maxV: I64 = 9223372036854775807 as I64
+    while (i < raw.length and raw.byteAt(i) >= 48 and raw.byteAt(i) <= 57) {
+        let d = (raw.byteAt(i) - 48) as I64
+        if (val > (maxV - d) / (10 as I64)) { return none }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    if (i == 0) { return none }
+    let mut mult: I64 = 1 as I64
+    if (i < raw.length) {
+        let suf = raw.substring(i, raw.length - i)
+        if (suf == "c") { mult = 1 as I64 }
+        else if (suf == "w") { mult = 2 as I64 }
+        else if (suf == "b") { mult = 512 as I64 }
+        else if (suf == "kB") { mult = 1000 as I64 }
+        else if (suf == "K") { mult = 1024 as I64 }
+        else if (suf == "MB") { mult = 1000000 as I64 }
+        else if (suf == "M") { mult = 1048576 as I64 }
+        else if (suf == "GB") { mult = 1000000000 as I64 }
+        else if (suf == "G") { mult = 1073741824 as I64 }
+        else { return none }
+    }
+    return val * mult
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut hasIf = false
+    let mut inFile = ""
+    let mut hasOf = false
+    let mut outFile = ""
+    let mut ibs = 512
+    let mut obs = 512
+    let mut hasCount = false
+    let mut countBlocks: I64 = 0 as I64
+    let mut skipBlocks: I64 = 0 as I64
+    let mut seekBlocks: I64 = 0 as I64
+    let mut convLcase = false
+    let mut convUcase = false
+    let mut convNoTrunc = false
+    let mut convSync = false
+    let mut statusLevel = 2 // 0=none, 1=noxfer, 2=default
+
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (arg == "--help") { return usage() }
+        if (arg == "--version") {
+            return emitVersionWithStatus("dd", "Paul Rubin, David MacKenzie, Stuart Kemp", 1)
+        }
+        let eq = arg.indexOf("=")
+        if (eq < 0) {
+            emitError(formatOne(translate("unrecognized operand %s"), quoteArg(arg)))
+            tryHelp()
+            return 1
+        }
+        let key = arg.substring(0, eq)
+        let val = arg.substring(eq + 1, arg.length - eq - 1)
+        if (key == "if") {
+            hasIf = true
+            inFile = val
+        } else if (key == "of") {
+            hasOf = true
+            outFile = val
+        } else if (key == "bs") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) <= (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            ibs = expect(p) as Int
+            obs = ibs
+        } else if (key == "ibs") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) <= (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            ibs = expect(p) as Int
+        } else if (key == "obs") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) <= (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            obs = expect(p) as Int
+        } else if (key == "count") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) < (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            countBlocks = expect(p)
+            hasCount = true
+        } else if (key == "skip") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) < (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            skipBlocks = expect(p)
+        } else if (key == "seek") {
+            let p = parseDdNum(val)
+            if (p == none or expect(p) < (0 as I64)) {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                return 1
+            }
+            seekBlocks = expect(p)
+        } else if (key == "status") {
+            if (val == "none") { statusLevel = 0 }
+            else if (val == "noxfer") { statusLevel = 1 }
+            else if (val == "progress") { statusLevel = 2 }
+            else {
+                emitError(formatOne(translate("invalid status level: %s"), quoteArg(val)))
+                return 1
+            }
+        } else if (key == "conv") {
+            let mut pos = 0
+            while (pos < val.length) {
+                let comma = val.indexOf(",", pos)
+                let tok = if (comma < 0) { val.substring(pos, val.length - pos) } else { val.substring(pos, comma - pos) }
+                pos = if (comma < 0) { val.length } else { comma + 1 }
+                if (tok == "lcase") { convLcase = true }
+                else if (tok == "ucase") { convUcase = true }
+                else if (tok == "notrunc") { convNoTrunc = true }
+                else if (tok == "sync") { convSync = true }
+                else {
+                    emitError(formatOne(translate("invalid conversion: %s"), quoteArg(tok)))
+                    tryHelp()
+                    return 1
+                }
+            }
+        } else {
+            emitError(formatOne(translate("unrecognized operand %s"), quoteArg(arg)))
+            tryHelp()
+            return 1
+        }
+        i = i + 1
+    }
+
+    let mut inFd = 0
+    if (hasIf and inFile != "-") {
+        setErrno(0)
+        inFd = open(inFile, 0, 0)
+        if (inFd < 0) {
+            emitErrnoError(formatOne(translate("failed to open %s"), quoteArg(inFile)), currentErrno())
+            return 1
+        }
+    }
+    let mut outFd = 1
+    if (hasOf and outFile != "-") {
+        let mut flags = openOutCreate()
+        if (!convNoTrunc and seekBlocks == (0 as I64)) {
+            flags = flags | openTruncFlag()
+        }
+        setErrno(0)
+        outFd = open(outFile, flags, 438)
+        if (outFd < 0) {
+            emitErrnoError(formatOne(translate("failed to open %s"), quoteArg(outFile)), currentErrno())
+            if (hasIf and inFile != "-") { let _ = close(inFd) }
+            return 1
+        }
+    }
+
+    let mut inBuf = Buffer.new(ibs)
+    // Skip input blocks
+    let mut skipped: I64 = 0 as I64
+    while (skipped < skipBlocks) {
+        let n = read(inFd, inBuf.address, ibs as Usize)
+        if (n <= (0 as I64)) { break }
+        skipped = skipped + (1 as I64)
+    }
+    // Seek output blocks
+    if (seekBlocks > (0 as I64)) {
+        let _ = lseek(outFd, seekBlocks * (obs as I64), 1)
+    }
+
+    let mut rFull: I64 = 0 as I64
+    let mut rPart: I64 = 0 as I64
+    let mut wFull: I64 = 0 as I64
+    let mut wPart: I64 = 0 as I64
+    let mut totalBytes: I64 = 0 as I64
+    let mut blocksRead: I64 = 0 as I64
+    let mut status = 0
+
+    let _ = convSync
+    while (!hasCount or blocksRead < countBlocks) {
+        let n = read(inFd, inBuf.address, ibs as Usize)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(translate("error reading"), currentErrno())
+            status = 1
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let nr = n as Int
+        blocksRead = blocksRead + (1 as I64)
+        if (nr == ibs) { rFull = rFull + (1 as I64) } else { rPart = rPart + (1 as I64) }
+
+        if (convLcase or convUcase) {
+            let mut k = 0
+            while (k < nr) {
+                let b = inBuf.readU8(k) as Int
+                if (convLcase and b >= 65 and b <= 90) {
+                    inBuf.writeU8(k, (b + 32) as U8)
+                } else if (convUcase and b >= 97 and b <= 122) {
+                    inBuf.writeU8(k, (b - 32) as U8)
+                }
+                k = k + 1
+            }
+        }
+
+        let mut written = 0
+        while (written < nr) {
+            let w = write(outFd, inBuf.address + (written as Usize), (nr - written) as Usize)
+            if (w < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(translate("error writing"), currentErrno())
+                status = 1
+                break
+            }
+            written = written + (w as Int)
+        }
+        if (status != 0) { break }
+        totalBytes = totalBytes + (nr as I64)
+        if (nr == obs) { wFull = wFull + (1 as I64) } else { wPart = wPart + (1 as I64) }
+    }
+
+    if (hasIf and inFile != "-") { let _ = close(inFd) }
+    if (hasOf and outFile != "-") { let _ = close(outFd) }
+
+    if (statusLevel >= 1) {
+        eprintln(formatTwo("%s+%s records in", rFull.toString(), rPart.toString()))
+        eprintln(formatTwo("%s+%s records out", wFull.toString(), wPart.toString()))
+    }
+    if (statusLevel >= 2) {
+        eprintln(formatOne("%s bytes copied", totalBytes.toString()))
+    }
+    return status
+}

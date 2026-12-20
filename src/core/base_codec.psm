@@ -1,0 +1,710 @@
+// Shared RFC 4648 Base64/Base32 codec for base64 and base32. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn parseWrap(text: String) -> I64? {
+    if (text.length == 0) { return none }
+    let mut val: I64 = 0 as I64
+    let limit: I64 = 9223372036854775700 as I64
+    let mut i = 0
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let d = (ch - 48) as I64
+        if (val > (limit - d) / (10 as I64)) { return none }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    return val
+}
+
+fn b64AlphabetByte(idx: Int) -> U8 {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return alpha.byteAt(idx) as U8
+}
+
+fn b64DecodeVal(b: Int) -> Int {
+    if (b >= 65 and b <= 90) { return b - 65 }
+    if (b >= 97 and b <= 122) { return b - 71 }
+    if (b >= 48 and b <= 57) { return b + 4 }
+    if (b == 43) { return 62 }
+    if (b == 47) { return 63 }
+    return -1
+}
+
+fn b32AlphabetByte(idx: Int) -> U8 {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    return alpha.byteAt(idx) as U8
+}
+
+fn b32DecodeVal(b: Int) -> Int {
+    if (b >= 65 and b <= 90) { return b - 65 }
+    if (b >= 50 and b <= 55) { return b - 24 }
+    return -1
+}
+
+struct WrapState {
+    col: I64
+}
+
+fn emitWrapByte(inout out: Buffer, b: U8, wrapCol: I64, inout ws: WrapState) -> Bool {
+    out.push(b)
+    if (wrapCol > (0 as I64)) {
+        ws.col = ws.col + (1 as I64)
+        if (ws.col == wrapCol) {
+            out.push(10 as U8)
+            ws.col = 0 as I64
+        }
+    }
+    if (out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn encodeBase64Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
+    let input = Buffer.new(30720)
+    let mut carry = Buffer.withCapacity(32768)
+    let mut out = Buffer.withCapacity(65536)
+    let mut ws = WrapState { col: 0 as I64 }
+    let mut eof = false
+
+    loop {
+        if (eof == false) {
+            setErrno(0)
+            let n = read(fd, input.address, 30720)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(path), currentErrno())
+                return false
+            }
+            if (n == (0 as I64)) {
+                eof = true
+            } else {
+                carry.append(input.slice(0, n as Int))
+            }
+        }
+
+        let mut pos = 0
+        while (pos + 3 <= carry.length) {
+            let b0 = carry.readU8(pos) as Int
+            let b1 = carry.readU8(pos + 1) as Int
+            let b2 = carry.readU8(pos + 2) as Int
+            let triple = (b0 * 65536) + (b1 * 256) + b2
+            if (emitWrapByte(out, b64AlphabetByte((triple / 262144) % 64), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b64AlphabetByte((triple / 4096) % 64), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b64AlphabetByte((triple / 64) % 64), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b64AlphabetByte(triple % 64), wrapCol, ws) == false) { return false }
+            pos = pos + 3
+        }
+
+        if (eof) {
+            let rem = carry.length - pos
+            if (rem == 1) {
+                let b0 = carry.readU8(pos) as Int
+                if (emitWrapByte(out, b64AlphabetByte(b0 / 4), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, b64AlphabetByte((b0 % 4) * 16), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+            } else if (rem == 2) {
+                let b0 = carry.readU8(pos) as Int
+                let b1 = carry.readU8(pos + 1) as Int
+                let pair = (b0 * 256) + b1
+                if (emitWrapByte(out, b64AlphabetByte(pair / 1024), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, b64AlphabetByte((pair / 16) % 64), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, b64AlphabetByte((pair % 16) * 4), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+            }
+            if (wrapCol > (0 as I64) and ws.col > (0 as I64)) {
+                out.push(10 as U8)
+            }
+            break
+        }
+
+        if (pos > 0) {
+            let left = carry.length - pos
+            if (left > 0) {
+                let tail = carry.slice(pos, left)
+                carry.clear()
+                carry.append(tail)
+            } else {
+                carry.clear()
+            }
+        }
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn encodeBase32Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
+    let input = Buffer.new(30720)
+    let mut carry = Buffer.withCapacity(32768)
+    let mut out = Buffer.withCapacity(65536)
+    let mut ws = WrapState { col: 0 as I64 }
+    let mut eof = false
+
+    loop {
+        if (eof == false) {
+            setErrno(0)
+            let n = read(fd, input.address, 30720)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(path), currentErrno())
+                return false
+            }
+            if (n == (0 as I64)) {
+                eof = true
+            } else {
+                carry.append(input.slice(0, n as Int))
+            }
+        }
+
+        let mut pos = 0
+        while (pos + 5 <= carry.length) {
+            let b0 = carry.readU8(pos) as Int
+            let b1 = carry.readU8(pos + 1) as Int
+            let b2 = carry.readU8(pos + 2) as Int
+            let b3 = carry.readU8(pos + 3) as Int
+            let b4 = carry.readU8(pos + 4) as Int
+            let v0 = (b0 >> 3) & 31
+            let v1 = ((b0 << 2) | (b1 >> 6)) & 31
+            let v2 = (b1 >> 1) & 31
+            let v3 = ((b1 << 4) | (b2 >> 4)) & 31
+            let v4 = ((b2 << 1) | (b3 >> 7)) & 31
+            let v5 = (b3 >> 2) & 31
+            let v6 = ((b3 << 3) | (b4 >> 5)) & 31
+            let v7 = b4 & 31
+            if (emitWrapByte(out, b32AlphabetByte(v0), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v1), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v2), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v3), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v4), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v5), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v6), wrapCol, ws) == false) { return false }
+            if (emitWrapByte(out, b32AlphabetByte(v7), wrapCol, ws) == false) { return false }
+            pos = pos + 5
+        }
+
+        if (eof) {
+            let rem = carry.length - pos
+            if (rem > 0) {
+                let b0 = carry.readU8(pos) as Int
+                let mut b1 = 0
+                let mut b2 = 0
+                let mut b3 = 0
+                if (rem > 1) { b1 = carry.readU8(pos + 1) as Int }
+                if (rem > 2) { b2 = carry.readU8(pos + 2) as Int }
+                if (rem > 3) { b3 = carry.readU8(pos + 3) as Int }
+                if (emitWrapByte(out, b32AlphabetByte((b0 >> 3) & 31), wrapCol, ws) == false) { return false }
+                if (emitWrapByte(out, b32AlphabetByte(((b0 << 2) | (b1 >> 6)) & 31), wrapCol, ws) == false) { return false }
+                if (rem == 1) {
+                    let mut p = 0
+                    while (p < 6) {
+                        if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                        p = p + 1
+                    }
+                } else if (rem == 2) {
+                    if (emitWrapByte(out, b32AlphabetByte((b1 >> 1) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte((b1 << 4) & 31), wrapCol, ws) == false) { return false }
+                    let mut p = 0
+                    while (p < 4) {
+                        if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                        p = p + 1
+                    }
+                } else if (rem == 3) {
+                    if (emitWrapByte(out, b32AlphabetByte((b1 >> 1) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte(((b1 << 4) | (b2 >> 4)) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte((b2 << 1) & 31), wrapCol, ws) == false) { return false }
+                    let mut p = 0
+                    while (p < 3) {
+                        if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                        p = p + 1
+                    }
+                } else {
+                    if (emitWrapByte(out, b32AlphabetByte((b1 >> 1) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte(((b1 << 4) | (b2 >> 4)) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte(((b2 << 1) | (b3 >> 7)) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte((b3 >> 2) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, b32AlphabetByte((b3 << 3) & 31), wrapCol, ws) == false) { return false }
+                    if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                }
+            }
+            if (wrapCol > (0 as I64) and ws.col > (0 as I64)) {
+                out.push(10 as U8)
+            }
+            break
+        }
+
+        if (pos > 0) {
+            let left = carry.length - pos
+            if (left > 0) {
+                let tail = carry.slice(pos, left)
+                carry.clear()
+                carry.append(tail)
+            } else {
+                carry.clear()
+            }
+        }
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn pushDecodedByte(inout out: Buffer, b: U8) -> Bool {
+    out.push(b)
+    if (out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn decodeBase64Fd(fd: Int, path: String, ignoreGarbage: Bool) -> Bool {
+    let input = Buffer.new(32768)
+    let mut out = Buffer.withCapacity(65536)
+    let mut q = Buffer.new(4)
+    let mut qlen = 0
+    let mut seenPad = false
+    let mut invalid = false
+
+    loop {
+        setErrno(0)
+        let n = read(fd, input.address, 32768)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(quotefArg(path), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+
+        let mut i = 0
+        while (i < (n as Int)) {
+            let b = input.readU8(i) as Int
+            i = i + 1
+            if (b == 10) { continue }
+            if (b == 61) {
+                if (qlen == 0 or qlen == 1) {
+                    invalid = true
+                    break
+                }
+                q.writeU8(qlen, 61 as U8)
+                qlen = qlen + 1
+                seenPad = true
+            } else {
+                let v = b64DecodeVal(b)
+                if (v < 0) {
+                    if (ignoreGarbage) { continue }
+                    invalid = true
+                    break
+                }
+                if (seenPad) {
+                    // After padding, non-newline data starts a new block only if valid.
+                    // Wait: GNU base64 rejects data after '='.
+                    invalid = true
+                    break
+                }
+                q.writeU8(qlen, b as U8)
+                qlen = qlen + 1
+            }
+
+            if (qlen == 4) {
+                let c0 = q.readU8(0) as Int
+                let c1 = q.readU8(1) as Int
+                let c2 = q.readU8(2) as Int
+                let c3 = q.readU8(3) as Int
+                let v0 = b64DecodeVal(c0)
+                let v1 = b64DecodeVal(c1)
+                if (v0 < 0 or v1 < 0) {
+                    invalid = true
+                    break
+                }
+                if (pushDecodedByte(out, (((v0 << 2) | (v1 >> 4)) & 255) as U8) == false) { return false }
+                if (c2 == 61) {
+                    if (c3 != 61) {
+                        invalid = true
+                        break
+                    }
+                } else {
+                    let v2 = b64DecodeVal(c2)
+                    if (v2 < 0) {
+                        invalid = true
+                        break
+                    }
+                    if (pushDecodedByte(out, (((v1 << 4) | (v2 >> 2)) & 255) as U8) == false) { return false }
+                    if (c3 != 61) {
+                        let v3 = b64DecodeVal(c3)
+                        if (v3 < 0) {
+                            invalid = true
+                            break
+                        }
+                        if (pushDecodedByte(out, (((v2 << 6) | v3) & 255) as U8) == false) { return false }
+                    }
+                }
+                qlen = 0
+            }
+        }
+        if (invalid) { break }
+    }
+
+    if (invalid == false and qlen > 0) {
+        if (qlen == 1 or seenPad) {
+            invalid = true
+        } else {
+            let v0 = b64DecodeVal(q.readU8(0) as Int)
+            let v1 = b64DecodeVal(q.readU8(1) as Int)
+            if (pushDecodedByte(out, (((v0 << 2) | (v1 >> 4)) & 255) as U8) == false) { return false }
+            if (qlen == 3) {
+                let v2 = b64DecodeVal(q.readU8(2) as Int)
+                if (pushDecodedByte(out, (((v1 << 4) | (v2 >> 2)) & 255) as U8) == false) { return false }
+            }
+        }
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return false
+    }
+    if (invalid) {
+        emitError(translate("invalid input"))
+        return false
+    }
+    return true
+}
+
+fn decodeBase32Fd(fd: Int, path: String, ignoreGarbage: Bool) -> Bool {
+    let input = Buffer.new(32768)
+    let mut out = Buffer.withCapacity(65536)
+    let mut q = Buffer.new(8)
+    let mut qlen = 0
+    let mut seenPad = false
+    let mut invalid = false
+
+    loop {
+        setErrno(0)
+        let n = read(fd, input.address, 32768)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(quotefArg(path), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+
+        let mut i = 0
+        while (i < (n as Int)) {
+            let b = input.readU8(i) as Int
+            i = i + 1
+            if (b == 10) { continue }
+            if (b == 61) {
+                if (qlen != 2 and qlen != 4 and qlen != 5 and qlen != 7 and seenPad == false) {
+                    invalid = true
+                    break
+                }
+                q.writeU8(qlen, 61 as U8)
+                qlen = qlen + 1
+                seenPad = true
+            } else {
+                let v = b32DecodeVal(b)
+                if (v < 0) {
+                    if (ignoreGarbage) { continue }
+                    invalid = true
+                    break
+                }
+                if (seenPad) {
+                    invalid = true
+                    break
+                }
+                q.writeU8(qlen, b as U8)
+                qlen = qlen + 1
+            }
+
+            if (qlen == 8) {
+                let mut padStart = 8
+                let mut pi = 0
+                while (pi < 8) {
+                    if (q.readU8(pi) == (61 as U8)) {
+                        padStart = pi
+                        break
+                    }
+                    pi = pi + 1
+                }
+                if (padStart != 8 and padStart != 2 and padStart != 4 and padStart != 5 and padStart != 7) {
+                    invalid = true
+                    break
+                }
+                let v0 = b32DecodeVal(q.readU8(0) as Int)
+                let v1 = b32DecodeVal(q.readU8(1) as Int)
+                if (pushDecodedByte(out, (((v0 << 3) | (v1 >> 2)) & 255) as U8) == false) { return false }
+                if (padStart >= 4) {
+                    let v2 = b32DecodeVal(q.readU8(2) as Int)
+                    let v3 = b32DecodeVal(q.readU8(3) as Int)
+                    if (pushDecodedByte(out, (((v1 << 6) | (v2 << 1) | (v3 >> 4)) & 255) as U8) == false) { return false }
+                    if (padStart >= 5) {
+                        let v4 = b32DecodeVal(q.readU8(4) as Int)
+                        if (pushDecodedByte(out, (((v3 << 4) | (v4 >> 1)) & 255) as U8) == false) { return false }
+                        if (padStart >= 7) {
+                            let v5 = b32DecodeVal(q.readU8(5) as Int)
+                            let v6 = b32DecodeVal(q.readU8(6) as Int)
+                            if (pushDecodedByte(out, (((v4 << 7) | (v5 << 2) | (v6 >> 3)) & 255) as U8) == false) { return false }
+                            if (padStart == 8) {
+                                let v7 = b32DecodeVal(q.readU8(7) as Int)
+                                if (pushDecodedByte(out, (((v6 << 5) | v7) & 255) as U8) == false) { return false }
+                            }
+                        }
+                    }
+                }
+                qlen = 0
+            }
+        }
+        if (invalid) { break }
+    }
+
+    if (invalid == false and qlen > 0) {
+        if (seenPad or qlen == 1 or qlen == 3 or qlen == 6) {
+            invalid = true
+        } else {
+            let v0 = b32DecodeVal(q.readU8(0) as Int)
+            let v1 = b32DecodeVal(q.readU8(1) as Int)
+            if (pushDecodedByte(out, (((v0 << 3) | (v1 >> 2)) & 255) as U8) == false) { return false }
+            if (qlen >= 4) {
+                let v2 = b32DecodeVal(q.readU8(2) as Int)
+                let v3 = b32DecodeVal(q.readU8(3) as Int)
+                if (pushDecodedByte(out, (((v1 << 6) | (v2 << 1) | (v3 >> 4)) & 255) as U8) == false) { return false }
+                if (qlen >= 5) {
+                    let v4 = b32DecodeVal(q.readU8(4) as Int)
+                    if (pushDecodedByte(out, (((v3 << 4) | (v4 >> 1)) & 255) as U8) == false) { return false }
+                    if (qlen >= 7) {
+                        let v5 = b32DecodeVal(q.readU8(5) as Int)
+                        let v6 = b32DecodeVal(q.readU8(6) as Int)
+                        if (pushDecodedByte(out, (((v4 << 7) | (v5 << 2) | (v6 >> 3)) & 255) as U8) == false) { return false }
+                    }
+                }
+            }
+        }
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return false
+    }
+    if (invalid) {
+        emitError(translate("invalid input"))
+        return false
+    }
+    return true
+}
+
+fn baseUsage(baseType: Int, name: String) -> Int {
+    let baseLabel = "Base".concat(baseType.toString())
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), programName())
+        .concat(baseLabel, translate(" encode or decode FILE, or standard input, to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -d, --decode\n         decode data\n"))
+        .concat(translate("  -i, --ignore-garbage\n         when decoding, ignore non-alphabet characters\n"))
+        .concat(translate("  -w, --wrap=COLS\n         wrap encoded lines after COLS character (default 76).\n         Use 0 to disable line wrapping\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat("\n")
+        .concat(formatOne(translate("The data are encoded as described for the %s alphabet in RFC 4648.\n"), name))
+        .concat(formatOne(translate("When decoding, the input may contain newlines in addition to the bytes of\nthe formal %s alphabet.  Use --ignore-garbage to attempt to recover\nfrom any other non-alphabet bytes in the encoded stream.\n"), name))
+        .concat(ancillaryInfo(name))
+    return writeMessage(message, 1)
+}
+
+public fn runBaseCodec(baseType: Int, name: String) -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut decode = false
+    let mut ignoreGarbage = false
+    let mut wrapCol: I64 = 76 as I64
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("decode")
+    longOpts.push("wrap")
+    longOpts.push("ignore-garbage")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let optName = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(optName.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(optName)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return baseUsage(baseType, name)
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion(name, "Simon Josefsson")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                decode = true
+                i = i + 1
+                continue
+            }
+            if (matched == 2) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                ignoreGarbage = true
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                let mut wVal = ""
+                if (hasEq) {
+                    wVal = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    wVal = args[i].clone()
+                }
+                if let parsed = parseWrap(wVal.clone()) {
+                    wrapCol = parsed
+                } else {
+                    emitError(formatOne(translate("invalid wrap size: %s"), quoteArg(wVal)))
+                    return 1
+                }
+                i = i + 1
+                continue
+            }
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 100) {
+                decode = true
+                j = j + 1
+            } else if (ch == 105) {
+                ignoreGarbage = true
+                j = j + 1
+            } else if (ch == 119) {
+                let mut wVal = ""
+                if (j + 1 < arg.length) {
+                    wVal = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("w")
+                        return 1
+                    }
+                    i = i + 1
+                    wVal = args[i].clone()
+                }
+                if let parsed = parseWrap(wVal.clone()) {
+                    wrapCol = parsed
+                } else {
+                    emitError(formatOne(translate("invalid wrap size: %s"), quoteArg(wVal)))
+                    return 1
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (files.length > 1) {
+        emitExtraOperand(files[1].clone())
+        return 1
+    }
+
+    let mut path = "-"
+    if (files.length == 1) { path = files[0].clone() }
+    let mut fd = 0
+    if (path != "-") {
+        setErrno(0)
+        fd = open(path.clone(), 0)
+        if (fd < 0) {
+            emitErrnoError(quotefArg(path), currentErrno())
+            return 1
+        }
+    }
+
+    let mut ok = false
+    if (baseType == 64) {
+        if (decode) {
+            ok = decodeBase64Fd(fd, path.clone(), ignoreGarbage)
+        }
+        else {
+            ok = encodeBase64Fd(fd, path.clone(), wrapCol)
+        }
+    } else {
+        if (decode) {
+            ok = decodeBase32Fd(fd, path.clone(), ignoreGarbage)
+        }
+        else {
+            ok = encodeBase32Fd(fd, path.clone(), wrapCol)
+        }
+    }
+
+    if (path != "-") {
+        setErrno(0)
+        if (close(fd) != 0) {
+            emitErrnoError(quotefArg(path), currentErrno())
+            return 1
+        }
+    }
+    if (ok) { return 0 }
+    return 1
+}

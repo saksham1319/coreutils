@@ -1,35 +1,665 @@
+// GNU coreutils tr behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.mem
 import std.process
 import std.string
 
-fn main() -> Int {
-    let mut delete = false
-    let mut from = ""
-    let mut to = ""
-    if (process.args.count == 3 and process.args[1].equals("-d")) {
-        delete = true
-        from = process.args[2]
-    } else if (process.args.count == 3) {
-        from = process.args[1]
-        to = process.args[2]
-    } else {
-        eprintln("tr: usage: tr SET1 SET2")
-        return 1
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn isalnum(c: Int) -> Int
+private extern fn isalpha(c: Int) -> Int
+private extern fn isblank(c: Int) -> Int
+private extern fn iscntrl(c: Int) -> Int
+private extern fn isdigit(c: Int) -> Int
+private extern fn isgraph(c: Int) -> Int
+private extern fn islower(c: Int) -> Int
+private extern fn isprint(c: Int) -> Int
+private extern fn ispunct(c: Int) -> Int
+private extern fn isspace(c: Int) -> Int
+private extern fn isupper(c: Int) -> Int
+private extern fn isxdigit(c: Int) -> Int
+private extern fn tolower(c: Int) -> Int
+private extern fn toupper(c: Int) -> Int
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... STRING1 [STRING2]\n"), programName())
+        .concat(translate("Translate, squeeze, and/or delete characters from standard input,\nwriting to standard output.  STRING1 and STRING2 specify arrays of\ncharacters ARRAY1 and ARRAY2 that control the action.\n"))
+        .concat(translate("  -c, -C, --complement    use the complement of ARRAY1\n"))
+        .concat(translate("  -d, --delete            delete characters in ARRAY1, do not translate\n"))
+        .concat(translate("  -s, --squeeze-repeats   replace each sequence of a repeated character\n                            that is listed in the last specified ARRAY,\n                            with a single occurrence of that character\n"))
+        .concat(translate("  -t, --truncate-set1     first truncate ARRAY1 to length of ARRAY2\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nARRAYs are specified as strings of characters.  Most represent themselves.\nInterpreted sequences are:\n"))
+        .concat(translate("  \\NNN            character with octal value NNN (1 to 3 octal digits)\n  \\\\              backslash\n  \\a              audible BEL\n  \\b              backspace\n  \\f              form feed\n  \\n              new line\n  \\r              return\n  \\t              horizontal tab\n  \\v              vertical tab\n  CHAR1-CHAR2     all characters from CHAR1 to CHAR2 in ascending order\n  [CHAR*]         in ARRAY2, copies of CHAR until length of ARRAY1\n  [CHAR*REPEAT]   REPEAT copies of CHAR, REPEAT octal if starting with 0\n  [:alnum:]       all letters and digits\n  [:alpha:]       all letters\n  [:blank:]       all horizontal whitespace\n  [:cntrl:]       all control characters\n  [:digit:]       all digits\n  [:graph:]       all printable characters, not including space\n  [:lower:]       all lower case letters\n  [:print:]       all printable characters, including space\n  [:punct:]       all punctuation characters\n  [:space:]       all horizontal or vertical whitespace\n  [:upper:]       all upper case letters\n  [:xdigit:]      all hexadecimal digits\n  [=CHAR=]        all characters which are equivalent to CHAR\n"))
+        .concat(ancillaryInfo("tr"))
+    return writeMessage(message, 1)
+}
+
+fn charInClass(clsId: Int, ch: Int) -> Bool {
+    if (clsId == 0) { return isalnum(ch) != 0 }
+    if (clsId == 1) { return isalpha(ch) != 0 }
+    if (clsId == 2) { return isblank(ch) != 0 }
+    if (clsId == 3) { return iscntrl(ch) != 0 }
+    if (clsId == 4) { return isdigit(ch) != 0 }
+    if (clsId == 5) { return isgraph(ch) != 0 }
+    if (clsId == 6) { return islower(ch) != 0 }
+    if (clsId == 7) { return isprint(ch) != 0 }
+    if (clsId == 8) { return ispunct(ch) != 0 }
+    if (clsId == 9) { return isspace(ch) != 0 }
+    if (clsId == 10) { return isupper(ch) != 0 }
+    if (clsId == 11) { return isxdigit(ch) != 0 }
+    return false
+}
+
+fn lookupClass(name: String) -> Int {
+    if (name == "alnum") { return 0 }
+    if (name == "alpha") { return 1 }
+    if (name == "blank") { return 2 }
+    if (name == "cntrl") { return 3 }
+    if (name == "digit") { return 4 }
+    if (name == "graph") { return 5 }
+    if (name == "lower") { return 6 }
+    if (name == "print") { return 7 }
+    if (name == "punct") { return 8 }
+    if (name == "space") { return 9 }
+    if (name == "upper") { return 10 }
+    if (name == "xdigit") { return 11 }
+    return -1
+}
+
+// Element kind: 0=char, 1=range, 2=class, 3=equiv, 4=repeat
+struct SpecElem {
+    kind: Int
+    a: Int
+    b: Int
+    repeat: I64 // 0 for indefinite in kind=4
+}
+
+struct SpecList {
+    elems: Vec<SpecElem>
+    indefCount: Int
+    indefIndex: Int
+    totalLen: I64
+    hasLowerUpper: Bool
+}
+
+struct UnescRes {
+    ch: Int
+    nextIdx: Int
+    escaped: Bool
+}
+
+fn unescapeOne(raw: String, idx: Int) -> UnescRes {
+    let ch = raw.byteAt(idx)
+    if (ch != 92) {
+        return UnescRes { ch: ch, nextIdx: idx + 1, escaped: false }
     }
-    let input = readAll()
-    let mut output = StringBuilder.new()
+    if (idx + 1 >= raw.length) {
+        emitError(translate("warning: an unescaped backslash at end of string is not portable"))
+        return UnescRes { ch: 92, nextIdx: idx + 1, escaped: false }
+    }
+    let nx = raw.byteAt(idx + 1)
+    if (nx == 92) { return UnescRes { ch: 92, nextIdx: idx + 2, escaped: true } }
+    if (nx == 97) { return UnescRes { ch: 7, nextIdx: idx + 2, escaped: true } }
+    if (nx == 98) { return UnescRes { ch: 8, nextIdx: idx + 2, escaped: true } }
+    if (nx == 102) { return UnescRes { ch: 12, nextIdx: idx + 2, escaped: true } }
+    if (nx == 110) { return UnescRes { ch: 10, nextIdx: idx + 2, escaped: true } }
+    if (nx == 114) { return UnescRes { ch: 13, nextIdx: idx + 2, escaped: true } }
+    if (nx == 116) { return UnescRes { ch: 9, nextIdx: idx + 2, escaped: true } }
+    if (nx == 118) { return UnescRes { ch: 11, nextIdx: idx + 2, escaped: true } }
+    if (nx >= 48 and nx <= 55) {
+        let mut val = nx - 48
+        let mut p = idx + 2
+        if (p < raw.length and raw.byteAt(p) >= 48 and raw.byteAt(p) <= 55) {
+            val = val * 8 + (raw.byteAt(p) - 48)
+            p = p + 1
+            if (p < raw.length and raw.byteAt(p) >= 48 and raw.byteAt(p) <= 55) {
+                let nv = val * 8 + (raw.byteAt(p) - 48)
+                if (nv <= 255) {
+                    val = nv
+                    p = p + 1
+                } else {
+                    emitError(formatOne(translate("warning: the ambiguous octal escape \\%s is being\n\tinterpreted as the 2-byte sequence \\0%s"), raw.substring(idx + 1, 3)))
+                }
+            }
+        }
+        return UnescRes { ch: val, nextIdx: p, escaped: true }
+    }
+    return UnescRes { ch: nx, nextIdx: idx + 2, escaped: true }
+}
+
+fn parseRepeatCount(text: String) -> I64? {
+    if (text.length == 0) { return 0 as I64 }
+    let mut base: I64 = 10 as I64
+    if (text.byteAt(0) == 48) { base = 8 as I64 }
+    let mut val: I64 = 0 as I64
+    let limit: I64 = 9223372036854775700 as I64
     let mut i = 0
-    while (i < input.length) {
-        let c = input.charAt(i)
-        let at = from.indexOf(c)
-        if (delete and at >= 0) {
-        } else if (at >= 0 and at < to.length) {
-            output.append(to.charAt(at).toString())
+    while (i < text.length) {
+        let c = text.byteAt(i)
+        if (c < 48 or c >= 48 + (base as Int)) { return none }
+        let d = (c - 48) as I64
+        if (val > (limit - d) / base) { return none }
+        val = val * base + d
+        i = i + 1
+    }
+    return val
+}
+
+fn classSize(clsId: Int) -> I64 {
+    let mut count: I64 = 0 as I64
+    let mut c = 0
+    while (c < 256) {
+        if (charInClass(clsId, c)) { count = count + (1 as I64) }
+        c = c + 1
+    }
+    return count
+}
+
+fn formatByteForDiag(b: Int) -> String {
+    if (b >= 32 and b < 127) {
+        let mut buf = Buffer.withCapacity(1)
+        buf.push(b as U8)
+        return buf.toString()
+    }
+    let digits = "01234567"
+    let d0 = (b / 64) % 8
+    let d1 = (b / 8) % 8
+    let d2 = b % 8
+    return "\\".concat(digits.substring(d0, 1), digits.substring(d1, 1), digits.substring(d2, 1))
+}
+
+fn parseSpec(raw: String, inout out: SpecList) -> Bool {
+    // First unescape into (bytes, escaped) arrays so we can recognize [:class:], [=c=], [c*n], a-z.
+    let mut bytes: Vec<Int> = []
+    let mut esc: Vec<Bool> = []
+    let mut i = 0
+    while (i < raw.length) {
+        let u = unescapeOne(raw.clone(), i)
+        bytes.push(u.ch)
+        esc.push(u.escaped)
+        i = u.nextIdx
+    }
+
+    let n = bytes.length
+    i = 0
+    while (i < n) {
+        if (esc[i] == false and bytes[i] == 91 and i + 2 < n) {
+            let nextB = bytes[i + 1]
+            let nextEsc = esc[i + 1]
+            // [:class:]
+            if (nextEsc == false and nextB == 58) {
+                let mut end = i + 2
+                while (end + 1 < n) {
+                    if (esc[end] == false and bytes[end] == 58 and esc[end + 1] == false and bytes[end + 1] == 93) {
+                        break
+                    }
+                    end = end + 1
+                }
+                if (end + 1 < n) {
+                    let mut nameBuf = Buffer.withCapacity(end - (i + 2))
+                    let mut k = i + 2
+                    while (k < end) {
+                        nameBuf.push(bytes[k] as U8)
+                        k = k + 1
+                    }
+                    let clsName = nameBuf.toString()
+                    if (clsName.length == 0) {
+                        emitError(translate("missing character class name '[::]'"))
+                        return false
+                    }
+                    let cid = lookupClass(clsName.clone())
+                    if (cid < 0) {
+                        emitError(formatOne(translate("invalid character class %s"), quoteArg(clsName)))
+                        return false
+                    }
+                    out.elems.push(SpecElem { kind: 2, a: cid, b: 0, repeat: 0 as I64 })
+                    out.totalLen = out.totalLen + classSize(cid)
+                    if (cid == 6 or cid == 10) { out.hasLowerUpper = true }
+                    i = end + 2
+                    continue
+                }
+            }
+            // [=c=]
+            if (nextEsc == false and nextB == 61) {
+                if (i + 4 < n and esc[i + 3] == false and bytes[i + 3] == 61 and esc[i + 4] == false and bytes[i + 4] == 93) {
+                    out.elems.push(SpecElem { kind: 3, a: bytes[i + 2], b: 0, repeat: 0 as I64 })
+                    out.totalLen = out.totalLen + (1 as I64)
+                    i = i + 5
+                    continue
+                }
+                let mut end = i + 2
+                while (end + 1 < n and (esc[end] or bytes[end] != 61 or esc[end + 1] or bytes[end + 1] != 93)) {
+                    end = end + 1
+                }
+                if (end + 1 < n) {
+                    emitError(translate("equivalence class operand must be a single character"))
+                    return false
+                }
+            }
+            // [c*n] or [c*]
+            if (esc[i + 2] == false and bytes[i + 2] == 42) {
+                let mut end = i + 3
+                while (end < n and (esc[end] or bytes[end] != 93)) {
+                    end = end + 1
+                }
+                if (end < n) {
+                    let mut cntBuf = Buffer.withCapacity(end - (i + 3))
+                    let mut k = i + 3
+                    while (k < end) {
+                        cntBuf.push(bytes[k] as U8)
+                        k = k + 1
+                    }
+                    let cntStr = cntBuf.toString()
+                    if let rep = parseRepeatCount(cntStr.clone()) {
+                        if (rep == (0 as I64)) {
+                            out.indefCount = out.indefCount + 1
+                            out.indefIndex = out.elems.length
+                            out.elems.push(SpecElem { kind: 4, a: nextB, b: 0, repeat: 0 as I64 })
+                        } else {
+                            out.elems.push(SpecElem { kind: 4, a: nextB, b: 0, repeat: rep })
+                            out.totalLen = out.totalLen + rep
+                        }
+                        i = end + 1
+                        continue
+                    } else {
+                        emitError(formatOne(translate("invalid repeat count %s in [c*n] construct"), quoteArg(cntStr)))
+                        return false
+                    }
+                }
+            }
+        }
+
+        // Range a-z
+        if (i + 2 < n and esc[i + 1] == false and bytes[i + 1] == 45) {
+            let lo = bytes[i]
+            let hi = bytes[i + 2]
+            if (lo > hi) {
+                emitError(formatTwo(
+                    translate("range-endpoints of '%s-%s' are in reverse collating sequence order"),
+                    formatByteForDiag(lo),
+                    formatByteForDiag(hi)
+                ))
+                return false
+            }
+            out.elems.push(SpecElem { kind: 1, a: lo, b: hi, repeat: 0 as I64 })
+            out.totalLen = out.totalLen + ((hi - lo + 1) as I64)
+            i = i + 3
+            continue
+        }
+
+        out.elems.push(SpecElem { kind: 0, a: bytes[i], b: 0, repeat: 0 as I64 })
+        out.totalLen = out.totalLen + (1 as I64)
+        i = i + 1
+    }
+    return true
+}
+
+struct ExpandIter {
+    elemIdx: Int
+    subIdx: Int
+    repLeft: I64
+}
+
+fn nextFromSpec(spec: SpecList, inout it: ExpandIter, inout outUl: Buffer) -> Int {
+    // outUl[0]: 0=none, 1=lower, 2=upper
+    outUl.writeU8(0, 0 as U8)
+    while (it.elemIdx < spec.elems.length) {
+        let kind = spec.elems[it.elemIdx].kind
+        let a = spec.elems[it.elemIdx].a
+        let b = spec.elems[it.elemIdx].b
+        let rep = spec.elems[it.elemIdx].repeat
+        if (kind == 0 or kind == 3) {
+            it.elemIdx = it.elemIdx + 1
+            it.subIdx = 0
+            return a
+        }
+        if (kind == 1) {
+            let ch = a + it.subIdx
+            if (ch <= b) {
+                it.subIdx = it.subIdx + 1
+                return ch
+            }
+            it.elemIdx = it.elemIdx + 1
+            it.subIdx = 0
+        } else if (kind == 2) {
+            while (it.subIdx < 256) {
+                let c = it.subIdx
+                it.subIdx = it.subIdx + 1
+                if (charInClass(a, c)) {
+                    if (a == 6) { outUl.writeU8(0, 1 as U8) }
+                    else if (a == 10) { outUl.writeU8(0, 2 as U8) }
+                    return c
+                }
+            }
+            it.elemIdx = it.elemIdx + 1
+            it.subIdx = 0
         } else {
-            output.append(c.toString())
+            // kind == 4 repeat
+            if (rep == (0 as I64)) {
+                return a
+            }
+            if (it.repLeft == (0 as I64) and it.subIdx == 0) {
+                it.repLeft = rep
+            }
+            if (it.repLeft > (0 as I64)) {
+                it.repLeft = it.repLeft - (1 as I64)
+                it.subIdx = 1
+                return a
+            }
+            it.elemIdx = it.elemIdx + 1
+            it.subIdx = 0
+        }
+    }
+    return -1
+}
+
+fn fillSet(spec: SpecList, complement: Bool, inout setBuf: Buffer) {
+    setBuf.fill(0 as U8)
+    let mut it = ExpandIter { elemIdx: 0, subIdx: 0, repLeft: 0 as I64 }
+    let mut ul = Buffer.new(1)
+    loop {
+        let ch = nextFromSpec(spec, it, ul)
+        if (ch < 0) { break }
+        setBuf.writeU8(ch, 1 as U8)
+    }
+    if (complement) {
+        let mut i = 0
+        while (i < 256) {
+            if (setBuf.readU8(i) == (0 as U8)) { setBuf.writeU8(i, 1 as U8) }
+            else { setBuf.writeU8(i, 0 as U8) }
+            i = i + 1
+        }
+    }
+}
+
+fn materializeIndefinite(inout spec: SpecList, targetLen: I64) {
+    if (spec.indefCount == 0) { return }
+    let mut fill = targetLen - spec.totalLen
+    if (fill < (0 as I64)) { fill = 0 as I64 }
+    let idx = spec.indefIndex
+    spec.elems[idx] = SpecElem { kind: 4, a: spec.elems[idx].a, b: 0, repeat: fill }
+    spec.totalLen = spec.totalLen + fill
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut complement = false
+    let mut deleteMode = false
+    let mut squeeze = false
+    let mut truncateSet1 = false
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("complement")
+    longOpts.push("delete")
+    longOpts.push("squeeze-repeats")
+    longOpts.push("truncate-set1")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            while (i < args.count) {
+                operands.push(args[i].clone())
+                i = i + 1
+            }
+            break
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("tr", "Jim Meyering")
+            }
+            if (hasEq) {
+                emitOptionNoArg(longOpts[matched])
+                return 1
+            }
+            if (matched == 0) { complement = true }
+            else if (matched == 1) { deleteMode = true }
+            else if (matched == 2) { squeeze = true }
+            else if (matched == 3) { truncateSet1 = true }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 65) {
+                // -A compatibility no-op (C locale)
+            } else if (ch == 99 or ch == 67) {
+                complement = true
+            } else if (ch == 100) {
+                deleteMode = true
+            } else if (ch == 115) {
+                squeeze = true
+            } else if (ch == 116) {
+                truncateSet1 = true
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
         }
         i = i + 1
     }
-    print(output.toString())
+
+    let nOps = operands.length
+    let translating = nOps == 2 and deleteMode == false
+    let mut minOps = 1
+    if (deleteMode == squeeze) { minOps = 2 }
+    let mut maxOps = 1
+    if (deleteMode == false or squeeze) { maxOps = 2 }
+
+    if (nOps < minOps) {
+        if (nOps == 0) {
+            emitMissingOperand()
+        } else {
+            emitError(formatOne(translate("missing operand after %s"), quoteArg(operands[nOps - 1].clone())))
+            if (squeeze) {
+                eprintln(translate("Two strings must be given when both deleting and squeezing repeats."))
+            } else {
+                eprintln(translate("Two strings must be given when translating."))
+            }
+            tryHelp()
+        }
+        return 1
+    }
+    if (nOps > maxOps) {
+        emitError(formatOne(translate("extra operand %s"), quoteArg(operands[maxOps].clone())))
+        if (nOps == 2) {
+            eprintln(translate("Only one string may be given when deleting without squeezing repeats."))
+        }
+        tryHelp()
+        return 1
+    }
+
+    let mut s1 = SpecList { elems: [], indefCount: 0, indefIndex: 0, totalLen: 0 as I64, hasLowerUpper: false }
+    if (parseSpec(operands[0].clone(), s1) == false) { return 1 }
+
+    let mut s2 = SpecList { elems: [], indefCount: 0, indefIndex: 0, totalLen: 0 as I64, hasLowerUpper: false }
+    if (nOps == 2) {
+        if (parseSpec(operands[1].clone(), s2) == false) { return 1 }
+    }
+
+    if (s1.indefCount > 0) {
+        emitError(translate("the [c*] repeat construct may not appear in string1"))
+        return 1
+    }
+    if (nOps == 2 and s2.indefCount > 1) {
+        emitError(translate("only one [c*] repeat construct may appear in string2"))
+        return 1
+    }
+    if (translating) {
+        if (s1.totalLen > (0 as I64) and s2.totalLen == (0 as I64) and s2.indefCount == 0 and truncateSet1 == false) {
+            emitError(translate("when not truncating set1, string2 must be non-empty"))
+            return 1
+        }
+        if (s2.indefCount > 0) {
+            if (complement) {
+                let mut tmpSet = Buffer.new(256)
+                fillSet(s1, true, tmpSet)
+                let mut compLen: I64 = 0 as I64
+                let mut ci = 0
+                while (ci < 256) {
+                    if (tmpSet.readU8(ci) != (0 as U8)) { compLen = compLen + (1 as I64) }
+                    ci = ci + 1
+                }
+                materializeIndefinite(s2, compLen)
+            } else {
+                materializeIndefinite(s2, s1.totalLen)
+            }
+        }
+    }
+
+    let mut deleteSet = Buffer.new(256)
+    let mut squeezeSet = Buffer.new(256)
+    let mut xlate = Buffer.new(256)
+    let mut xi = 0
+    while (xi < 256) {
+        xlate.writeU8(xi, xi as U8)
+        xi = xi + 1
+    }
+
+    if (squeeze and nOps == 1) {
+        fillSet(s1, complement, squeezeSet)
+    } else if (deleteMode and nOps == 1) {
+        fillSet(s1, complement, deleteSet)
+    } else if (squeeze and deleteMode and nOps == 2) {
+        fillSet(s1, complement, deleteSet)
+        fillSet(s2, false, squeezeSet)
+    } else if (translating) {
+        if (complement) {
+            let mut inS1 = Buffer.new(256)
+            fillSet(s1, false, inS1)
+            let mut it2 = ExpandIter { elemIdx: 0, subIdx: 0, repLeft: 0 as I64 }
+            let mut ul2 = Buffer.new(1)
+            let mut lastC2 = -1
+            let mut c = 0
+            while (c < 256) {
+                if (inS1.readU8(c) == (0 as U8)) {
+                    let c2 = nextFromSpec(s2, it2, ul2)
+                    if (c2 < 0) {
+                        if (truncateSet1) { break }
+                        if (lastC2 >= 0) { xlate.writeU8(c, lastC2 as U8) }
+                    } else {
+                        xlate.writeU8(c, c2 as U8)
+                        lastC2 = c2
+                    }
+                }
+                c = c + 1
+            }
+        } else {
+            let mut it1 = ExpandIter { elemIdx: 0, subIdx: 0, repLeft: 0 as I64 }
+            let mut it2 = ExpandIter { elemIdx: 0, subIdx: 0, repLeft: 0 as I64 }
+            let mut ul1 = Buffer.new(1)
+            let mut ul2 = Buffer.new(1)
+            let mut lastC2 = -1
+            loop {
+                let c1 = nextFromSpec(s1, it1, ul1)
+                if (c1 < 0) { break }
+                let c2 = nextFromSpec(s2, it2, ul2)
+                if (ul1.readU8(0) == (1 as U8) and ul2.readU8(0) == (2 as U8)) {
+                    let mut cc = 0
+                    while (cc < 256) {
+                        if (islower(cc) != 0) { xlate.writeU8(cc, toupper(cc) as U8) }
+                        cc = cc + 1
+                    }
+                    it1.elemIdx = it1.elemIdx + 1
+                    it1.subIdx = 0
+                    it2.elemIdx = it2.elemIdx + 1
+                    it2.subIdx = 0
+                } else if (ul1.readU8(0) == (2 as U8) and ul2.readU8(0) == (1 as U8)) {
+                    let mut cc = 0
+                    while (cc < 256) {
+                        if (isupper(cc) != 0) { xlate.writeU8(cc, tolower(cc) as U8) }
+                        cc = cc + 1
+                    }
+                    it1.elemIdx = it1.elemIdx + 1
+                    it1.subIdx = 0
+                    it2.elemIdx = it2.elemIdx + 1
+                    it2.subIdx = 0
+                } else if (c2 < 0) {
+                    if (truncateSet1) { break }
+                    if (lastC2 >= 0) { xlate.writeU8(c1, lastC2 as U8) }
+                } else {
+                    xlate.writeU8(c1, c2 as U8)
+                    lastC2 = c2
+                }
+            }
+        }
+        if (squeeze) {
+            fillSet(s2, false, squeezeSet)
+        }
+    }
+
+    let input = Buffer.new(65536)
+    let mut out = Buffer.withCapacity(65536)
+    let mut prevOut = -1
+
+    loop {
+        setErrno(0)
+        let n = read(0, input.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(translate("read error"), currentErrno())
+            return 1
+        }
+        if (n == (0 as I64)) { break }
+        let count = n as Int
+        let mut idx = 0
+        while (idx < count) {
+            let mut b = input.readU8(idx) as Int
+            idx = idx + 1
+            if (deleteMode and deleteSet.readU8(b) != (0 as U8)) {
+                continue
+            }
+            if (translating) {
+                b = xlate.readU8(b) as Int
+            }
+            if (squeeze and squeezeSet.readU8(b) != (0 as U8) and b == prevOut) {
+                continue
+            }
+            out.push(b as U8)
+            prevOut = b
+        }
+        if (out.length > 0) {
+            if (writeStdoutBytes(out, out.length) == false) {
+                reportWriteError(1)
+                return 1
+            }
+            out.clear()
+        }
+    }
     return 0
 }

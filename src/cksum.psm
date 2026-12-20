@@ -1,28 +1,322 @@
+// GNU coreutils cksum behavior. GPL-3.0-or-later.
+import core.cli
+import core.digest
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let mut input = ""
-    let mut path = "-"
-    if (process.args.count > 1) {
-        path = process.args[1]
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn crc32TableByte(idx: Int) -> U32 {
+    let mut c = (idx as U32) << (24 as U32)
+    let mut k = 0
+    while (k < 8) {
+        if ((c & (0x80000000 as U32)) != (0 as U32)) {
+            c = (c << (1 as U32)) ^ (0x04c11db7 as U32)
+        } else {
+            c = c << (1 as U32)
+        }
+        k = k + 1
     }
-    if (path == "-") { input = readAll() }
-    else { input = readFile(path) }
-    let mut crc = 0 as U64
-    for byte in input {
-        crc = crc ^ (byte as U64)
-        let mut bit = 0
-        while (bit < 8) {
-            if ((crc & 1) != 0) {
-                crc = (crc >> 1) ^ 3988292384
-            } else {
-                crc = crc >> 1
-            }
-            bit = bit + 1
+    return c
+}
+
+struct CrcResult {
+    ok: Bool
+    crc: U32
+    len: U64
+}
+
+fn computePosixCrc32(fd: Int, path: String) -> CrcResult {
+    let mut table: Vec<U32> = []
+    let mut ti = 0
+    while (ti < 256) {
+        table.push(crc32TableByte(ti))
+        ti = ti + 1
+    }
+    let mut crc: U32 = 0 as U32
+    let mut total: U64 = 0 as U64
+    let buf = Buffer.new(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(quotefArg(path), currentErrno())
+            return CrcResult { ok: false, crc: 0 as U32, len: 0 as U64 }
+        }
+        if (n == (0 as I64)) { break }
+        total = total + (n as U64)
+        let count = n as Int
+        let mut i = 0
+        while (i < count) {
+            let b = buf.readU8(i) as U32
+            let idx = ((crc >> (24 as U32)) ^ b) & (255 as U32)
+            crc = (crc << (8 as U32)) ^ table[idx as Int]
+            i = i + 1
         }
     }
-    println(crc.toString() + " " + input.length.toString() + " " + path)
-    return 0
+    let mut rem = total
+    while (rem != (0 as U64)) {
+        let b = (rem & (255 as U64)) as U32
+        let idx = ((crc >> (24 as U32)) ^ b) & (255 as U32)
+        crc = (crc << (8 as U32)) ^ table[idx as Int]
+        rem = rem >> (8 as U64)
+    }
+    crc = crc ^ (4294967295 as U32)
+    return CrcResult { ok: true, crc: crc, len: total }
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Print or verify checksums.\nBy default use the 32 bit CRC algorithm.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("  -a, --algorithm=TYPE  select digest type (crc, md5, sha1, sha224, sha256, sha384, sha512)\n"))
+        .concat(translate("      --raw             emit a raw binary digest, not hexadecimal\n"))
+        .concat(translate("      --tag             create a BSD-style checksum (the default with -a)\n"))
+        .concat(translate("      --untagged        create a reversed style checksum, without digest type\n"))
+        .concat(translate("  -z, --zero            end each output line with NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("cksum"))
+    return writeMessage(message, 1)
+}
+
+fn parseAlgo(name: String) -> Int {
+    // -2 = unknown, -1 = crc, 0..5 = md5..sha512
+    if (name == "crc") { return -1 }
+    if (name == "md5") { return 0 }
+    if (name == "sha1") { return 1 }
+    if (name == "sha224") { return 2 }
+    if (name == "sha256") { return 3 }
+    if (name == "sha384") { return 4 }
+    if (name == "sha512") { return 5 }
+    return -2
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut algo = -1 // -1=crc, 0..5=md5..sha512
+    let mut hasAlgo = false
+    let mut tag = true
+    let mut rawOut = false
+    let mut zero = false
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("algorithm")
+    longOpts.push("raw")
+    longOpts.push("tag")
+    longOpts.push("untagged")
+    longOpts.push("zero")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let optName = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(optName.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(optName)
+                return 1
+            }
+            if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("cksum", "Q. Frank Xia")
+            }
+            if (matched == 0) {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                let parsed = parseAlgo(sval.clone())
+                if (parsed == -2) {
+                    emitError(formatTwo(translate("invalid argument %s for %s"), quoteArg(sval), quoteArg("--algorithm")))
+                    tryHelp()
+                    return 1
+                }
+                algo = parsed
+                hasAlgo = true
+            } else {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                if (matched == 1) { rawOut = true }
+                else if (matched == 2) { tag = true }
+                else if (matched == 3) { tag = false }
+                else if (matched == 4) { zero = true }
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 122) { zero = true }
+            else if (ch == 97) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("a")
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                let parsed = parseAlgo(sval.clone())
+                if (parsed == -2) {
+                    emitError(formatTwo(translate("invalid argument %s for %s"), quoteArg(sval), quoteArg("--algorithm")))
+                    tryHelp()
+                    return 1
+                }
+                algo = parsed
+                hasAlgo = true
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (files.length == 0) { files.push("-") }
+    let mut ok = true
+    let mut fi = 0
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut fd = 0
+        if (isStdin == false) {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                ok = false
+                continue
+            }
+        }
+        if (algo == -1) {
+            let res = computePosixCrc32(fd, path.clone())
+            if (res.ok == false) {
+                ok = false
+            } else if (rawOut) {
+                let mut rb = Buffer.new(4)
+                rb.writeU8(0, ((res.crc >> (24 as U32)) & (255 as U32)) as U8)
+                rb.writeU8(1, ((res.crc >> (16 as U32)) & (255 as U32)) as U8)
+                rb.writeU8(2, ((res.crc >> (8 as U32)) & (255 as U32)) as U8)
+                rb.writeU8(3, (res.crc & (255 as U32)) as U8)
+                if (writeStdoutBytes(rb, 4) == false) {
+                    reportWriteError(1)
+                    if (isStdin == false) { close(fd) }
+                    return 1
+                }
+            } else {
+                let mut line = (res.crc as U64).toString().concat(" ", res.len.toString())
+                if (isStdin == false or (files.length > 1 and hasAlgo == false)) {
+                    if (isStdin == false) { line = line.concat(" ", path.clone()) }
+                }
+                if (zero == false) { line = line.concat("\n") }
+                if (writeStdout(line) == false) {
+                    reportWriteError(1)
+                    if (isStdin == false) { close(fd) }
+                    return 1
+                }
+                if (zero) {
+                    let mut zb = Buffer.new(1)
+                    zb.writeU8(0, 0 as U8)
+                    if (writeStdoutBytes(zb, 1) == false) {
+                        reportWriteError(1)
+                        if (isStdin == false) { close(fd) }
+                        return 1
+                    }
+                }
+            }
+        } else {
+            let dOpt = computeDigestFd(algo, fd, path.clone())
+            if let dbuf = dOpt {
+                if (rawOut) {
+                    if (writeStdoutBytes(dbuf, dbuf.length) == false) {
+                        reportWriteError(1)
+                        if (isStdin == false) { close(fd) }
+                        return 1
+                    }
+                } else {
+                    let hex = bytesToHex(dbuf)
+                    let mut line = ""
+                    if (tag) {
+                        line = algoTagName(algo).concat(" (", path.clone(), ") = ", hex)
+                    } else {
+                        line = hex.concat("  ", path.clone())
+                    }
+                    if (zero == false) { line = line.concat("\n") }
+                    if (writeStdout(line) == false) {
+                        reportWriteError(1)
+                        if (isStdin == false) { close(fd) }
+                        return 1
+                    }
+                    if (zero) {
+                        let mut zb = Buffer.new(1)
+                        zb.writeU8(0, 0 as U8)
+                        if (writeStdoutBytes(zb, 1) == false) {
+                            reportWriteError(1)
+                            if (isStdin == false) { close(fd) }
+                            return 1
+                        }
+                    }
+                }
+            } else {
+                ok = false
+            }
+        }
+        if (isStdin == false) {
+            let _ = close(fd)
+        }
+    }
+    if (ok) { return 0 }
+    return 1
 }

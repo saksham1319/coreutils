@@ -1,7 +1,156 @@
+// GNU coreutils pwd behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
+import std.process
+import std.string
+import std.sys
+
+private extern fn getcwd(buffer: Usize, size: Usize) -> Ptr
+private extern fn stat(path: String borrow, statBuffer: Usize) -> Int
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
+        .concat(translate("Print the full filename of the current working directory.\n\n"))
+        .concat(translate("  -L, --logical\n         use PWD from environment, even if it contains symlinks\n"))
+        .concat(translate("  -P, --physical\n         resolve all symlinks\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nIf no option is specified, -P is assumed.\n"))
+        .concat(builtinWarning("pwd"))
+        .concat(ancillaryInfo("pwd"))
+    return writeMessage(message, 1)
+}
+
+fn sameInode(first: String, second: String) -> Bool {
+    let st1 = Buffer.new(256)
+    let st2 = Buffer.new(256)
+    if (stat(first, st1.address) != 0 or stat(second, st2.address) != 0) {
+        return false
+    }
+    macos {
+        return st1.readU32LE(0) == st2.readU32LE(0) and st1.readU64LE(8) == st2.readU64LE(8)
+    }
+    linux {
+        return st1.readU64LE(0) == st2.readU64LE(0) and st1.readU64LE(8) == st2.readU64LE(8)
+    }
+    return false
+}
+
+// Validate $PWD for `pwd -L`: must be absolute, contain no "." or ".."
+// segments, and refer to the same inode as ".".
+fn logicalGetcwd() -> String? {
+    if let wd = process.env("PWD") {
+        if (wd.startsWith("/") == false) { return none }
+        let mut i = 0
+        while (i + 1 < wd.length) {
+            if (wd.byteAt(i) == 47 and wd.byteAt(i + 1) == 46) {
+                let afterDot = i + 2
+                if (afterDot == wd.length or wd.byteAt(afterDot) == 47) {
+                    return none
+                }
+                if (wd.byteAt(afterDot) == 46) {
+                    let afterDotDot = i + 3
+                    if (afterDotDot == wd.length or wd.byteAt(afterDotDot) == 47) {
+                        return none
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if (sameInode(wd, ".")) { return wd }
+    }
+    return none
+}
+
+fn physicalGetcwd() -> String? {
+    let mut size = 4096
+    while (size <= 1048576) {
+        let buffer = Buffer.new(size)
+        setErrno(0)
+        let result = getcwd(buffer.address, size as Usize)
+        if (addressOf(result) != 0) {
+            return stringFromCString(result)
+        }
+        if (currentErrno() != 34) { // ERANGE
+            return none
+        }
+        size = size * 2
+    }
+    return none
+}
 
 fn main() -> Int {
-    println(currentDirectory())
-    return 0
+    initializeLocale()
+    let mut logical = posixlyCorrect()
+    let mut hasOperand = false
+    let mut parseOptions = true
+    let candidates: Vec<String> = ["logical", "physical", "help", "version"]
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { logical = true }
+            else if (matched == 1) { logical = false }
+            else if (matched == 2) { return usage() }
+            else if (matched == 3) { return emitVersion("pwd", "Jim Meyering") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "L") { logical = true }
+                else if (flag == "P") { logical = false }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        hasOperand = true
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (hasOperand) {
+        emitError(translate("ignoring non-option arguments"))
+    }
+
+    if (logical) {
+        if let wd = logicalGetcwd() {
+            return writeMessage(wd.concat("\n"), 1)
+        }
+    }
+
+    if let wd = physicalGetcwd() {
+        return writeMessage(wd.concat("\n"), 1)
+    }
+
+    emitErrnoError(translate("couldn't get current directory"), currentErrno())
+    return 1
 }

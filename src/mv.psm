@@ -1,15 +1,474 @@
+// GNU coreutils mv behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
+private extern fn unlink(path: String borrow) -> Int
+private extern fn rmdir(path: String borrow) -> Int
+private extern fn mkdir(path: String borrow, mode: U32) -> Int
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+private extern fn symlink(target: String borrow, linkpath: String borrow) -> Int
+
+macos {
+    fn errNoEnt() -> Int { return 2 }
+    fn errExdev() -> Int { return 18 }
+}
+linux {
+    fn errNoEnt() -> Int { return 2 }
+    fn errExdev() -> Int { return 18 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"),
+        prog, prog, prog
+    )
+        .concat(translate("Rename SOURCE to DEST, or move SOURCE(s) to DIRECTORY.\n\n"))
+        .concat(translate("  -b                           like --backup but does not accept an argument\n"))
+        .concat(translate("  -f, --force                  do not prompt before overwriting\n"))
+        .concat(translate("  -i, --interactive            prompt before overwrite\n"))
+        .concat(translate("  -n, --no-clobber             do not overwrite an existing file\n"))
+        .concat(translate("      --strip-trailing-slashes  remove any trailing slashes from each SOURCE\n"))
+        .concat(translate("  -S, --suffix=SUFFIX          override the usual backup suffix\n"))
+        .concat(translate("  -t, --target-directory=DIRECTORY  move all SOURCE arguments into DIRECTORY\n"))
+        .concat(translate("  -T, --no-target-directory    treat DEST as a normal file\n"))
+        .concat(translate("  -u, --update                 move only when the SOURCE file is newer\n"))
+        .concat(translate("  -v, --verbose                explain what is being done\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("mv"))
+    return writeMessage(message, 1)
+}
+
+fn stripSlashes(path: String) -> String {
+    let mut end = path.length
+    while (end > 1 and path.byteAt(end - 1) == 47) { end = end - 1 }
+    return path.substring(0, end)
+}
+
+fn promptYesNoMv(msg: String) -> Bool {
+    eprint(msg)
+    let buf = Buffer.new(128)
+    let mut first = 0
+    let mut gotAny = false
+    loop {
+        let n = read(0, buf.address, 128)
+        if (n <= (0 as I64)) { break }
+        if (gotAny == false) {
+            first = buf.readU8(0) as Int
+            gotAny = true
+        }
+        let mut idx = 0
+        while (idx < (n as Int)) {
+            if (buf.readU8(idx) == (10 as U8)) {
+                return first == 121 or first == 89
+            }
+            idx = idx + 1
+        }
+    }
+    return first == 121 or first == 89
+}
+
+fn copyRegularFile(src: String, dst: String, mode: Int) -> Bool {
+    setErrno(0)
+    let sfd = open(src.clone(), 0)
+    if (sfd < 0) {
+        emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(src)), currentErrno())
+        return false
+    }
+    setErrno(0)
+    let dfd = open(dst.clone(), 577, mode & 4095)
+    if (dfd < 0) {
+        emitErrnoError(formatOne(translate("cannot create regular file %s"), quoteArg(dst)), currentErrno())
+        close(sfd)
+        return false
+    }
+    let buf = Buffer.new(65536)
+    let mut ok = true
+    loop {
+        setErrno(0)
+        let n = read(sfd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(src)), currentErrno())
+            ok = false
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let mut off = 0
+        while (off < (n as Int)) {
+            setErrno(0)
+            let w = write(dfd, buf.address + (off as Usize), ((n as Int) - off) as Usize)
+            if (w < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(formatOne(translate("error writing %s"), quoteArg(dst)), currentErrno())
+                ok = false
+                break
+            }
+            off = off + (w as Int)
+        }
+        if (ok == false) { break }
+    }
+    close(sfd)
+    if (close(dfd) != 0 and ok) {
+        emitErrnoError(formatOne(translate("error writing %s"), quoteArg(dst)), currentErrno())
+        ok = false
+    }
+    return ok
+}
+
+fn copyAndRemoveRecursive(src: String, dst: String) -> Bool {
+    let st = lstatFile(src.clone())
+    if (st.ok == false) {
+        emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
+        return false
+    }
+    if (isSymlinkMode(st.mode)) {
+        let buf = Buffer.new(4096)
+        let n = readlink(src.clone(), buf.address, 4096)
+        if (n < (0 as I64)) {
+            emitErrnoError(formatOne(translate("cannot read symbolic link %s"), quoteArg(src)), currentErrno())
+            return false
+        }
+        let target = buf.slice(0, n as Int).toString()
+        let _ = unlink(dst.clone())
+        if (symlink(target, dst.clone()) != 0) {
+            emitErrnoError(formatOne(translate("cannot create symbolic link %s"), quoteArg(dst)), currentErrno())
+            return false
+        }
+        return unlink(src.clone()) == 0
+    }
+    if (isDirMode(st.mode)) {
+        setErrno(0)
+        if (mkdir(dst.clone(), (st.mode & 4095) as U32) != 0 and currentErrno() != 17) {
+            emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(dst)), currentErrno())
+            return false
+        }
+        let mut ok = true
+        if let entries = listDirEntries(src.clone()) {
+            let mut ei = 0
+            while (ei < entries.length) {
+                let sChild = joinPath(src.clone(), entries[ei].clone())
+                let dChild = joinPath(dst.clone(), entries[ei].clone())
+                if (copyAndRemoveRecursive(sChild, dChild) == false) { ok = false }
+                ei = ei + 1
+            }
+        } else {
+            ok = false
+        }
+        if (ok and rmdir(src.clone()) != 0) {
+            emitErrnoError(formatOne(translate("cannot remove %s"), quoteArg(src)), currentErrno())
+            ok = false
+        }
+        return ok
+    }
+    let _ = unlink(dst.clone())
+    if (copyRegularFile(src.clone(), dst.clone(), st.mode) == false) { return false }
+    if (unlink(src.clone()) != 0) {
+        emitErrnoError(formatOne(translate("cannot remove %s"), quoteArg(src)), currentErrno())
+        return false
+    }
+    return true
+}
+
+struct MvOpts {
+    interactiveMode: Int // 0=force, 1=interactive, 2=no-clobber
+    backup: Bool
+    suffix: String
+    verbose: Bool
+    stripTrailing: Bool
+}
+
+fn doMove(srcRaw: String, dst: String, opts: MvOpts) -> Bool {
+    let src = if (opts.stripTrailing) { stripSlashes(srcRaw) } else { srcRaw }
+    let sst = lstatFile(src.clone())
+    if (sst.ok == false) {
+        emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
+        return false
+    }
+    let dstSt = lstatFile(dst.clone())
+    if (dstSt.ok) {
+        if (sameFile(sst, dstSt)) {
+            emitError(formatTwo(translate("%s and %s are the same file"), quoteArg(src), quoteArg(dst)))
+            return false
+        }
+        if (isDirMode(dstSt.mode) and isDirMode(sst.mode) == false) {
+            emitError(formatTwo(translate("cannot overwrite directory %s with non-directory %s"), quoteArg(dst), quoteArg(src)))
+            return false
+        }
+        if (isDirMode(dstSt.mode) == false and isDirMode(sst.mode)) {
+            emitError(formatTwo(translate("cannot overwrite non-directory %s with directory %s"), quoteArg(dst), quoteArg(src)))
+            return false
+        }
+        if (opts.interactiveMode == 2) {
+            return true
+        }
+        if (opts.interactiveMode == 1) {
+            if (promptYesNoMv(programName().concat(": overwrite ", quoteArg(dst.clone()), "? ")) == false) {
+                return true
+            }
+        }
+        if (opts.backup) {
+            let bname = dst.concat(opts.suffix)
+            setErrno(0)
+            if (rename(dst.clone(), bname) != 0) {
+                emitErrnoError(formatOne(translate("cannot backup %s"), quoteArg(dst)), currentErrno())
+                return false
+            }
+        }
+    }
+
+    setErrno(0)
+    if (rename(src.clone(), dst.clone()) != 0) {
+        let e = currentErrno()
+        if (e == errExdev()) {
+            if (copyAndRemoveRecursive(src.clone(), dst.clone()) == false) {
+                return false
+            }
+        } else {
+            emitErrnoError(formatTwo(translate("cannot move %s to %s"), quoteArg(src), quoteArg(dst)), e)
+            return false
+        }
+    }
+
+    if (opts.verbose) {
+        let _ = writeStdout("renamed ".concat(quoteArg(src), " -> ", quoteArg(dst), "\n"))
+    }
+    return true
+}
 
 fn main() -> Int {
-    if (process.args.count != 3) {
-        eprintln("mv: expected source and destination")
+    initializeLocale()
+    let args = process.args
+    let mut interactiveMode = 0 // 0=force, 1=interactive, 2=no-clobber
+    let mut backup = false
+    let mut suffix = "~"
+    let mut hasTargetDir = false
+    let mut targetDir = ""
+    let mut noTargetDir = false
+    let mut stripTrailing = false
+    let mut verbose = false
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    if let envSfx = process.env("SIMPLE_BACKUP_SUFFIX") {
+        if (envSfx != "") { suffix = envSfx }
+    }
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("backup")
+    longOpts.push("force")
+    longOpts.push("interactive")
+    longOpts.push("no-clobber")
+    longOpts.push("strip-trailing-slashes")
+    longOpts.push("suffix")
+    longOpts.push("target-directory")
+    longOpts.push("no-target-directory")
+    longOpts.push("verbose")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            files.push(arg)
+            i = i + 1
+            if (posixlyCorrect()) { endOpts = true }
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 9) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 10) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("mv", "Mike Parker, David MacKenzie, and Jim Meyering")
+            }
+            if (matched == 0) {
+                backup = true
+            } else if (matched == 5 or matched == 6) {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 5) {
+                    suffix = sval
+                } else {
+                    if (hasTargetDir) {
+                        emitError(translate("multiple target directories specified"))
+                        return 1
+                    }
+                    hasTargetDir = true
+                    targetDir = sval
+                }
+            } else {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                if (matched == 1) { interactiveMode = 0 }
+                else if (matched == 2) { interactiveMode = 1 }
+                else if (matched == 3) { interactiveMode = 2 }
+                else if (matched == 4) { stripTrailing = true }
+                else if (matched == 7) { noTargetDir = true }
+                else if (matched == 8) { verbose = true }
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 98) { backup = true }
+            else if (ch == 102) { interactiveMode = 0 }
+            else if (ch == 105) { interactiveMode = 1 }
+            else if (ch == 110) { interactiveMode = 2 }
+            else if (ch == 84) { noTargetDir = true }
+            else if (ch == 118) { verbose = true }
+            else if (ch == 90) { /* -Z ignored when SELinux unavailable */ }
+            else if (ch == 83 or ch == 116) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 83) {
+                    suffix = sval
+                } else {
+                    if (hasTargetDir) {
+                        emitError(translate("multiple target directories specified"))
+                        return 1
+                    }
+                    hasTargetDir = true
+                    targetDir = sval
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
         return 1
     }
-    if (!rename(process.args[1], process.args[2])) {
-        eprintln("mv: cannot move ".concat(process.args[1]))
+    if (noTargetDir and hasTargetDir) {
+        emitError(translate("cannot combine --target-directory (-t) and --no-target-directory (-T)"))
         return 1
     }
-    return 0
+
+    let opts = MvOpts {
+        interactiveMode: interactiveMode,
+        backup: backup,
+        suffix: suffix,
+        verbose: verbose,
+        stripTrailing: stripTrailing
+    }
+
+    if (hasTargetDir) {
+        let tst = statFile(targetDir.clone())
+        if (tst.ok == false or isDirMode(tst.mode) == false) {
+            emitError(formatOne(translate("target %s is not a directory"), quoteArg(targetDir)))
+            return 1
+        }
+        let mut ok = true
+        let mut k = 0
+        while (k < files.length) {
+            let s = files[k].clone()
+            let dst = joinPath(targetDir.clone(), baseNameSimple(s.clone()))
+            if (doMove(s, dst, opts) == false) { ok = false }
+            k = k + 1
+        }
+        if (ok) { return 0 }
+        return 1
+    }
+
+    if (files.length < 2) {
+        emitError(formatOne(translate("missing destination file operand after %s"), quoteArg(files[0].clone())))
+        tryHelp()
+        return 1
+    }
+
+    if (noTargetDir) {
+        if (files.length > 2) {
+            emitExtraOperand(files[2].clone())
+            return 1
+        }
+        if (doMove(files[0].clone(), files[1].clone(), opts)) { return 0 }
+        return 1
+    }
+
+    let last = files[files.length - 1].clone()
+    let lastSt = statFile(last.clone())
+    if (lastSt.ok and isDirMode(lastSt.mode)) {
+        let mut ok = true
+        let mut k = 0
+        while (k < files.length - 1) {
+            let s = files[k].clone()
+            let dst = joinPath(last.clone(), baseNameSimple(s.clone()))
+            if (doMove(s, dst, opts) == false) { ok = false }
+            k = k + 1
+        }
+        if (ok) { return 0 }
+        return 1
+    }
+
+    if (files.length > 2) {
+        emitError(formatOne(translate("target %s is not a directory"), quoteArg(last)))
+        return 1
+    }
+
+    if (doMove(files[0].clone(), files[1].clone(), opts)) { return 0 }
+    return 1
 }

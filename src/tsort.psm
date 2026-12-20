@@ -1,0 +1,206 @@
+// GNU coreutils tsort behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION] [FILE]\n"), programName())
+        .concat(translate("Write totally ordered list consistent with the partial ordering in FILE.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("tsort"))
+    return writeMessage(message, 1)
+}
+
+fn findOrAddNode(name: String, inout names: Vec<String>, inout indeg: Vec<Int>, inout adj: Vec<Vec<Int>>, inout printed: Vec<Bool>) -> Int {
+    let mut i = 0
+    while (i < names.length) {
+        if (names[i] == name) { return i }
+        i = i + 1
+    }
+    let id = names.length
+    names.push(name.clone())
+    indeg.push(0)
+    let empty: Vec<Int> = []
+    adj.push(empty)
+    printed.push(false)
+    return id
+}
+
+fn isDelimByte(b: Int) -> Bool {
+    return b == 32 or b == 9 or b == 10
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let optName = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let matched = resolveLongOption(optName.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(optName)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(longOpts[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("tsort", "Mark Kettenis") }
+        }
+        emitInvalidOption(arg.substring(1, 1))
+        return 1
+    }
+
+    if (files.length > 1) {
+        emitExtraOperand(files[1].clone())
+        return 1
+    }
+    let mut path = "-"
+    if (files.length == 1) { path = files[0].clone() }
+    let isStdin = path == "-"
+    let mut fd = 0
+    if (isStdin == false) {
+        setErrno(0)
+        fd = open(path.clone(), 0)
+        if (fd < 0) {
+            emitErrnoError(quotefArg(path), currentErrno())
+            return 1
+        }
+    }
+
+    let chunk = Buffer.new(65536)
+    let mut data = Buffer.withCapacity(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(quotefArg(path), currentErrno())
+            if (isStdin == false) { close(fd) }
+            return 1
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    if (isStdin == false) { let _ = close(fd) }
+
+    // Tokenize on space, tab, newline.
+    let mut tokens: Vec<String> = []
+    let mut p = 0
+    while (p < data.length) {
+        while (p < data.length and isDelimByte(data.readU8(p) as Int)) { p = p + 1 }
+        if (p >= data.length) { break }
+        let st = p
+        while (p < data.length and isDelimByte(data.readU8(p) as Int) == false) { p = p + 1 }
+        tokens.push(data.slice(st, p - st).toString())
+    }
+
+    if ((tokens.length % 2) != 0) {
+        emitError(formatOne(translate("%s: input contains an odd number of tokens"), path))
+        return 1
+    }
+
+    let mut names: Vec<String> = []
+    let mut indeg: Vec<Int> = []
+    let mut adj: Vec<Vec<Int>> = []
+    let mut printed: Vec<Bool> = []
+    let mut ti = 0
+    while (ti < tokens.length) {
+        let u = findOrAddNode(tokens[ti].clone(), names, indeg, adj, printed)
+        let v = findOrAddNode(tokens[ti + 1].clone(), names, indeg, adj, printed)
+        if (u != v) {
+            adj[u].push(v)
+            indeg[v] = indeg[v] + 1
+        }
+        ti = ti + 2
+    }
+
+    let totalNodes = names.length
+    let mut remaining = totalNodes
+    let mut ok = true
+    let mut queue: Vec<Int> = []
+    let mut ni = 0
+    while (ni < totalNodes) {
+        if (indeg[ni] == 0) { queue.push(ni) }
+        ni = ni + 1
+    }
+
+    while (remaining > 0) {
+        if (queue.length == 0) {
+            // Break cycle cleanly by picking first unprinted node with smallest indegree.
+            ok = false
+            let mut pick = -1
+            let mut pi = 0
+            while (pi < totalNodes) {
+                if (printed[pi] == false) {
+                    if (pick < 0 or indeg[pi] < indeg[pick]) { pick = pi }
+                }
+                pi = pi + 1
+            }
+            emitError(formatOne(translate("%s: input contains a loop:"), path))
+            emitError(names[pick].clone())
+            queue.push(pick)
+        }
+        let u = queue[0]
+        let mut newQ: Vec<Int> = []
+        let mut qi = 1
+        while (qi < queue.length) {
+            newQ.push(queue[qi])
+            qi = qi + 1
+        }
+        queue = newQ
+        if (printed[u]) { continue }
+        printed[u] = true
+        remaining = remaining - 1
+        if (writeStdout(names[u].clone().concat("\n")) == false) {
+            reportWriteError(1)
+            return 1
+        }
+        let mut ei = 0
+        while (ei < adj[u].length) {
+            let v = adj[u][ei]
+            if (printed[v] == false) {
+                indeg[v] = indeg[v] - 1
+                if (indeg[v] == 0) {
+                    queue.push(v)
+                }
+            }
+            ei = ei + 1
+        }
+    }
+
+    if (ok) { return 0 }
+    return 1
+}

@@ -1,14 +1,80 @@
+// GNU coreutils logname behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.mem
+import std.process
 import std.string
+import std.sys
 
-extern fn proc_login_name() -> String produce(free)
+// POSIX forbids falling back to getpwuid when getlogin returns NULL.
+private extern fn getlogin() -> Ptr
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]\n"), programName())
+        .concat(translate("Print the user's login name.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("logname"))
+    return writeMessage(message, 1)
+}
 
 fn main() -> Int {
-    let name = proc_login_name()
-    if (name.length == 0) {
-        eprintln("logname: no login name")
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // GNU calls parse_gnu_standard_options_only(..., scan_all = true, ...),
+    // which scans past operands unless POSIXLY_CORRECT is set.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("logname", "David MacKenzie") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length > 0) {
+        emitExtraOperand(operands[0])
         return 1
     }
-    println(name)
-    return 0
+
+    let raw = getlogin()
+    if (addressOf(raw) == 0) {
+        emitError(translate("no login name"))
+        return 1
+    }
+    let name = stringFromCString(raw)
+    if (name.length == 0) {
+        emitError(translate("no login name"))
+        return 1
+    }
+    return writeMessage(name.concat("\n"), 1)
 }

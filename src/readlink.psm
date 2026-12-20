@@ -1,18 +1,152 @@
+// GNU coreutils readlink behavior. GPL-3.0-or-later.
+import core.canonicalize
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), programName())
+        .concat(translate("Print value of a symbolic link or canonical file name\n\n"))
+        .concat(translate("  -f, --canonicalize\n         canonicalize by following every symlink\n         in every component of the given name recursively;\n         all but the last component must exist\n"))
+        .concat(translate("  -e, --canonicalize-existing\n         canonicalize by following every symlink\n         in every component of the given name recursively;\n         all components must exist\n"))
+        .concat(translate("  -m, --canonicalize-missing\n         canonicalize by following every symlink\n         in every component of the given name recursively,\n         without requirements on components existence\n"))
+        .concat(translate("  -n, --no-newline\n         do not output the trailing delimiter\n"))
+        .concat(translate("  -q, --quiet\n"))
+        .concat(translate("  -s, --silent\n         suppress most error messages\n         (on by default if POSIXLY_CORRECT is not set)\n"))
+        .concat(translate("  -v, --verbose\n         report error messages\n         (on by default if POSIXLY_CORRECT is set)\n"))
+        .concat(translate("  -z, --zero\n         end each output line with NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("readlink"))
+    return writeMessage(message, 1)
+}
+
+fn appendBytes(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
 
 fn main() -> Int {
-    if (process.args.count != 2) {
-        eprintln("readlink: usage: readlink LINK")
+    initializeLocale()
+    let mut canMode = -1
+    let mut noNewline = false
+    let mut verbose = false
+    let mut useNuls = false
+    let candidates: Vec<String> = [
+        "canonicalize", "canonicalize-existing", "canonicalize-missing",
+        "no-newline", "quiet", "silent", "verbose", "zero", "help", "version"
+    ]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { canMode = CAN_ALL_BUT_LAST }
+            else if (matched == 1) { canMode = CAN_EXISTING }
+            else if (matched == 2) { canMode = CAN_MISSING }
+            else if (matched == 3) { noNewline = true }
+            else if (matched == 4 or matched == 5) { verbose = false }
+            else if (matched == 6) { verbose = true }
+            else if (matched == 7) { useNuls = true }
+            else if (matched == 8) { return usage() }
+            else if (matched == 9) { return emitVersion("readlink", "Dmitry V. Levin") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "e") { canMode = CAN_EXISTING }
+                else if (flag == "f") { canMode = CAN_ALL_BUT_LAST }
+                else if (flag == "m") { canMode = CAN_MISSING }
+                else if (flag == "n") { noNewline = true }
+                else if (flag == "q" or flag == "s") { verbose = false }
+                else if (flag == "v") { verbose = true }
+                else if (flag == "z") { useNuls = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length == 0) {
+        emitMissingOperand()
         return 1
     }
-    let target = readLink(process.args[1])
-    if let value = target {
-            println(value)
-            return 0
-        } else {
-            eprintln("readlink: cannot read ".concat(process.args[1]))
-            return 1
+
+    if (operands.length > 1) {
+        if (noNewline) {
+            emitError(translate("ignoring --no-newline with multiple arguments"))
         }
+        noNewline = false
+    }
+
+    if (posixlyCorrect()) {
+        verbose = true
+    }
+
+    let mut status = 0
+    let mut k = 0
+    while (k < operands.length) {
+        let fname = operands[k]
+        let mut resolved: String? = none
+        if (canMode != -1) {
+            resolved = canonicalizeFilenameMode(fname, canMode)
+        } else {
+            resolved = readLinkTarget(fname)
+        }
+        if let value = resolved {
+            let mut out = Buffer.withCapacity(value.length + 1)
+            appendBytes(out, formatOutputName(value, useNuls))
+            if (noNewline == false) {
+                if (useNuls) { out.push(0 as U8) }
+                else { out.push(10 as U8) }
+            }
+            if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+                return reportWriteError(1)
+            }
+        } else {
+            status = 1
+            if (verbose) {
+                emitErrnoError(quotefArg(fname), currentErrno())
+            }
+        }
+        k = k + 1
+    }
+    return status
 }

@@ -1,17 +1,104 @@
+// GNU coreutils hostname behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.mem
 import std.process
+import std.string
 
-extern fn fs_hostname() -> String produce(free)
+private extern fn gethostname(name: Usize, length: Usize) -> Int
+private extern fn sethostname(name: String borrow, length: Int) -> Int
+
+fn usage() -> Int {
+    let name = programName()
+    let message = formatTwo(translate("Usage: %s [NAME]\n  or:  %s OPTION\nPrint or set the hostname of the current system.\n\n"), name, name)
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("hostname"))
+    return writeMessage(message, 1)
+}
+
+fn readHostname() -> String? {
+    let mut size = 256
+    while (size <= 65536) {
+        let mut buffer = Buffer.new(size)
+        setErrno(0)
+        if (gethostname(buffer.address, (size - 1) as Usize) == 0) {
+            buffer.writeU8(size - 1, 0 as U8)
+            let name = buffer.toString()
+            if (name.length < size - 1) { return name }
+        } else {
+            let err = currentErrno()
+            // ENAMETOOLONG is 63 on macOS and 36 on Linux; EINVAL is 22.
+            if (err != 63 and err != 36 and err != 22) {
+                return none
+            }
+        }
+        size = size * 2
+    }
+    return none
+}
 
 fn main() -> Int {
-    if (process.args.count > 2) {
-        eprintln("hostname: usage: hostname")
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // GNU calls parse_gnu_standard_options_only(..., scan_all = true, ...),
+    // which scans past operands unless POSIXLY_CORRECT is set.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("hostname", "Jim Meyering") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length > 1) {
+        emitExtraOperand(operands[1])
         return 1
     }
-    if (process.args.count == 2) {
-        eprintln("hostname: setting the hostname is not supported")
-        return 1
+
+    if (operands.length == 1) {
+        let target = operands[0]
+        setErrno(0)
+        if (sethostname(target, target.length) != 0) {
+            emitErrnoError(formatOne(translate("cannot set name to %s"), quoteArg(target)), currentErrno())
+            return 1
+        }
+        return 0
     }
-    println(fs_hostname())
-    return 0
+
+    if let name = readHostname() {
+        return writeMessage(name.concat("\n"), 1)
+    }
+    emitErrnoError(translate("cannot determine hostname"), currentErrno())
+    return 1
 }

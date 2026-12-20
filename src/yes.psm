@@ -27,6 +27,7 @@
 // translated below; remaining messages and Windows localization are pending.
 
 import core.i18n
+import std.core.vec
 import std.io
 import std.mem
 import std.platform
@@ -281,59 +282,68 @@ fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
 
-    // parse_gnu_standard_options_only, with getopt's "+": options until the first
-    // operand, or until `--`.
-    let mut first = 1
-    while (first < argc) {
-        let arg = process.args[first]
-        if (arg.equals("--")) {
-            first = first + 1
-            break
+    // parse_gnu_standard_options_only(..., scan_all = true, ...): scans past
+    // operands unless POSIXLY_CORRECT is set, stopping at `--`.
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+    let mut stopAtOperand = false
+    if let value = process.env("POSIXLY_CORRECT") { stopAtOperand = true }
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i]
+        if (parseOptions and arg.equals("--")) {
+            parseOptions = false
+            i = i + 1
+            continue
         }
-        if (arg.length < 2 or arg.startsWith("-") == false) { break }
-        if (arg.startsWith("--")) {
-            let eq = arg.indexOf("=")
-            if (eq == 2) {
-                let prefix = formatThree(translate("%s: option '%s%s' is ambiguous; possibilities:"), programName(), "--", arg.substring(2, arg.length - 2))
-                eprintln(prefix.concat(" '--help' '--version'"))
+        if (parseOptions and arg.length >= 2 and arg.startsWith("-")) {
+            if (arg.startsWith("--")) {
+                let eq = arg.indexOf("=")
+                if (eq == 2) {
+                    let prefix = formatThree(translate("%s: option '%s%s' is ambiguous; possibilities:"), programName(), "--", arg.substring(2, arg.length - 2))
+                    eprintln(prefix.concat(" '--help' '--version'"))
+                    tryHelp()
+                    return 1
+                }
+                let mut nameOnly = arg.clone()
+                if (eq > 0) { nameOnly = arg.substring(0, eq) }
+                let help = isLongOption(nameOnly, "help")
+                let ver = isLongOption(nameOnly, "version")
+                if (help and ver == false) {
+                    if (eq > 0) {
+                        eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "help"))
+                        tryHelp()
+                        return 1
+                    }
+                    return usage()
+                }
+                if (ver and help == false) {
+                    if (eq > 0) {
+                        eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "version"))
+                        tryHelp()
+                        return 1
+                    }
+                    return version()
+                }
+                eprint(formatThree(translate("%s: unrecognized option '%s%s'\n"), programName(), "--", arg.substring(2, arg.length - 2)))
                 tryHelp()
                 return 1
             }
-            let mut nameOnly = arg.clone()
-            if (eq > 0) { nameOnly = arg.substring(0, eq) }
-            let help = isLongOption(nameOnly, "help")
-            let ver = isLongOption(nameOnly, "version")
-            if (help and ver == false) {
-                if (eq > 0) {
-                    eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "help"))
-                    tryHelp()
-                    return 1
-                }
-                return usage()
-            }
-            if (ver and help == false) {
-                if (eq > 0) {
-                    eprint(formatThree(translate("%s: option '%s%s' doesn't allow an argument\n"), programName(), "--", "version"))
-                    tryHelp()
-                    return 1
-                }
-                return version()
-            }
-            eprint(formatThree(translate("%s: unrecognized option '%s%s'\n"), programName(), "--", arg.substring(2, arg.length - 2)))
+            eprint(formatTwo(translate("%s: invalid option -- '%c'\n"), programName(), arg.substring(1, 1)))
             tryHelp()
             return 1
         }
-        eprint(formatTwo(translate("%s: invalid option -- '%c'\n"), programName(), arg.substring(1, 1)))
-        tryHelp()
-        return 1
+        operands.push(arg.clone())
+        if (stopAtOperand) { parseOptions = false }
+        i = i + 1
     }
 
     // One line: the operands joined by spaces, or "y".
     let mut line = "y"
-    if (first < argc) {
-        line = process.args[first]
-        for i in (first + 1)..<argc {
-            line = line.concat(" ", process.args[i])
+    if (operands.length > 0) {
+        line = operands[0].clone()
+        for k in 1..<operands.length {
+            line = line.concat(" ", operands[k])
         }
     }
     line = line.concat("\n")

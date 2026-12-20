@@ -1,42 +1,434 @@
+// GNU coreutils split behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
 
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+
+macos {
+    fn openOutFlags() -> Int { return 1 | 512 | 1024 } // O_WRONLY | O_CREAT | O_TRUNC
+}
+linux {
+    fn openOutFlags() -> Int { return 1 | 64 | 512 } // O_WRONLY | O_CREAT | O_TRUNC
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE [PREFIX]]\n"), prog)
+        .concat(translate("Output pieces of FILE to PREFIXaa, PREFIXab, ...;\ndefault size is 1000 lines, and default PREFIX is 'x'.\n\n"))
+        .concat(translate("  -a, --suffix-length=N      generate suffixes of length N (default 2)\n"))
+        .concat(translate("      --additional-suffix=SUFFIX  append an additional SUFFIX to file names\n"))
+        .concat(translate("  -b, --bytes=SIZE           put SIZE bytes per output file\n"))
+        .concat(translate("  -d                         use numeric suffixes starting at 0, not alphabetic\n"))
+        .concat(translate("      --numeric-suffixes[=FROM]  same as -d, but allow setting the start value\n"))
+        .concat(translate("  -x                         use hex suffixes starting at 0, not alphabetic\n"))
+        .concat(translate("      --hex-suffixes[=FROM]  same as -x, but allow setting the start value\n"))
+        .concat(translate("  -e, --elide-empty-files    do not generate empty output files with '-n'\n"))
+        .concat(translate("  -l, --lines=NUMBER         put NUMBER lines/records per output file\n"))
+        .concat(translate("  -n, --number=CHUNKS        generate CHUNKS output files\n"))
+        .concat(translate("  -t, --separator=SEP        use SEP instead of newline as the record separator\n"))
+        .concat(translate("      --verbose              print a diagnostic just before each output file is opened\n"))
+        .concat(translate("      --help                 display this help and exit\n"))
+        .concat(translate("      --version              output version information and exit\n"))
+        .concat(ancillaryInfo("split"))
+    return writeMessage(message, 1)
+}
+
+fn parseSize(raw: String) -> I64? {
+    if (raw.length == 0) { return none }
+    let mut i = 0
+    let mut val: I64 = 0 as I64
+    let maxV: I64 = 9223372036854775807 as I64
+    while (i < raw.length and raw.byteAt(i) >= 48 and raw.byteAt(i) <= 57) {
+        let d = (raw.byteAt(i) - 48) as I64
+        if (val > (maxV - d) / (10 as I64)) { return none }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    if (i == 0) { return none }
+    let mut mult: I64 = 1 as I64
+    if (i < raw.length) {
+        let suf = raw.substring(i, raw.length - i)
+        if (suf == "b") { mult = 512 as I64 }
+        else if (suf == "K" or suf == "KiB") { mult = 1024 as I64 }
+        else if (suf == "KB") { mult = 1000 as I64 }
+        else if (suf == "M" or suf == "MiB") { mult = 1048576 as I64 }
+        else if (suf == "MB") { mult = 1000000 as I64 }
+        else if (suf == "G" or suf == "GiB") { mult = 1073741824 as I64 }
+        else if (suf == "GB") { mult = 1000000000 as I64 }
+        else { return none }
+    }
+    if (val <= (0 as I64)) { return none }
+    if (val > maxV / mult) { return none }
+    return val * mult
+}
+
+fn formatSuffix(idx: I64, len: Int, mode: Int) -> String {
+    // mode: 0=alpha, 1=decimal, 2=hex
+    let alphabet = if (mode == 0) { "abcdefghijklmnopqrstuvwxyz" }
+                   else if (mode == 1) { "0123456789" }
+                   else { "0123456789abcdef" }
+    let base: I64 = alphabet.length as I64
+    let mut v = idx
+    let mut chars: Vec<Int> = []
+    let mut k = 0
+    while (k < len) {
+        let rem = (v % base) as Int
+        chars.push(alphabet.byteAt(rem))
+        v = v / base
+        k = k + 1
+    }
+    let mut out = Buffer.withCapacity(len)
+    let mut j = len - 1
+    while (j >= 0) {
+        out.push(chars[j] as U8)
+        j = j - 1
+    }
+    return out.toString()
+}
+
+fn writeChunkFile(name: String, data: Buffer, start: Int, count: Int, verbose: Bool) -> Bool {
+    if (verbose) {
+        let msg = formatOne(translate("creating file %s\n"), quoteArg(name))
+        if (!writeStdout(msg)) {
+            let _ = reportWriteError(1)
+            return false
+        }
+    }
+    setErrno(0)
+    let fd = open(name, openOutFlags(), 438)
+    if (fd < 0) {
+        emitErrnoError(name, currentErrno())
+        return false
+    }
+    let mut written = 0
+    while (written < count) {
+        let n = write(fd, data.address + ((start + written) as Usize), (count - written) as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(name, currentErrno())
+            let _ = close(fd)
+            return false
+        }
+        written = written + (n as Int)
+    }
+    if (close(fd) != 0) {
+        emitErrnoError(name, currentErrno())
+        return false
+    }
+    return true
+}
+
+fn readAllFd(fd: Int) -> Buffer {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
+    }
+    return raw
+}
+
 fn main() -> Int {
-    if (process.args.count < 2 or process.args.count > 4) {
-        eprintln("split: usage: split [-l LINES] FILE")
+    initializeLocale()
+    let argc = process.args.count
+    let mut suffixLen = 2
+    let mut suffixMode = 0 // 0=alpha, 1=decimal, 2=hex
+    let mut suffixStart: I64 = 0 as I64
+    let mut addSuffix = ""
+    let mut splitMode = 0 // 0=lines, 1=bytes, 2=chunks
+    let mut linesPer: I64 = 1000 as I64
+    let mut bytesPer: I64 = 0 as I64
+    let mut numChunks: I64 = 0 as I64
+    let mut elideEmpty = false
+    let mut sepByte = 10
+    let mut verbose = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("suffix-length")
+    longNames.push("additional-suffix")
+    longNames.push("bytes")
+    longNames.push("numeric-suffixes")
+    longNames.push("hex-suffixes")
+    longNames.push("elide-empty-files")
+    longNames.push("lines")
+    longNames.push("number")
+    longNames.push("separator")
+    longNames.push("verbose")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut posArgs: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 10) { return usage() }
+            if (idx == 11) {
+                return emitVersionWithStatus("split", "Torbjorn Granlund, Richard M. Stallman", 1)
+            }
+            if (idx == 5) {
+                elideEmpty = true
+                i = i + 1
+                continue
+            }
+            if (idx == 9) {
+                verbose = true
+                i = i + 1
+                continue
+            }
+            if (idx == 3 or idx == 4) {
+                suffixMode = if (idx == 3) { 1 } else { 2 }
+                suffixStart = 0 as I64
+                if (hasEq and eqVal.length > 0) {
+                    let parsed = eqVal.parseInt()
+                    if (parsed == none or expect(parsed) < 0) {
+                        emitError(formatOne(translate("invalid start value for numerical suffix: %s"), quoteArg(eqVal)))
+                        return 1
+                    }
+                    suffixStart = expect(parsed) as I64
+                }
+                i = i + 1
+                continue
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (idx == 0) {
+                let parsed = val.parseInt()
+                if (parsed == none or expect(parsed) <= 0) {
+                    emitError(formatOne(translate("invalid suffix length: %s"), quoteArg(val)))
+                    return 1
+                }
+                suffixLen = expect(parsed)
+            } else if (idx == 1) {
+                addSuffix = val
+            } else if (idx == 2) {
+                let parsed = parseSize(val)
+                if (parsed == none) {
+                    emitError(formatOne(translate("invalid number of bytes: %s"), quoteArg(val)))
+                    return 1
+                }
+                bytesPer = expect(parsed)
+                splitMode = 1
+            } else if (idx == 6) {
+                let parsed = parseSize(val)
+                if (parsed == none) {
+                    emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(val)))
+                    return 1
+                }
+                linesPer = expect(parsed)
+                splitMode = 0
+            } else if (idx == 7) {
+                let parsed = val.parseInt()
+                if (parsed == none or expect(parsed) <= 0) {
+                    emitError(formatOne(translate("invalid number of chunks: %s"), quoteArg(val)))
+                    return 1
+                }
+                numChunks = expect(parsed) as I64
+                splitMode = 2
+            } else if (idx == 8) {
+                if (val == "\\0") { sepByte = 0 }
+                else if (val.length == 1) { sepByte = val.byteAt(0) }
+                else {
+                    emitError(formatOne(translate("multi-character separator %s"), quoteArg(val)))
+                    return 1
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 100) {
+                    suffixMode = 1
+                    suffixStart = 0 as I64
+                } else if (ch == 120) {
+                    suffixMode = 2
+                    suffixStart = 0 as I64
+                } else if (ch == 101) {
+                    elideEmpty = true
+                } else if (ch == 97 or ch == 98 or ch == 108 or ch == 110 or ch == 116) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 97) {
+                        let parsed = val.parseInt()
+                        if (parsed == none or expect(parsed) <= 0) {
+                            emitError(formatOne(translate("invalid suffix length: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        suffixLen = expect(parsed)
+                    } else if (ch == 98) {
+                        let parsed = parseSize(val)
+                        if (parsed == none) {
+                            emitError(formatOne(translate("invalid number of bytes: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        bytesPer = expect(parsed)
+                        splitMode = 1
+                    } else if (ch == 108) {
+                        let parsed = parseSize(val)
+                        if (parsed == none) {
+                            emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        linesPer = expect(parsed)
+                        splitMode = 0
+                    } else if (ch == 110) {
+                        let parsed = val.parseInt()
+                        if (parsed == none or expect(parsed) <= 0) {
+                            emitError(formatOne(translate("invalid number of chunks: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        numChunks = expect(parsed) as I64
+                        splitMode = 2
+                    } else if (ch == 116) {
+                        if (val == "\\0") { sepByte = 0 }
+                        else if (val.length == 1) { sepByte = val.byteAt(0) }
+                        else {
+                            emitError(formatOne(translate("multi-character separator %s"), quoteArg(val)))
+                            return 1
+                        }
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    if (posArgs.length > 2) {
+        emitExtraOperand(posArgs[2].clone())
         return 1
     }
-    let mut linesPerFile = 1000
-    let mut path = process.args[1]
-    if (process.args.count == 4) {
-        if (!process.args[1].equals("-l")) {
-            eprintln("split: expected -l")
+    let inName = if (posArgs.length >= 1) { posArgs[0].clone() } else { "-" }
+    let prefix = if (posArgs.length >= 2) { posArgs[1].clone() } else { "x" }
+
+    let mut fd = 0
+    if (inName != "-") {
+        setErrno(0)
+        fd = open(inName, 0, 0)
+        if (fd < 0) {
+            emitErrnoError(inName, currentErrno())
             return 1
         }
-        let count = process.args[2].parseInt()
-        if (count == none) { return 1 }
-        linesPerFile = expect(count)
-        path = process.args[3]
     }
-    let text = readFile(path)
-    let lines = text.lines()
-    let mut fileIndex = 0
-    let mut offset = 0
-    while (offset < lines.length) {
-        let mut content = ""
-        let mut n = 0
-        while (n < linesPerFile and offset + n < lines.length) {
-            content = content.concat(lines[offset + n]).concat("\n")
-            n = n + 1
+    let data = readAllFd(fd)
+    if (inName != "-") { let _ = close(fd) }
+
+    let total = data.length
+    let mut fileIdx = suffixStart
+
+    if (splitMode == 1) { // bytes
+        let step = bytesPer as Int
+        let mut off = 0
+        while (off < total) {
+            let mut take = step
+            if (off + take > total) { take = total - off }
+            let name = prefix.concat(formatSuffix(fileIdx, suffixLen, suffixMode), addSuffix)
+            if (!writeChunkFile(name, data, off, take, verbose)) { return 1 }
+            fileIdx = fileIdx + (1 as I64)
+            off = off + take
         }
-        let first = strFromScalar(97 + (fileIndex / 26))
-        let second = strFromScalar(97 + (fileIndex % 26))
-        let suffix = first.concat(second)
-        if (!writeFile("x".concat(suffix), content)) { return 1 }
-        fileIndex = fileIndex + 1
-        offset = offset + n
+        return 0
+    }
+
+    if (splitMode == 2) { // chunks (-n N)
+        let n = numChunks as Int
+        let baseSz = total / n
+        let rem = total % n
+        let mut off = 0
+        let mut c = 0
+        while (c < n) {
+            let take = baseSz + (if (c < rem) { 1 } else { 0 })
+            if (take == 0 and elideEmpty) {
+                c = c + 1
+                continue
+            }
+            let name = prefix.concat(formatSuffix(fileIdx, suffixLen, suffixMode), addSuffix)
+            if (!writeChunkFile(name, data, off, take, verbose)) { return 1 }
+            fileIdx = fileIdx + (1 as I64)
+            off = off + take
+            c = c + 1
+        }
+        return 0
+    }
+
+    // lines mode
+    let mut start = 0
+    let mut lineCount: I64 = 0 as I64
+    let mut pos = 0
+    while (pos < total) {
+        if ((data.readU8(pos) as Int) == sepByte) {
+            lineCount = lineCount + (1 as I64)
+            if (lineCount == linesPer) {
+                let name = prefix.concat(formatSuffix(fileIdx, suffixLen, suffixMode), addSuffix)
+                if (!writeChunkFile(name, data, start, pos + 1 - start, verbose)) { return 1 }
+                fileIdx = fileIdx + (1 as I64)
+                start = pos + 1
+                lineCount = 0 as I64
+            }
+        }
+        pos = pos + 1
+    }
+    if (start < total) {
+        let name = prefix.concat(formatSuffix(fileIdx, suffixLen, suffixMode), addSuffix)
+        if (!writeChunkFile(name, data, start, total - start, verbose)) { return 1 }
     }
     return 0
 }

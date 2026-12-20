@@ -1,0 +1,6 @@
+// GNU coreutils vdir behavior. GPL-3.0-or-later.
+import core.ls_core
+
+fn main() -> Int {
+    return runLs("vdir", true)
+}

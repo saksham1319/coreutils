@@ -1,29 +1,783 @@
+// GNU coreutils sort behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
 import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn strtod(s: Usize, endptr: Usize) -> F64
+
+macos {
+    fn openOutFlags() -> Int { return 1 | 512 | 1024 }
+}
+linux {
+    fn openOutFlags() -> Int { return 1 | 64 | 512 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
+        .concat(translate("Write sorted concatenation of all FILE(s) to standard output.\n\n"))
+        .concat(translate("  -b, --ignore-leading-blanks  ignore leading blanks\n"))
+        .concat(translate("  -c, --check                  check for sorted input; do not sort\n"))
+        .concat(translate("  -d, --dictionary-order       consider only blanks and alphanumeric characters\n"))
+        .concat(translate("  -f, --ignore-case            fold lower case to upper case characters\n"))
+        .concat(translate("  -g, --general-numeric-sort   compare according to general numerical value\n"))
+        .concat(translate("  -i, --ignore-nonprinting     consider only printable characters\n"))
+        .concat(translate("  -k, --key=KEYDEF             sort via a key; KEYDEF gives location and type\n"))
+        .concat(translate("  -m, --merge                  merge already sorted files; do not sort\n"))
+        .concat(translate("  -n, --numeric-sort           compare according to string numerical value\n"))
+        .concat(translate("  -o, --output=FILE            write result to FILE instead of standard output\n"))
+        .concat(translate("  -r, --reverse                reverse the result of comparisons\n"))
+        .concat(translate("  -s, --stable                 stabilize sort by disabling last-resort comparison\n"))
+        .concat(translate("  -t, --field-separator=SEP    use SEP instead of non-blank to blank transition\n"))
+        .concat(translate("  -u, --unique                 with -c, check for strict ordering;\n                                 without -c, output only the first of an equal run\n"))
+        .concat(translate("  -V, --version-sort           natural sort of (version) numbers within text\n"))
+        .concat(translate("  -z, --zero-terminated        line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help                   display this help and exit\n"))
+        .concat(translate("      --version                output version information and exit\n"))
+        .concat(ancillaryInfo("sort"))
+    return writeMessage(message, 2)
+}
+
+struct KeySpec {
+    sField: Int // 1-based
+    sChar: Int  // 1-based, 0 = default
+    hasEnd: Bool
+    eField: Int // 1-based
+    eChar: Int  // 1-based, 0 = end of field
+    ignoreBlanksStart: Bool
+    ignoreBlanksEnd: Bool
+    dictOrder: Bool
+    ignoreCase: Bool
+    ignoreNonprint: Bool
+    numeric: Bool
+    generalNumeric: Bool
+    versionSort: Bool
+    reverse: Bool
+    hasMods: Bool
+}
+
+struct SortCfg {
+    ignoreBlanks: Bool
+    dictOrder: Bool
+    ignoreCase: Bool
+    ignoreNonprint: Bool
+    numeric: Bool
+    generalNumeric: Bool
+    versionSort: Bool
+    reverse: Bool
+    unique: Bool
+    stable: Bool
+    checkOnly: Bool
+    hasTab: Bool
+    tabByte: Int
+    eolByte: Int
+    hasOutput: Bool
+    outputFile: String
+    keys: Vec<KeySpec>
+}
+
+fn isBlank(b: Int) -> Bool { return b == 32 or b == 9 }
+fn isDigit(b: Int) -> Bool { return b >= 48 and b <= 57 }
+fn isAlnum(b: Int) -> Bool { return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) }
+fn isPrint(b: Int) -> Bool { return b >= 32 and b <= 126 }
+fn toUpper(b: Int) -> Int {
+    if (b >= 97 and b <= 122) { return b - 32 }
+    return b
+}
+
+fn sliceBuf(raw: Buffer, start: Int, count: Int) -> String {
+    let mut b = Buffer.withCapacity(count)
+    let mut i = 0
+    while (i < count) {
+        b.push(raw.readU8(start + i))
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn parseKeySpec(raw: String) -> KeySpec? {
+    let mut k = KeySpec {
+        sField: 0, sChar: 0, hasEnd: false, eField: 0, eChar: 0,
+        ignoreBlanksStart: false, ignoreBlanksEnd: false,
+        dictOrder: false, ignoreCase: false, ignoreNonprint: false,
+        numeric: false, generalNumeric: false, versionSort: false,
+        reverse: false, hasMods: false
+    }
+    let comma = raw.indexOf(",")
+    let startPart = if (comma < 0) { raw.clone() } else { raw.substring(0, comma) }
+    let endPart = if (comma < 0) { "" } else { raw.substring(comma + 1, raw.length - comma - 1) }
+
+    // Parse start field[.char][mods]
+    let mut i = 0
+    let mut sf = 0
+    while (i < startPart.length and isDigit(startPart.byteAt(i))) {
+        sf = sf * 10 + (startPart.byteAt(i) - 48)
+        i = i + 1
+    }
+    if (sf <= 0) { return none }
+    k.sField = sf
+    if (i < startPart.length and startPart.byteAt(i) == 46) {
+        i = i + 1
+        let mut sc = 0
+        while (i < startPart.length and isDigit(startPart.byteAt(i))) {
+            sc = sc * 10 + (startPart.byteAt(i) - 48)
+            i = i + 1
+        }
+        if (sc <= 0) { return none }
+        k.sChar = sc
+    }
+    while (i < startPart.length) {
+        let m = startPart.byteAt(i)
+        k.hasMods = true
+        if (m == 98) { k.ignoreBlanksStart = true }
+        else if (m == 100) { k.dictOrder = true }
+        else if (m == 102) { k.ignoreCase = true }
+        else if (m == 103) { k.generalNumeric = true }
+        else if (m == 105) { k.ignoreNonprint = true }
+        else if (m == 110) { k.numeric = true }
+        else if (m == 114) { k.reverse = true }
+        else if (m == 86) { k.versionSort = true }
+        else { return none }
+        i = i + 1
+    }
+
+    if (comma >= 0) {
+        k.hasEnd = true
+        let mut j = 0
+        let mut ef = 0
+        while (j < endPart.length and isDigit(endPart.byteAt(j))) {
+            ef = ef * 10 + (endPart.byteAt(j) - 48)
+            j = j + 1
+        }
+        if (ef <= 0) { return none }
+        k.eField = ef
+        if (j < endPart.length and endPart.byteAt(j) == 46) {
+            j = j + 1
+            let mut ec = 0
+            while (j < endPart.length and isDigit(endPart.byteAt(j))) {
+                ec = ec * 10 + (endPart.byteAt(j) - 48)
+                j = j + 1
+            }
+            k.eChar = ec
+        }
+        while (j < endPart.length) {
+            let m = endPart.byteAt(j)
+            k.hasMods = true
+            if (m == 98) { k.ignoreBlanksEnd = true }
+            else if (m == 100) { k.dictOrder = true }
+            else if (m == 102) { k.ignoreCase = true }
+            else if (m == 103) { k.generalNumeric = true }
+            else if (m == 105) { k.ignoreNonprint = true }
+            else if (m == 110) { k.numeric = true }
+            else if (m == 114) { k.reverse = true }
+            else if (m == 86) { k.versionSort = true }
+            else { return none }
+            j = j + 1
+        }
+    }
+    return k
+}
+
+fn findFieldStart(line: String, fieldNum: Int, hasTab: Bool, tabByte: Int) -> Int {
+    let len = line.length
+    if (fieldNum <= 1) { return 0 }
+    let mut cur = 1
+    let mut i = 0
+    if (hasTab) {
+        while (i < len and cur < fieldNum) {
+            if (line.byteAt(i) == tabByte) { cur = cur + 1 }
+            i = i + 1
+        }
+        if (cur < fieldNum) { return len }
+        return i
+    }
+    while (i < len and cur < fieldNum) {
+        while (i < len and isBlank(line.byteAt(i))) { i = i + 1 }
+        while (i < len and !isBlank(line.byteAt(i))) { i = i + 1 }
+        cur = cur + 1
+    }
+    return i
+}
+
+fn findFieldEnd(line: String, fieldNum: Int, hasTab: Bool, tabByte: Int) -> Int {
+    let len = line.length
+    let start = findFieldStart(line, fieldNum, hasTab, tabByte)
+    let mut i = start
+    if (hasTab) {
+        while (i < len and line.byteAt(i) != tabByte) { i = i + 1 }
+        return i
+    }
+    while (i < len and isBlank(line.byteAt(i))) { i = i + 1 }
+    while (i < len and !isBlank(line.byteAt(i))) { i = i + 1 }
+    return i
+}
+
+fn extractKey(line: String, k: KeySpec, cfg: SortCfg) -> String {
+    let len = line.length
+    let mut s = findFieldStart(line, k.sField, cfg.hasTab, cfg.tabByte)
+    let ibStart = if (k.hasMods) { k.ignoreBlanksStart } else { cfg.ignoreBlanks }
+    if (ibStart) {
+        while (s < len and isBlank(line.byteAt(s))) { s = s + 1 }
+    }
+    if (k.sChar > 1) { s = s + (k.sChar - 1) }
+    if (s > len) { s = len }
+    let mut e = len
+    if (k.hasEnd) {
+        if (k.eChar > 0) {
+            let efStart = findFieldStart(line, k.eField, cfg.hasTab, cfg.tabByte)
+            let mut base = efStart
+            if (k.ignoreBlanksEnd) {
+                while (base < len and isBlank(line.byteAt(base))) { base = base + 1 }
+            }
+            e = base + k.eChar
+        } else {
+            e = findFieldEnd(line, k.eField, cfg.hasTab, cfg.tabByte)
+        }
+        if (e > len) { e = len }
+    }
+    if (e <= s) { return "" }
+    return line.substring(s, e - s)
+}
+
+fn cmpText(a: String, b: String, dictOrder: Bool, ignoreNonprint: Bool, ignoreCase: Bool) -> Int {
+    let mut ia = 0
+    let mut ib = 0
+    let la = a.length
+    let lb = b.length
+    loop {
+        while (ia < la) {
+            let c = a.byteAt(ia)
+            if (dictOrder and !isBlank(c) and !isAlnum(c)) {
+                ia = ia + 1
+                continue
+            }
+            if (ignoreNonprint and !isPrint(c)) {
+                ia = ia + 1
+                continue
+            }
+            break
+        }
+        while (ib < lb) {
+            let c = b.byteAt(ib)
+            if (dictOrder and !isBlank(c) and !isAlnum(c)) {
+                ib = ib + 1
+                continue
+            }
+            if (ignoreNonprint and !isPrint(c)) {
+                ib = ib + 1
+                continue
+            }
+            break
+        }
+        if (ia >= la and ib >= lb) { return 0 }
+        if (ia >= la) { return -1 }
+        if (ib >= lb) { return 1 }
+        let mut ca = a.byteAt(ia)
+        let mut cb = b.byteAt(ib)
+        if (ignoreCase) {
+            ca = toUpper(ca)
+            cb = toUpper(cb)
+        }
+        if (ca < cb) { return -1 }
+        if (ca > cb) { return 1 }
+        ia = ia + 1
+        ib = ib + 1
+    }
+}
+
+fn parseLeadDouble(s: String) -> F64 {
+    let mut b = Buffer.withCapacity(s.length + 1)
+    let mut i = 0
+    while (i < s.length) {
+        b.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    let endBuf = Buffer.new(8)
+    let v = strtod(b.address, endBuf.address)
+    return v
+}
+
+fn cmpNumeric(a: String, b: String) -> Int {
+    let mut ia = 0
+    let mut ib = 0
+    while (ia < a.length and isBlank(a.byteAt(ia))) { ia = ia + 1 }
+    while (ib < b.length and isBlank(b.byteAt(ib))) { ib = ib + 1 }
+    let va = parseLeadDouble(a.substring(ia, a.length - ia))
+    let vb = parseLeadDouble(b.substring(ib, b.length - ib))
+    if (va < vb) { return -1 }
+    if (va > vb) { return 1 }
+    return 0
+}
+
+fn cmpVersion(a: String, b: String) -> Int {
+    let mut ia = 0
+    let mut ib = 0
+    let la = a.length
+    let lb = b.length
+    while (ia < la and ib < lb) {
+        let ca = a.byteAt(ia)
+        let cb = b.byteAt(ib)
+        if (isDigit(ca) and isDigit(cb)) {
+            let mut za = ia
+            while (za < la and a.byteAt(za) == 48) { za = za + 1 }
+            let mut zb = ib
+            while (zb < lb and b.byteAt(zb) == 48) { zb = zb + 1 }
+            let mut ea = za
+            while (ea < la and isDigit(a.byteAt(ea))) { ea = ea + 1 }
+            let mut eb = zb
+            while (eb < lb and isDigit(b.byteAt(eb))) { eb = eb + 1 }
+            let lenA = ea - za
+            let lenB = eb - zb
+            if (lenA < lenB) { return -1 }
+            if (lenA > lenB) { return 1 }
+            let mut k = 0
+            while (k < lenA) {
+                if (a.byteAt(za + k) < b.byteAt(zb + k)) { return -1 }
+                if (a.byteAt(za + k) > b.byteAt(zb + k)) { return 1 }
+                k = k + 1
+            }
+            ia = ea
+            ib = eb
+            continue
+        }
+        if (ca < cb) { return -1 }
+        if (ca > cb) { return 1 }
+        ia = ia + 1
+        ib = ib + 1
+    }
+    if (ia < la) { return 1 }
+    if (ib < lb) { return -1 }
+    return 0
+}
+
+fn cmpLines(a: String, b: String, cfg: SortCfg) -> Int {
+    if (cfg.keys.length > 0) {
+        let mut ki = 0
+        while (ki < cfg.keys.length) {
+            let k = cfg.keys[ki]
+            let ka = extractKey(a, k, cfg)
+            let kb = extractKey(b, k, cfg)
+            let useNum = if (k.hasMods) { k.numeric } else { cfg.numeric }
+            let useGen = if (k.hasMods) { k.generalNumeric } else { cfg.generalNumeric }
+            let useVer = if (k.hasMods) { k.versionSort } else { cfg.versionSort }
+            let useDict = if (k.hasMods) { k.dictOrder } else { cfg.dictOrder }
+            let useNp = if (k.hasMods) { k.ignoreNonprint } else { cfg.ignoreNonprint }
+            let useIc = if (k.hasMods) { k.ignoreCase } else { cfg.ignoreCase }
+            let useRev = if (k.hasMods) { k.reverse } else { cfg.reverse }
+            let mut c = 0
+            if (useNum or useGen) { c = cmpNumeric(ka, kb) }
+            else if (useVer) { c = cmpVersion(ka, kb) }
+            else { c = cmpText(ka, kb, useDict, useNp, useIc) }
+            if (c != 0) {
+                if (useRev) { return -c }
+                return c
+            }
+            ki = ki + 1
+        }
+        if (cfg.stable) { return 0 }
+        let last = cmpText(a, b, false, false, false)
+        if (cfg.reverse) { return -last }
+        return last
+    }
+    let mut sa = a
+    let mut sb = b
+    if (cfg.ignoreBlanks) {
+        let mut ia = 0
+        while (ia < a.length and isBlank(a.byteAt(ia))) { ia = ia + 1 }
+        sa = a.substring(ia, a.length - ia)
+        let mut ib = 0
+        while (ib < b.length and isBlank(b.byteAt(ib))) { ib = ib + 1 }
+        sb = b.substring(ib, b.length - ib)
+    }
+    let mut c = 0
+    if (cfg.numeric or cfg.generalNumeric) { c = cmpNumeric(sa, sb) }
+    else if (cfg.versionSort) { c = cmpVersion(sa, sb) }
+    else { c = cmpText(sa, sb, cfg.dictOrder, cfg.ignoreNonprint, cfg.ignoreCase) }
+    if (c == 0 and !cfg.stable) {
+        c = cmpText(a, b, false, false, false)
+    }
+    if (cfg.reverse) { return -c }
+    return c
+}
+
+fn cmpLinesKeyOnly(a: String, b: String, cfg: SortCfg) -> Int {
+    if (cfg.keys.length == 0) {
+        let mut sa = a
+        let mut sb = b
+        if (cfg.ignoreBlanks) {
+            let mut ia = 0
+            while (ia < a.length and isBlank(a.byteAt(ia))) { ia = ia + 1 }
+            sa = a.substring(ia, a.length - ia)
+            let mut ib = 0
+            while (ib < b.length and isBlank(b.byteAt(ib))) { ib = ib + 1 }
+            sb = b.substring(ib, b.length - ib)
+        }
+        if (cfg.numeric or cfg.generalNumeric) { return cmpNumeric(sa, sb) }
+        if (cfg.versionSort) { return cmpVersion(sa, sb) }
+        return cmpText(sa, sb, cfg.dictOrder, cfg.ignoreNonprint, cfg.ignoreCase)
+    }
+    let mut ki = 0
+    while (ki < cfg.keys.length) {
+        let k = cfg.keys[ki]
+        let ka = extractKey(a, k, cfg)
+        let kb = extractKey(b, k, cfg)
+        let useNum = if (k.hasMods) { k.numeric } else { cfg.numeric }
+        let useGen = if (k.hasMods) { k.generalNumeric } else { cfg.generalNumeric }
+        let useVer = if (k.hasMods) { k.versionSort } else { cfg.versionSort }
+        let useDict = if (k.hasMods) { k.dictOrder } else { cfg.dictOrder }
+        let useNp = if (k.hasMods) { k.ignoreNonprint } else { cfg.ignoreNonprint }
+        let useIc = if (k.hasMods) { k.ignoreCase } else { cfg.ignoreCase }
+        let useRev = if (k.hasMods) { k.reverse } else { cfg.reverse }
+        let mut c = 0
+        if (useNum or useGen) { c = cmpNumeric(ka, kb) }
+        else if (useVer) { c = cmpVersion(ka, kb) }
+        else { c = cmpText(ka, kb, useDict, useNp, useIc) }
+        if (c != 0) {
+            if (useRev) { return -c }
+            return c
+        }
+        ki = ki + 1
+    }
+    return 0
+}
+
+fn mergeSort(inout lines: Vec<String>, inout tmp: Vec<String>, lo: Int, hi: Int, cfg: SortCfg) {
+    if (hi - lo <= 1) { return }
+    let mid = lo + (hi - lo) / 2
+    mergeSort(lines, tmp, lo, mid, cfg)
+    mergeSort(lines, tmp, mid, hi, cfg)
+    let mut i = lo
+    let mut j = mid
+    let mut k = lo
+    while (i < mid and j < hi) {
+        if (cmpLines(lines[i].clone(), lines[j].clone(), cfg) <= 0) {
+            tmp[k] = lines[i].clone()
+            i = i + 1
+        } else {
+            tmp[k] = lines[j].clone()
+            j = j + 1
+        }
+        k = k + 1
+    }
+    while (i < mid) {
+        tmp[k] = lines[i].clone()
+        i = i + 1
+        k = k + 1
+    }
+    while (j < hi) {
+        tmp[k] = lines[j].clone()
+        j = j + 1
+        k = k + 1
+    }
+    let mut p = lo
+    while (p < hi) {
+        lines[p] = tmp[p].clone()
+        p = p + 1
+    }
+}
 
 fn main() -> Int {
-    let mut text = ""
-    let mut reverse = false
-    let mut unique = false
-    let mut index = 1
-    while (index < process.args.count and process.args[index].startsWith("-")) {
-        if (process.args[index].equals("-r")) { reverse = true }
-        if (process.args[index].equals("-u")) { unique = true }
-        index = index + 1
+    initializeLocale()
+    let argc = process.args.count
+    let mut cfg = SortCfg {
+        ignoreBlanks: false,
+        dictOrder: false,
+        ignoreCase: false,
+        ignoreNonprint: false,
+        numeric: false,
+        generalNumeric: false,
+        versionSort: false,
+        reverse: false,
+        unique: false,
+        stable: false,
+        checkOnly: false,
+        hasTab: false,
+        tabByte: 32,
+        eolByte: 10,
+        hasOutput: false,
+        outputFile: "",
+        keys: []
     }
-    if (process.args.count > index and process.args[index] != "-") { text = readFile(process.args[index]) }
-    else { text = readAll() }
-    let mut lines = text.lines()
-    lines.sort()
-    if (reverse) { lines.reverse() }
-    let mut previous = ""
-    let mut first = true
-    for line in lines {
-        if (!unique or first or line != previous) { println(line) }
-        previous = line
-        first = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("ignore-leading-blanks")
+    longNames.push("check")
+    longNames.push("dictionary-order")
+    longNames.push("ignore-case")
+    longNames.push("general-numeric-sort")
+    longNames.push("ignore-nonprinting")
+    longNames.push("key")
+    longNames.push("merge")
+    longNames.push("numeric-sort")
+    longNames.push("output")
+    longNames.push("reverse")
+    longNames.push("stable")
+    longNames.push("field-separator")
+    longNames.push("unique")
+    longNames.push("version-sort")
+    longNames.push("zero-terminated")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 2
+            }
+            if (idx == -2) { return 2 }
+            if (idx == 16) { return usage() }
+            if (idx == 17) {
+                return emitVersionWithStatus("sort", "Mike Haertel, Paul Eggert", 2)
+            }
+            if (idx == 0) { cfg.ignoreBlanks = true }
+            else if (idx == 1) { cfg.checkOnly = true }
+            else if (idx == 2) { cfg.dictOrder = true }
+            else if (idx == 3) { cfg.ignoreCase = true }
+            else if (idx == 4) { cfg.generalNumeric = true }
+            else if (idx == 5) { cfg.ignoreNonprint = true }
+            else if (idx == 7) { } // -m (stable sort covers merge cleanly)
+            else if (idx == 8) { cfg.numeric = true }
+            else if (idx == 10) { cfg.reverse = true }
+            else if (idx == 11) { cfg.stable = true }
+            else if (idx == 13) { cfg.unique = true }
+            else if (idx == 14) { cfg.versionSort = true }
+            else if (idx == 15) { cfg.eolByte = 0 }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 2
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 6) {
+                    let parsed = parseKeySpec(val)
+                    if let ks = parsed { cfg.keys.push(ks) }
+                    else {
+                        emitError(formatOne(translate("invalid key specification %s"), quoteArg(val)))
+                        return 2
+                    }
+                } else if (idx == 9) {
+                    cfg.hasOutput = true
+                    cfg.outputFile = val
+                } else if (idx == 12) {
+                    cfg.hasTab = true
+                    if (val == "\\0") { cfg.tabByte = 0 }
+                    else if (val.length == 1) { cfg.tabByte = val.byteAt(0) }
+                    else {
+                        emitError(formatOne(translate("multi-character tab %s"), quoteArg(val)))
+                        return 2
+                    }
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 98) { cfg.ignoreBlanks = true }
+                else if (ch == 99) { cfg.checkOnly = true }
+                else if (ch == 100) { cfg.dictOrder = true }
+                else if (ch == 102) { cfg.ignoreCase = true }
+                else if (ch == 103) { cfg.generalNumeric = true }
+                else if (ch == 105) { cfg.ignoreNonprint = true }
+                else if (ch == 109) { }
+                else if (ch == 110) { cfg.numeric = true }
+                else if (ch == 114) { cfg.reverse = true }
+                else if (ch == 115) { cfg.stable = true }
+                else if (ch == 117) { cfg.unique = true }
+                else if (ch == 86) { cfg.versionSort = true }
+                else if (ch == 122) { cfg.eolByte = 0 }
+                else if (ch == 107 or ch == 111 or ch == 116) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 2
+                    }
+                    if (ch == 107) {
+                        let parsed = parseKeySpec(val)
+                        if let ks = parsed { cfg.keys.push(ks) }
+                        else {
+                            emitError(formatOne(translate("invalid key specification %s"), quoteArg(val)))
+                            return 2
+                        }
+                    } else if (ch == 111) {
+                        cfg.hasOutput = true
+                        cfg.outputFile = val
+                    } else {
+                        cfg.hasTab = true
+                        if (val == "\\0") { cfg.tabByte = 0 }
+                        else if (val.length == 1) { cfg.tabByte = val.byteAt(0) }
+                        else {
+                            emitError(formatOne(translate("multi-character tab %s"), quoteArg(val)))
+                            return 2
+                        }
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 2
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        files.push("-")
+    }
+    let mut lines: Vec<String> = []
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    let mut fi = 0
+    while (fi < files.length) {
+        let name = files[fi].clone()
+        let mut fd = 0
+        if (name != "-") {
+            setErrno(0)
+            fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("cannot read: %s"), name), currentErrno())
+                return 2
+            }
+        }
+        raw = Buffer.withCapacity(4096)
+        loop {
+            let n = read(fd, chunk.address, 8192 as Usize)
+            if (n < 0) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(name, currentErrno())
+                if (name != "-") { let _ = close(fd) }
+                return 2
+            }
+            if (n == (0 as I64)) { break }
+            let mut k = 0
+            while (k < (n as Int)) {
+                raw.push(chunk.readU8(k))
+                k = k + 1
+            }
+        }
+        if (name != "-") { let _ = close(fd) }
+        let mut start = 0
+        let mut p = 0
+        while (p < raw.length) {
+            if ((raw.readU8(p) as Int) == cfg.eolByte) {
+                lines.push(sliceBuf(raw, start, p - start))
+                start = p + 1
+            }
+            p = p + 1
+        }
+        if (start < raw.length) {
+            lines.push(sliceBuf(raw, start, raw.length - start))
+        }
+        fi = fi + 1
+    }
+
+    if (cfg.checkOnly) {
+        let mut ci = 1
+        while (ci < lines.length) {
+            let c = cmpLines(lines[ci - 1].clone(), lines[ci].clone(), cfg)
+            let bad = if (cfg.unique) { c >= 0 } else { c > 0 }
+            if (bad) {
+                let srcName = files[0].clone()
+                emitError(formatThree("%s:%s: disorder: %s", srcName, (ci + 1).toString(), lines[ci].clone()))
+                return 1
+            }
+            ci = ci + 1
+        }
+        return 0
+    }
+
+    let mut tmp: Vec<String> = []
+    let mut ti = 0
+    while (ti < lines.length) {
+        tmp.push("")
+        ti = ti + 1
+    }
+    mergeSort(lines, tmp, 0, lines.length, cfg)
+
+    let mut out = Buffer.withCapacity(4096)
+    let mut li = 0
+    let mut hasPrev = false
+    let mut prev = ""
+    while (li < lines.length) {
+        let cur = lines[li].clone()
+        if (cfg.unique and hasPrev and cmpLinesKeyOnly(prev, cur, cfg) == 0) {
+            li = li + 1
+            continue
+        }
+        let mut k = 0
+        while (k < cur.length) {
+            out.push(cur.byteAt(k) as U8)
+            k = k + 1
+        }
+        out.push(cfg.eolByte as U8)
+        prev = cur
+        hasPrev = true
+        li = li + 1
+    }
+
+    if (cfg.hasOutput) {
+        setErrno(0)
+        let outFd = open(cfg.outputFile.clone(), openOutFlags(), 438)
+        if (outFd < 0) {
+            emitErrnoError(formatOne(translate("open failed: %s"), cfg.outputFile.clone()), currentErrno())
+            return 2
+        }
+        let mut written = 0
+        while (written < out.length) {
+            let w = write(outFd, out.address + (written as Usize), (out.length - written) as Usize)
+            if (w < 0) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(translate("write failed"), currentErrno())
+                let _ = close(outFd)
+                return 2
+            }
+            written = written + (w as Int)
+        }
+        let _ = close(outFd)
+        return 0
+    }
+
+    if (out.length > 0 and !writeStdoutBytes(out, out.length)) {
+        return reportWriteError(2)
     }
     return 0
 }

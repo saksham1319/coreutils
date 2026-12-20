@@ -1,26 +1,266 @@
-import std.io
-import std.fs
+// GNU coreutils expand behavior. GPL-3.0-or-later.
+import core.cli
+import core.expand_common
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Convert tabs in each FILE to spaces, writing to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -i, --initial\n         do not convert tabs after non blanks\n"))
+        .concat(translate("  -t, --tabs=N\n         have tabs N characters apart, not 8\n"))
+        .concat(emitTabListInfo())
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("expand"))
+    return writeMessage(message, 1)
+}
+
+struct ExpandState {
+    convert: Bool
+    column: I64
+    tabIndex: Int
+}
+
+fn expandFiles(files: Vec<String>, spec: TabSpec, convertEntireLine: Bool) -> Int {
+    let input = Buffer.new(65536)
+    let mut carry = Buffer.new(0)
+    let mut out = Buffer.withCapacity(65536)
+    let multi = isMultibyteLocale()
+    let mut mbState = Buffer.new(128)
+    let wide = Buffer.new(4)
+    let mut st = ExpandState { convert: true, column: 0 as I64, tabIndex: 0 }
+    let mut exitStatus = 0
+    let mut fileIdx = 0
+
+    while (fileIdx < files.length) {
+        let path = files[fileIdx].clone()
+        fileIdx = fileIdx + 1
+        let fd = openInputFd(path.clone())
+        if (fd < 0) {
+            exitStatus = 1
+            continue
+        }
+        let mut eof = false
+        loop {
+            if (eof == false) {
+                let n = readChunk(fd, input, path.clone())
+                if (n < (0 as I64)) {
+                    exitStatus = 1
+                    break
+                }
+                if (n == (0 as I64)) {
+                    eof = true
+                } else {
+                    carry.append(input.slice(0, n as Int))
+                }
+            }
+
+            let mut pos = 0
+            while (pos < carry.length) {
+                let mc = decodeMbChar(carry, pos, eof, multi, wide, mbState)
+                if (mc.needMore) { break }
+
+                let mut isTab = false
+                if (st.convert) {
+                    let isSep = isTabBlank(mc.ch)
+                    if (convertEntireLine == false and isSep == false) {
+                        st.convert = false
+                    }
+                    if (mc.ch == 9 and mc.len == 1) {
+                        isTab = true
+                        let tn = getNextTabColumn(spec, st.column, st.tabIndex)
+                        if (tn.overflow) {
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                        st.tabIndex = tn.tabIndex
+                        let mut c = st.column
+                        while (c < tn.column) {
+                            out.push(32 as U8)
+                            c = c + (1 as I64)
+                            if (out.length >= 65536) {
+                                if (flushOut(out, true) == false) {
+                                    if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                                    return 1
+                                }
+                            }
+                        }
+                        st.column = tn.column
+                    } else if (mc.ch == 8 and mc.len == 1) {
+                        if (st.column > (0 as I64)) { st.column = st.column - (1 as I64) }
+                        if (st.tabIndex > 0) { st.tabIndex = st.tabIndex - 1 }
+                    } else {
+                        let w = charDisplayWidth(mc.ch) as I64
+                        if (st.column > (9223372036854775807 as I64) - w) {
+                            emitError(translate("input line is too long"))
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                        st.column = st.column + w
+                    }
+                }
+
+                if (isTab == false) {
+                    let mut k = 0
+                    while (k < mc.len) {
+                        out.push(carry.readU8(pos + k))
+                        k = k + 1
+                    }
+                    if (out.length >= 65536) {
+                        if (flushOut(out, true) == false) {
+                            if (fd != 0) { let _ = closeInputFd(fd, path.clone()) }
+                            return 1
+                        }
+                    }
+                }
+
+                if (mc.ch == 10 and mc.len == 1) {
+                    st.convert = true
+                    st.column = 0 as I64
+                    st.tabIndex = 0
+                }
+                pos = pos + mc.len
+            }
+
+            if (pos > 0) {
+                if (pos == carry.length) {
+                    carry.clear()
+                } else {
+                    let rest = carry.slice(pos, carry.length - pos)
+                    carry.clear()
+                    carry.append(rest)
+                }
+            }
+            if (eof and carry.length == 0) { break }
+        }
+        if (closeInputFd(fd, path.clone()) == false) {
+            exitStatus = 1
+        }
+    }
+
+    if (flushOut(out, true) == false) { return 1 }
+    return exitStatus
+}
 
 fn main() -> Int {
-    let mut input = ""
-    if (process.args.count > 1 and process.args[1] != "-") { input = readFile(process.args[1]) }
-    else { input = readAll() }
-    let mut output = ""
-    for line in input.lines() {
-        let mut column = 0
-        for c in line.chars() {
-            if (c == '\t') {
-                let spaces = 8 - (column % 8)
-                output = output.concat(" ".repeat(spaces))
-                column = column + spaces
-            } else {
-                output = output.concat(c.toString())
-                column = column + 1
+    initializeLocale()
+    let args = process.args
+    let mut convertEntireLine = true
+    let mut spec = newTabSpec()
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("tabs")
+    longOpts.push("initial")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 2) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("expand", "David MacKenzie")
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                convertEntireLine = false
+                i = i + 1
+                continue
+            }
+            if (matched == 0) {
+                let mut tabsArg = ""
+                if (hasEq) {
+                    tabsArg = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    tabsArg = args[i].clone()
+                }
+                if (parseTabStops(spec, tabsArg) == false) { return 1 }
+                i = i + 1
+                continue
             }
         }
-        output = output.concat("\n")
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 105) {
+                convertEntireLine = false
+                j = j + 1
+            } else if (ch == 116) {
+                let mut tabsArg = ""
+                if (j + 1 < arg.length) {
+                    tabsArg = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("t")
+                        return 1
+                    }
+                    i = i + 1
+                    tabsArg = args[i].clone()
+                }
+                if (parseTabStops(spec, tabsArg) == false) { return 1 }
+                break
+            } else if (ch >= 48 and ch <= 57) {
+                let tabsArg = arg.substring(j, arg.length - j)
+                if (parseTabStops(spec, tabsArg) == false) { return 1 }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
     }
-    print(output)
-    return 0
+
+    if (finalizeTabStops(spec) == false) { return 1 }
+    if (files.length == 0) {
+        files.push("-")
+    }
+    return expandFiles(files, spec, convertEntireLine)
 }

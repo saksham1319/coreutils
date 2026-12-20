@@ -1,41 +1,720 @@
+// GNU coreutils tail behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let mut limit = 10
-    let mut index = 1
-    if (process.args.count > 1 and process.args[1].equals("-n")) {
-        if (process.args.count < 3) { return 1 }
-        let parsed = process.args[2].parseInt()
-        if (parsed == none) { return 1 }
-        limit = expect(parsed)
-        index = 3
-    }
-    let fileCount = process.args.count - index
-    if (fileCount > 0) {
-        let mut fileIndex = index
-        while (fileIndex < process.args.count) {
-            if (fileCount > 1) {
-                println("==> " + process.args[fileIndex] + " <==")
-            }
-            if (process.args[fileIndex] == "-") { printTail(readAll(), limit) }
-            else { printTail(readFile(process.args[fileIndex]), limit) }
-            fileIndex = fileIndex + 1
-        }
-        return 0
-    }
-    printTail(readAll(), limit)
-    return 0
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
+private extern fn kill(pid: Int, sig: Int) -> Int
+private extern fn nanosleep(req: Usize, rem: Usize) -> Int
+private extern fn strtod(text: Usize, endptr: Usize) -> F64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Print the last 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -c, --bytes=[+]NUM       output the last NUM bytes; or use -c +NUM to\n                           output starting with byte NUM of each file\n"))
+        .concat(translate("  -f, --follow[={name|descriptor}]\n                           output appended data as the file grows\n"))
+        .concat(translate("  -F                       same as --follow=name --retry\n"))
+        .concat(translate("  -n, --lines=[+]NUM       output the last NUM lines, instead of the last 10;\n                           or use -n +NUM to skip NUM-1 lines at the start\n"))
+        .concat(translate("      --pid=PID            with -f, terminate after process ID, PID dies\n"))
+        .concat(translate("  -q, --quiet, --silent    never output headers giving file names\n"))
+        .concat(translate("      --retry              keep trying to open a file if it is inaccessible\n"))
+        .concat(translate("  -s, --sleep-interval=N   with -f, sleep for approximately N seconds\n"))
+        .concat(translate("  -v, --verbose            always output headers giving file names\n"))
+        .concat(translate("  -z, --zero-terminated    line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("tail"))
+    return writeMessage(message, 1)
 }
 
-fn printTail(text: String, limit: Int) {
-    let lines = text.lines()
-    let mut start = 0
-    if (lines.length > limit) { start = lines.length - limit }
-    let mut i = start
-    while (i < lines.length) {
-        println(lines[i])
+fn tailMaxU64() -> U64 { return 9223372036854775807 as U64 }
+
+struct TailNum {
+    ok: Bool
+    value: U64
+    fromStart: Bool
+}
+
+fn parseTailNum(raw: String, allowSign: Bool) -> TailNum {
+    let mut i = 0
+    while (i < raw.length and (raw.byteAt(i) == 32 or raw.byteAt(i) == 9)) { i = i + 1 }
+    if (i >= raw.length) { return TailNum { ok: false, value: 0 as U64, fromStart: false } }
+    let mut fromStart = false
+    if (allowSign) {
+        if (raw.byteAt(i) == 43) {
+            fromStart = true
+            i = i + 1
+        } else if (raw.byteAt(i) == 45) {
+            i = i + 1
+        }
+    }
+    if (i >= raw.length or raw.byteAt(i) < 48 or raw.byteAt(i) > 57) {
+        return TailNum { ok: false, value: 0 as U64, fromStart: false }
+    }
+    let mut val: U64 = 0 as U64
+    let mut overflow = false
+    let limit = tailMaxU64()
+    while (i < raw.length) {
+        let ch = raw.byteAt(i)
+        if (ch < 48 or ch > 57) { break }
+        let d = (ch - 48) as U64
+        if (overflow or val > (limit - d) / (10 as U64)) { overflow = true }
+        else { val = val * (10 as U64) + d }
         i = i + 1
     }
+    if (i < raw.length) {
+        let sfx = raw.substring(i, raw.length - i)
+        let mut base: U64 = 1024 as U64
+        let mut exp = 0
+        if (sfx == "b") {
+            base = 512 as U64
+            exp = 1
+        } else {
+            let f = sfx.byteAt(0)
+            if (f == 107 or f == 75) { exp = 1 }
+            else if (f == 109 or f == 77) { exp = 2 }
+            else if (f == 103 or f == 71) { exp = 3 }
+            else if (f == 116 or f == 84) { exp = 4 }
+            else if (f == 112 or f == 80) { exp = 5 }
+            else if (f == 101 or f == 69) { exp = 6 }
+            else if (f == 122 or f == 90 or f == 121 or f == 89 or f == 114 or f == 82 or f == 113 or f == 81) {
+                overflow = true
+                exp = 1
+            } else {
+                return TailNum { ok: false, value: 0 as U64, fromStart: false }
+            }
+            if (sfx.length == 1) { base = 1024 as U64 }
+            else if (sfx.length == 2 and sfx.byteAt(1) == 66) { base = 1000 as U64 }
+            else if (sfx.length == 3 and sfx.byteAt(1) == 105 and sfx.byteAt(2) == 66) { base = 1024 as U64 }
+            else { return TailNum { ok: false, value: 0 as U64, fromStart: false } }
+        }
+        if (overflow == false) {
+            let mut k = 0
+            while (k < exp) {
+                if (val > limit / base) {
+                    overflow = true
+                    break
+                }
+                val = val * base
+                k = k + 1
+            }
+        }
+    }
+    if (overflow) { return TailNum { ok: true, value: limit, fromStart: fromStart } }
+    return TailNum { ok: true, value: val, fromStart: fromStart }
+}
+
+fn parseSleepSec(text: String) -> F64? {
+    if (text.length == 0) { return none }
+    let mut tbuf = Buffer.withCapacity(text.length + 1)
+    let mut i = 0
+    while (i < text.length) {
+        tbuf.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+    tbuf.push(0 as U8)
+    let endBuf = Buffer.new(8)
+    let val = strtod(tbuf.address, endBuf.address)
+    let endAddr = endBuf.readU64LE(0) as Usize
+    if (endAddr == tbuf.address or endAddr != tbuf.address + (text.length as Usize)) { return none }
+    if (val != val or val < 0.0) { return none }
+    return val
+}
+
+fn sleepSeconds(sec: F64) {
+    let whole = sec as I64
+    let frac = sec - (whole as F64)
+    let nanos = (frac * 1000000000.0) as I64
+    let mut req = Buffer.new(16)
+    req.writeI64LE(0, whole)
+    req.writeI64LE(8, nanos)
+    let _ = nanosleep(req.address, 0 as Usize)
+}
+
+struct TailHeader {
+    first: Bool
+}
+
+fn writeTailHeader(name: String, inout hs: TailHeader) -> Bool {
+    let mut prefix = ""
+    if (hs.first == false) { prefix = "\n" }
+    hs.first = false
+    if (writeStdout(prefix.concat("==> ", quotefArg(name), " <==\n")) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn dumpRemainder(fd: Int, path: String) -> Bool {
+    let buf = Buffer.new(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        if (writeStdoutBytes(buf, n as Int) == false) {
+            reportWriteError(1)
+            return false
+        }
+    }
+    return true
+}
+
+fn tailBytesFromStart(fd: Int, path: String, startOneBased: U64) -> Bool {
+    let mut skip: U64 = 0 as U64
+    if (startOneBased > (1 as U64)) { skip = startOneBased - (1 as U64) }
+    let buf = Buffer.new(65536)
+    while (skip > (0 as U64)) {
+        let mut want: Usize = 65536 as Usize
+        if (skip < (65536 as U64)) { want = skip as Usize }
+        setErrno(0)
+        let n = read(fd, buf.address, want)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { return true }
+        skip = skip - (n as U64)
+    }
+    return dumpRemainder(fd, path)
+}
+
+fn tailLinesFromStart(fd: Int, path: String, startOneBased: U64, eol: U8) -> Bool {
+    if (startOneBased <= (1 as U64)) {
+        return dumpRemainder(fd, path)
+    }
+    let mut skip = startOneBased - (1 as U64)
+    let buf = Buffer.new(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { return true }
+        let count = n as Int
+        let mut i = 0
+        while (i < count) {
+            if (buf.readU8(i) == eol) {
+                skip = skip - (1 as U64)
+                if (skip == (0 as U64)) {
+                    let tailLen = count - (i + 1)
+                    if (tailLen > 0) {
+                        if (writeStdoutBytes(buf.slice(i + 1, tailLen), tailLen) == false) {
+                            reportWriteError(1)
+                            return false
+                        }
+                    }
+                    return dumpRemainder(fd, path)
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+fn tailLastBytes(fd: Int, path: String, nBytes: U64) -> Bool {
+    if (nBytes == (0 as U64)) { return true }
+    let chunk = Buffer.new(65536)
+    let mut data = Buffer.withCapacity(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    if ((data.length as U64) <= nBytes) {
+        if (data.length > 0 and writeStdoutBytes(data, data.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        return true
+    }
+    let start = data.length - (nBytes as Int)
+    let slice = data.slice(start, nBytes as Int)
+    if (writeStdoutBytes(slice, nBytes as Int) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn tailLastLines(fd: Int, path: String, nLines: U64, eol: U8) -> Bool {
+    if (nLines == (0 as U64)) { return true }
+    let chunk = Buffer.new(65536)
+    let mut data = Buffer.withCapacity(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    if (data.length == 0) { return true }
+    let mut pos = data.length
+    let mut rem = nLines
+    // Skip trailing newline so we count lines, not empty trailing segment.
+    if (data.readU8(pos - 1) == eol) {
+        pos = pos - 1
+    }
+    while (pos > 0 and rem > (0 as U64)) {
+        if (data.readU8(pos - 1) == eol) {
+            rem = rem - (1 as U64)
+            if (rem == (0 as U64)) { break }
+        }
+        pos = pos - 1
+    }
+    let len = data.length - pos
+    if (len > 0) {
+        let slice = data.slice(pos, len)
+        if (writeStdoutBytes(slice, len) == false) {
+            reportWriteError(1)
+            return false
+        }
+    }
+    return true
+}
+
+struct FollowSpec {
+    path: String
+    display: String
+    isStdin: Bool
+    fd: Int
+    dev: U64
+    ino: U64
+    pos: I64
+}
+
+fn strictPosix2Tail() -> Bool {
+    let mut ver: I64 = 200809 as I64
+    macos { ver = 200112 as I64 }
+    if let env = process.env("_POSIX2_VERSION") {
+        let r = parseTailNum(env, false)
+        if (r.ok) { ver = r.value as I64 }
+    }
+    return ver >= (200112 as I64) and ver < (200809 as I64)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut headerMode = 0 // 0=multiple, 1=always, 2=never
+    let mut countLines = true
+    let mut fromStart = false
+    let mut nUnits: U64 = 10 as U64
+    let mut eol: U8 = 10 as U8
+    let mut followMode = 0 // 0=none, 1=descriptor, 2=name
+    let mut retry = false
+    let mut sleepSec = 1.0
+    let mut pids: Vec<Int> = []
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    // Obsolete syntax: tail [+|-]NUM[bcklmqf]* as argv[1]
+    if (args.count > 1) {
+        let first = args[1].clone()
+        if (first.length >= 2 and (first.byteAt(0) == 45 or (first.byteAt(0) == 43 and strictPosix2Tail() == false)) and first.byteAt(1) >= 48 and first.byteAt(1) <= 57) {
+            let mut p = 1
+            let isPlus = first.byteAt(0) == 43
+            while (p < first.length and first.byteAt(p) >= 48 and first.byteAt(p) <= 57) { p = p + 1 }
+            let digits = first.substring(1, p - 1)
+            let mut mult = ""
+            while (p < first.length) {
+                let ch = first.byteAt(p)
+                if (ch == 99) {
+                    countLines = false
+                    mult = ""
+                } else if (ch == 98) {
+                    countLines = false
+                    mult = "b"
+                } else if (ch == 107) {
+                    countLines = false
+                    mult = "k"
+                } else if (ch == 109) {
+                    countLines = false
+                    mult = "m"
+                } else if (ch == 108) {
+                    countLines = true
+                } else if (ch == 102) {
+                    followMode = 1
+                } else if (ch == 113) {
+                    headerMode = 2
+                } else if (ch == 118) {
+                    headerMode = 1
+                } else {
+                    emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(first)))
+                    return 1
+                }
+                p = p + 1
+            }
+            let r = parseTailNum(digits.concat(mult), false)
+            if (r.ok == false) {
+                if (countLines) {
+                    emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(digits)))
+                } else {
+                    emitError(formatOne(translate("invalid number of bytes: %s"), quoteArg(digits)))
+                }
+                return 1
+            }
+            nUnits = r.value
+            fromStart = isPlus
+            i = 2
+        }
+    }
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("bytes")
+    longOpts.push("follow")
+    longOpts.push("lines")
+    longOpts.push("pid")
+    longOpts.push("quiet")
+    longOpts.push("retry")
+    longOpts.push("silent")
+    longOpts.push("sleep-interval")
+    longOpts.push("verbose")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 10) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 11) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("tail", "Paul Rubin, David MacKenzie, Ian Lance Taylor, and Jim Meyering")
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    if ("descriptor".startsWith(val) and val.length > 0) {
+                        followMode = 1
+                    } else if ("name".startsWith(val) and val.length > 0) {
+                        followMode = 2
+                    } else {
+                        emitError(formatTwo(translate("invalid argument %s for %s"), quoteArg(val), quoteArg("--follow")))
+                        eprintln(translate("Valid arguments are:\n  - 'descriptor'\n  - 'name'"))
+                        tryHelp()
+                        return 1
+                    }
+                } else {
+                    followMode = 1
+                }
+            } else if (matched == 4 or matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                headerMode = 2
+            } else if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                retry = true
+            } else if (matched == 8) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                headerMode = 1
+            } else if (matched == 9) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                eol = 0 as U8
+            } else {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 0 or matched == 2) {
+                    countLines = matched == 2
+                    let r = parseTailNum(sval.clone(), true)
+                    if (r.ok == false) {
+                        if (countLines) {
+                            emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(sval)))
+                        } else {
+                            emitError(formatOne(translate("invalid number of bytes: %s"), quoteArg(sval)))
+                        }
+                        return 1
+                    }
+                    nUnits = r.value
+                    fromStart = r.fromStart
+                } else if (matched == 3) {
+                    let r = parseTailNum(sval.clone(), false)
+                    if (r.ok == false or r.value > (2147483647 as U64)) {
+                        emitError(formatOne(translate("invalid PID: %s"), quoteArg(sval)))
+                        return 1
+                    }
+                    pids.push(r.value as Int)
+                } else if (matched == 7) {
+                    if let parsed = parseSleepSec(sval.clone()) {
+                        sleepSec = parsed
+                    } else {
+                        emitError(formatOne(translate("invalid number of seconds: %s"), quoteArg(sval)))
+                        return 1
+                    }
+                }
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 102) { followMode = 1 }
+            else if (ch == 70) {
+                followMode = 2
+                retry = true
+            } else if (ch == 113) { headerMode = 2 }
+            else if (ch == 118) { headerMode = 1 }
+            else if (ch == 122) { eol = 0 as U8 }
+            else if (ch == 99 or ch == 110 or ch == 115) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 115) {
+                    if let parsed = parseSleepSec(sval.clone()) {
+                        sleepSec = parsed
+                    } else {
+                        emitError(formatOne(translate("invalid number of seconds: %s"), quoteArg(sval)))
+                        return 1
+                    }
+                } else {
+                    countLines = ch == 110
+                    let r = parseTailNum(sval.clone(), true)
+                    if (r.ok == false) {
+                        if (countLines) {
+                            emitError(formatOne(translate("invalid number of lines: %s"), quoteArg(sval)))
+                        } else {
+                            emitError(formatOne(translate("invalid number of bytes: %s"), quoteArg(sval)))
+                        }
+                        return 1
+                    }
+                    nUnits = r.value
+                    fromStart = r.fromStart
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (files.length == 0) { files.push("-") }
+    let printHeaders = headerMode == 1 or (headerMode == 0 and files.length > 1)
+    let mut hs = TailHeader { first: true }
+    let mut ok = true
+    let mut specs: Vec<FollowSpec> = []
+    let mut fi = 0
+
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut display = path.clone()
+        let mut fd = 0
+        if (isStdin) {
+            display = translate("standard input")
+        } else {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(path)), currentErrno())
+                ok = false
+                if (followMode > 0 and retry) {
+                    specs.push(FollowSpec {
+                        path: path,
+                        display: display,
+                        isStdin: false,
+                        fd: -1,
+                        dev: 0 as U64,
+                        ino: 0 as U64,
+                        pos: 0 as I64
+                    })
+                }
+                continue
+            }
+        }
+
+        if (printHeaders) {
+            if (writeTailHeader(display.clone(), hs) == false) {
+                if (isStdin == false) { close(fd) }
+                return 1
+            }
+        }
+
+        let mut fileOk = false
+        if (fromStart) {
+            if (countLines) { fileOk = tailLinesFromStart(fd, display.clone(), nUnits, eol) }
+            else { fileOk = tailBytesFromStart(fd, display.clone(), nUnits) }
+        } else {
+            if (countLines) { fileOk = tailLastLines(fd, display.clone(), nUnits, eol) }
+            else { fileOk = tailLastBytes(fd, display.clone(), nUnits) }
+        }
+        if (fileOk == false) { ok = false }
+
+        if (followMode > 0) {
+            let st = statFile(path.clone())
+            let curPos = lseek(fd, 0 as I64, 1)
+            specs.push(FollowSpec {
+                path: path,
+                display: display,
+                isStdin: isStdin,
+                fd: fd,
+                dev: st.dev,
+                ino: st.ino,
+                pos: if (curPos < (0 as I64)) { 0 as I64 } else { curPos }
+            })
+        } else if (isStdin == false) {
+            setErrno(0)
+            if (close(fd) != 0) {
+                emitErrnoError(formatOne(translate("failed to close %s"), quoteArg(path)), currentErrno())
+                ok = false
+            }
+        }
+    }
+
+    if (followMode > 0 and specs.length > 0) {
+        let mut lastPrinted = -1
+        if (specs.length == 1) { lastPrinted = 0 }
+        let buf = Buffer.new(65536)
+        loop {
+            let mut anyAlive = false
+            if (pids.length == 0) {
+                anyAlive = true
+            } else {
+                let mut pi = 0
+                while (pi < pids.length) {
+                    if (kill(pids[pi], 0) == 0 or currentErrno() == 1) {
+                        anyAlive = true
+                        break
+                    }
+                    pi = pi + 1
+                }
+            }
+            if (anyAlive == false) { break }
+
+            let mut si = 0
+            while (si < specs.length) {
+                if (followMode == 2 and specs[si].isStdin == false) {
+                    let st = statFile(specs[si].path.clone())
+                    if (st.ok == false) {
+                        if (specs[si].fd >= 0) {
+                            close(specs[si].fd)
+                            specs[si].fd = -1
+                        }
+                    } else if (specs[si].fd < 0 or st.dev != specs[si].dev or st.ino != specs[si].ino) {
+                        let newFd = open(specs[si].path.clone(), 0)
+                        if (newFd >= 0) {
+                            if (specs[si].fd >= 0) { close(specs[si].fd) }
+                            specs[si].fd = newFd
+                            specs[si].dev = st.dev
+                            specs[si].ino = st.ino
+                            specs[si].pos = 0 as I64
+                        }
+                    } else if (st.size < specs[si].pos) {
+                        let _ = lseek(specs[si].fd, 0 as I64, 0)
+                        specs[si].pos = 0 as I64
+                    }
+                }
+                if (specs[si].fd >= 0) {
+                    loop {
+                        let n = read(specs[si].fd, buf.address, 65536)
+                        if (n <= (0 as I64)) { break }
+                        if (printHeaders and si != lastPrinted) {
+                            let _ = writeTailHeader(specs[si].display.clone(), hs)
+                            lastPrinted = si
+                        }
+                        if (writeStdoutBytes(buf, n as Int) == false) {
+                            reportWriteError(1)
+                            return 1
+                        }
+                        specs[si].pos = specs[si].pos + n
+                    }
+                }
+                si = si + 1
+            }
+            sleepSeconds(sleepSec)
+        }
+    }
+
+    if (ok) { return 0 }
+    return 1
 }

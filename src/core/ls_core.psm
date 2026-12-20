@@ -1,0 +1,555 @@
+// Shared GNU coreutils ls / dir / vdir implementation. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.identity
+import core.timeutil
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+private extern fn opendir(path: String borrow) -> Usize
+private extern fn readdir(dirp: Usize) -> Usize
+private extern fn closedir(dirp: Usize) -> Int
+
+macos {
+    fn direntNameOff() -> Usize { return 21 as Usize }
+}
+linux {
+    fn direntNameOff() -> Usize { return 19 as Usize }
+}
+
+fn readCName(addr: Usize) -> String {
+    let mut out = Buffer.withCapacity(64)
+    let mut i: Usize = 0 as Usize
+    loop {
+        let b = loadU8(addr + i)
+        if (b == (0 as U8)) { break }
+        out.push(b)
+        i = i + (1 as Usize)
+    }
+    return out.toString()
+}
+
+fn listAllEntries(path: String) -> Vec<String>? {
+    setErrno(0)
+    let dirp = opendir(path)
+    if (dirp == (0 as Usize)) { return none }
+    let mut entries: Vec<String> = []
+    let off = direntNameOff()
+    loop {
+        let ent = readdir(dirp)
+        if (ent == (0 as Usize)) { break }
+        entries.push(readCName(ent + off))
+    }
+    let _ = closedir(dirp)
+    return entries
+}
+
+fn readSymlinkTarget(path: String) -> String {
+    let buf = Buffer.new(4096)
+    let n = readlink(path, buf.address, 4095 as Usize)
+    if (n <= (0 as I64)) { return "" }
+    let mut out = Buffer.withCapacity(n as Int)
+    let mut i = 0
+    while (i < (n as Int)) {
+        out.push(buf.readU8(i))
+        i = i + 1
+    }
+    return out.toString()
+}
+
+struct LsEntry {
+    name: String
+    fullPath: String
+    st: FullStat
+}
+
+struct LsCfg {
+    prog: String
+    showAll: Bool
+    almostAll: Bool
+    dirOnly: Bool
+    classify: Bool
+    human: Bool
+    showInode: Bool
+    longFormat: Bool
+    numericId: Bool
+    omitGroup: Bool
+    omitOwner: Bool
+    reverse: Bool
+    recursive: Bool
+    showBlocks: Bool
+    sortMode: Int // 0=name, 1=size, 2=time, 3=none
+    deref: Bool
+    status: Int
+}
+
+fn fileTypeChar(mode: Int) -> String {
+    let t = mode & 61440
+    if (t == 32768) { return "-" }
+    if (t == 16384) { return "d" }
+    if (t == 40960) { return "l" }
+    if (t == 8192) { return "c" }
+    if (t == 24576) { return "b" }
+    if (t == 4096) { return "p" }
+    if (t == 49152) { return "s" }
+    return "?"
+}
+
+fn classifySuffix(mode: Int) -> String {
+    if (isDirMode(mode)) { return "/" }
+    if (isSymlinkMode(mode)) { return "@" }
+    if (isFifoMode(mode)) { return "|" }
+    if (isSockMode(mode)) { return "=" }
+    if (isRegMode(mode) and (mode & 73) != 0) { return "*" }
+    return ""
+}
+
+fn formatHumanSize(bytes: I64) -> String {
+    if (bytes < (1024 as I64)) { return bytes.toString() }
+    let units = ["", "K", "M", "G", "T", "P"]
+    let mut val = bytes as F64
+    let mut u = 0
+    while (val >= 1024.0 and u < 5) {
+        val = val / 1024.0
+        u = u + 1
+    }
+    let buf = Buffer.new(32)
+    let fmt = if (val < 9.95) { "%.1f" } else { "%.0f" }
+    let _ = snprintf(buf.address, 31 as Usize, fmt, val)
+    let mut out = Buffer.withCapacity(16)
+    let mut i = 0
+    while (i < 31 and buf.readU8(i) != (0 as U8)) {
+        out.push(buf.readU8(i))
+        i = i + 1
+    }
+    return out.toString().concat(units[u])
+}
+
+fn padLeft(s: String, w: Int) -> String {
+    let mut pad = w - s.length
+    let mut out = ""
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out.concat(s)
+}
+
+fn padRight(s: String, w: Int) -> String {
+    let mut pad = w - s.length
+    let mut out = s
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out
+}
+
+fn cmpStr(a: String, b: String) -> Int {
+    let minLen = if (a.length < b.length) { a.length } else { b.length }
+    let mut i = 0
+    while (i < minLen) {
+        if (a.byteAt(i) < b.byteAt(i)) { return -1 }
+        if (a.byteAt(i) > b.byteAt(i)) { return 1 }
+        i = i + 1
+    }
+    if (a.length < b.length) { return -1 }
+    if (a.length > b.length) { return 1 }
+    return 0
+}
+
+fn cmpEntry(a: LsEntry, b: LsEntry, cfg: LsCfg) -> Int {
+    let mut c = 0
+    if (cfg.sortMode == 1) { // size desc
+        if (a.st.size > b.st.size) { c = -1 }
+        else if (a.st.size < b.st.size) { c = 1 }
+        else { c = cmpStr(a.name.clone(), b.name.clone()) }
+    } else if (cfg.sortMode == 2) { // mtime desc
+        let t = compareTimespec(b.st.mtimeSec, b.st.mtimeNsec, a.st.mtimeSec, a.st.mtimeNsec)
+        if (t != 0) { c = t }
+        else { c = cmpStr(a.name.clone(), b.name.clone()) }
+    } else {
+        c = cmpStr(a.name.clone(), b.name.clone())
+    }
+    if (cfg.reverse) { return -c }
+    return c
+}
+
+fn sortEntries(inout items: Vec<LsEntry>, cfg: LsCfg) {
+    if (cfg.sortMode == 3 or items.length <= 1) { return }
+    let mut i = 1
+    while (i < items.length) {
+        let mut j = i
+        while (j > 0) {
+            let a = LsEntry { name: items[j - 1].name.clone(), fullPath: items[j - 1].fullPath.clone(), st: items[j - 1].st }
+            let b = LsEntry { name: items[j].name.clone(), fullPath: items[j].fullPath.clone(), st: items[j].st }
+            if (cmpEntry(a, b, cfg) <= 0) { break }
+            let tmp = LsEntry { name: items[j - 1].name.clone(), fullPath: items[j - 1].fullPath.clone(), st: items[j - 1].st }
+            items[j - 1] = LsEntry { name: items[j].name.clone(), fullPath: items[j].fullPath.clone(), st: items[j].st }
+            items[j] = tmp
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn ownerLabel(uid: U32, numeric: Bool) -> String {
+    if (!numeric) {
+        let info = lookupUserByUid(uid)
+        if (info.found) { return info.name }
+    }
+    return (uid as Int).toString()
+}
+
+fn groupLabel(gid: U32, numeric: Bool) -> String {
+    if (!numeric) {
+        let g = lookupGroupName(gid)
+        if let name = g { return name }
+    }
+    return (gid as Int).toString()
+}
+
+fn formatLongTime(sec: I64) -> String {
+    let now = currentTimespec().sec
+    let diff = now - sec
+    let sixMonths: I64 = 15778476 as I64
+    if (diff > sixMonths or diff < -sixMonths) {
+        return formatEpoch(sec, 0 as I64, "%b %e  %Y", false)
+    }
+    return formatEpoch(sec, 0 as I64, "%b %e %H:%M", false)
+}
+
+fn printEntries(items: Vec<LsEntry>, showTotal: Bool, cfg: LsCfg) {
+    if (cfg.longFormat) {
+        let mut totalBlocks: I64 = 0 as I64
+        let mut wIno = 0
+        let mut wBlk = 0
+        let mut wLink = 0
+        let mut wOwn = 0
+        let mut wGrp = 0
+        let mut wSize = 0
+        let mut i = 0
+        while (i < items.length) {
+            let e = items[i]
+            totalBlocks = totalBlocks + (e.st.blocks + (1 as I64)) / (2 as I64)
+            let inoS = e.st.ino.toString()
+            if (inoS.length > wIno) { wIno = inoS.length }
+            let blkS = ((e.st.blocks + (1 as I64)) / (2 as I64)).toString()
+            if (blkS.length > wBlk) { wBlk = blkS.length }
+            let lnkS = e.st.nlink.toString()
+            if (lnkS.length > wLink) { wLink = lnkS.length }
+            let ownS = ownerLabel(e.st.uid, cfg.numericId)
+            if (ownS.length > wOwn) { wOwn = ownS.length }
+            let grpS = groupLabel(e.st.gid, cfg.numericId)
+            if (grpS.length > wGrp) { wGrp = grpS.length }
+            let szS = if (cfg.human) { formatHumanSize(e.st.size) } else { e.st.size.toString() }
+            if (szS.length > wSize) { wSize = szS.length }
+            i = i + 1
+        }
+        if (showTotal) {
+            let _ = writeStdout("total ".concat(totalBlocks.toString(), "\n"))
+        }
+        i = 0
+        while (i < items.length) {
+            let e = items[i]
+            let mut line = ""
+            if (cfg.showInode) {
+                line = line.concat(padLeft(e.st.ino.toString(), wIno), " ")
+            }
+            if (cfg.showBlocks) {
+                let blkS = ((e.st.blocks + (1 as I64)) / (2 as I64)).toString()
+                line = line.concat(padLeft(blkS, wBlk), " ")
+            }
+            line = line.concat(fileTypeChar(e.st.mode), formatPerm9(e.st.mode))
+            line = line.concat(" ", padLeft(e.st.nlink.toString(), wLink))
+            if (!cfg.omitOwner) {
+                line = line.concat(" ", padRight(ownerLabel(e.st.uid, cfg.numericId), wOwn))
+            }
+            if (!cfg.omitGroup) {
+                line = line.concat(" ", padRight(groupLabel(e.st.gid, cfg.numericId), wGrp))
+            }
+            let szS = if (cfg.human) { formatHumanSize(e.st.size) } else { e.st.size.toString() }
+            line = line.concat(" ", padLeft(szS, wSize))
+            line = line.concat(" ", formatLongTime(e.st.mtimeSec))
+            let mut disp = e.name.clone()
+            if (cfg.classify) {
+                disp = disp.concat(classifySuffix(e.st.mode))
+            }
+            if (isSymlinkMode(e.st.mode)) {
+                disp = disp.concat(" -> ", readSymlinkTarget(e.fullPath.clone()))
+            }
+            line = line.concat(" ", disp, "\n")
+            let _ = writeStdout(line)
+            i = i + 1
+        }
+        return
+    }
+
+    let mut i = 0
+    while (i < items.length) {
+        let e = items[i]
+        let mut line = ""
+        if (cfg.showInode) {
+            line = line.concat(e.st.ino.toString(), " ")
+        }
+        if (cfg.showBlocks) {
+            let blkS = ((e.st.blocks + (1 as I64)) / (2 as I64)).toString()
+            line = line.concat(blkS, " ")
+        }
+        line = line.concat(e.name.clone())
+        if (cfg.classify) {
+            line = line.concat(classifySuffix(e.st.mode))
+        }
+        line = line.concat("\n")
+        let _ = writeStdout(line)
+        i = i + 1
+    }
+}
+
+fn listDir(path: String, printHeader: Bool, inout cfg: LsCfg) {
+    let listed = listAllEntries(path)
+    if (listed == none) {
+        emitErrnoError(formatOne(translate("cannot open directory %s"), quoteArg(path)), currentErrno())
+        cfg.status = 2
+        return
+    }
+    if (printHeader) {
+        let _ = writeStdout(path.concat(":\n"))
+    }
+    let names = expect(listed)
+    let mut items: Vec<LsEntry> = []
+    let mut i = 0
+    while (i < names.length) {
+        let name = names[i].clone()
+        let isDot = name == "." or name == ".."
+        if (isDot and !cfg.showAll) {
+            i = i + 1
+            continue
+        }
+        if (name.startsWith(".") and !cfg.showAll and !cfg.almostAll) {
+            i = i + 1
+            continue
+        }
+        let full = joinPath(path.clone(), name.clone())
+        let st = if (cfg.deref) { statFull(full.clone()) } else { lstatFull(full.clone()) }
+        if (!st.ok) {
+            emitErrnoError(formatOne(translate("cannot access %s"), quoteArg(full)), currentErrno())
+            cfg.status = 1
+            i = i + 1
+            continue
+        }
+        items.push(LsEntry { name: name, fullPath: full, st: st })
+        i = i + 1
+    }
+    sortEntries(items, cfg)
+    printEntries(items, true, cfg)
+
+    if (cfg.recursive) {
+        let mut r = 0
+        while (r < items.length) {
+            let e = items[r]
+            if (isDirMode(e.st.mode) and e.name != "." and e.name != "..") {
+                let _ = writeStdout("\n")
+                listDir(e.fullPath.clone(), true, cfg)
+            }
+            r = r + 1
+        }
+    }
+}
+
+fn usage(prog: String) -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
+        .concat(translate("List information about the FILEs (the current directory by default).\n\n"))
+        .concat(translate("  -a, --all                  do not ignore entries starting with .\n"))
+        .concat(translate("  -A, --almost-all           do not list implied . and ..\n"))
+        .concat(translate("  -d, --directory            list directories themselves, not their contents\n"))
+        .concat(translate("  -f                         do not sort, enable -aU\n"))
+        .concat(translate("  -F, --classify             append indicator (one of */=>@|) to entries\n"))
+        .concat(translate("  -g                         like -l, but do not list owner\n"))
+        .concat(translate("  -h, --human-readable       with -l and -s, print sizes like 1K 234M 2G etc.\n"))
+        .concat(translate("  -i, --inode                print the index number of each file\n"))
+        .concat(translate("  -l                         use a long listing format\n"))
+        .concat(translate("  -L, --dereference          show info for the file a symlink references\n"))
+        .concat(translate("  -n, --numeric-uid-gid      like -l, but list numeric user and group IDs\n"))
+        .concat(translate("  -o                         like -l, but do not list group information\n"))
+        .concat(translate("  -r, --reverse              reverse order while sorting\n"))
+        .concat(translate("  -R, --recursive            list subdirectories recursively\n"))
+        .concat(translate("  -s, --size                 print the allocated size of each file, in blocks\n"))
+        .concat(translate("  -S                         sort by file size, largest first\n"))
+        .concat(translate("  -t                         sort by time, newest first\n"))
+        .concat(translate("  -1                         list one file per line\n"))
+        .concat(translate("      --help                 display this help and exit\n"))
+        .concat(translate("      --version              output version information and exit\n"))
+        .concat(ancillaryInfo(prog))
+    return writeMessage(message, 2)
+}
+
+public fn runLs(prog: String, defaultLong: Bool) -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut cfg = LsCfg {
+        prog: prog,
+        showAll: false,
+        almostAll: false,
+        dirOnly: false,
+        classify: false,
+        human: false,
+        showInode: false,
+        longFormat: defaultLong,
+        numericId: false,
+        omitGroup: false,
+        omitOwner: false,
+        reverse: false,
+        recursive: false,
+        showBlocks: false,
+        sortMode: 0,
+        deref: false,
+        status: 0
+    }
+
+    let mut longNames: Vec<String> = []
+    longNames.push("all")
+    longNames.push("almost-all")
+    longNames.push("directory")
+    longNames.push("classify")
+    longNames.push("human-readable")
+    longNames.push("inode")
+    longNames.push("dereference")
+    longNames.push("numeric-uid-gid")
+    longNames.push("reverse")
+    longNames.push("recursive")
+    longNames.push("size")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut paths: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 2
+            }
+            if (idx == -2) { return 2 }
+            if (idx == 11) { return usage(prog) }
+            if (idx == 12) {
+                return emitVersionWithStatus(prog, "Richard M. Stallman, David MacKenzie", 2)
+            }
+            if (idx == 0) { cfg.showAll = true }
+            else if (idx == 1) { cfg.almostAll = true }
+            else if (idx == 2) { cfg.dirOnly = true }
+            else if (idx == 3) { cfg.classify = true }
+            else if (idx == 4) { cfg.human = true }
+            else if (idx == 5) { cfg.showInode = true }
+            else if (idx == 6) { cfg.deref = true }
+            else if (idx == 7) {
+                cfg.longFormat = true
+                cfg.numericId = true
+            }
+            else if (idx == 8) { cfg.reverse = true }
+            else if (idx == 9) { cfg.recursive = true }
+            else if (idx == 10) { cfg.showBlocks = true }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 97) { cfg.showAll = true }
+                else if (ch == 65) { cfg.almostAll = true }
+                else if (ch == 100) { cfg.dirOnly = true }
+                else if (ch == 102) {
+                    cfg.showAll = true
+                    cfg.sortMode = 3
+                    cfg.longFormat = false
+                }
+                else if (ch == 70) { cfg.classify = true }
+                else if (ch == 103) {
+                    cfg.longFormat = true
+                    cfg.omitOwner = true
+                }
+                else if (ch == 104) { cfg.human = true }
+                else if (ch == 105) { cfg.showInode = true }
+                else if (ch == 108) { cfg.longFormat = true }
+                else if (ch == 76) { cfg.deref = true }
+                else if (ch == 110) {
+                    cfg.longFormat = true
+                    cfg.numericId = true
+                }
+                else if (ch == 111) {
+                    cfg.longFormat = true
+                    cfg.omitGroup = true
+                }
+                else if (ch == 114) { cfg.reverse = true }
+                else if (ch == 82) { cfg.recursive = true }
+                else if (ch == 115) { cfg.showBlocks = true }
+                else if (ch == 83) { cfg.sortMode = 1 }
+                else if (ch == 116) { cfg.sortMode = 2 }
+                else if (ch == 49) { cfg.longFormat = false }
+                else if (ch == 85) { cfg.sortMode = 3 }
+                else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 2
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        paths.push(arg)
+        i = i + 1
+    }
+
+    if (paths.length == 0) {
+        paths.push(".")
+    }
+
+    let mut fileItems: Vec<LsEntry> = []
+    let mut dirs: Vec<String> = []
+    let mut pi = 0
+    while (pi < paths.length) {
+        let p = paths[pi].clone()
+        let st = if (cfg.deref or !cfg.longFormat) { statFull(p.clone()) } else { lstatFull(p.clone()) }
+        if (!st.ok) {
+            emitErrnoError(formatOne(translate("cannot access %s"), quoteArg(p)), currentErrno())
+            cfg.status = 2
+        } else if (cfg.dirOnly or !isDirMode(st.mode)) {
+            fileItems.push(LsEntry { name: p.clone(), fullPath: p, st: st })
+        } else {
+            dirs.push(p)
+        }
+        pi = pi + 1
+    }
+
+    sortEntries(fileItems, cfg)
+    if (fileItems.length > 0) {
+        printEntries(fileItems, false, cfg)
+    }
+
+    let showHeaders = cfg.recursive or paths.length > 1
+    let mut di = 0
+    while (di < dirs.length) {
+        if (fileItems.length > 0 or di > 0) {
+            let _ = writeStdout("\n")
+        }
+        listDir(dirs[di].clone(), showHeaders, cfg)
+        di = di + 1
+    }
+    return cfg.status
+}

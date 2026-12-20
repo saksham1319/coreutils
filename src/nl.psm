@@ -1,26 +1,602 @@
-import std.io
+// GNU coreutils nl behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let mut number = 1
-    let mut width = 6
-    let mut index = 1
-    if (process.args.count > 1) {
-        let parsed = process.args[1].parseInt()
-        if (parsed != none) {
-            number = expect(parsed)
-            index = 2
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
+private extern fn regexec(preg: Usize, text: Usize, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
+private extern fn regerror(errcode: Int, preg: Usize, errbuf: Usize, errbufSize: Usize) -> Usize
+private extern fn regfree(preg: Usize)
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Write each FILE to standard output, with line numbers added.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -b, --body-numbering=STYLE      use STYLE for numbering body lines\n"))
+        .concat(translate("  -d, --section-delimiter=CC      use CC for logical page delimiters\n"))
+        .concat(translate("  -f, --footer-numbering=STYLE    use STYLE for numbering footer lines\n"))
+        .concat(translate("  -h, --header-numbering=STYLE    use STYLE for numbering header lines\n"))
+        .concat(translate("  -i, --line-increment=NUMBER     line number increment at each line\n"))
+        .concat(translate("  -l, --join-blank-lines=NUMBER   group of NUMBER empty lines counted as one\n"))
+        .concat(translate("  -n, --number-format=FORMAT      insert line numbers according to FORMAT\n"))
+        .concat(translate("  -p, --no-renumber               do not reset line numbers for each section\n"))
+        .concat(translate("  -s, --number-separator=STRING   add STRING after (possible) line number\n"))
+        .concat(translate("  -v, --starting-line-number=NUMBER  first line number for each section\n"))
+        .concat(translate("  -w, --number-width=NUMBER       use NUMBER columns for line numbers\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nDefault options are: -bt -d'\\:' -fn -hn -i1 -l1 -n'rn' -s<TAB> -v1 -w6\n"))
+        .concat(translate("\nCC are two delimiter characters used to construct logical page delimiters;\na missing second character implies ':'.  As a GNU extension one can specify\nmore than two characters, and also specifying the empty string (-d '')\ndisables section matching.\n"))
+        .concat(translate("\nSTYLE is one of:\n\n  a      number all lines\n  t      number only nonempty lines\n  n      number no lines\n  pBRE   number only lines that contain a match for the basic regular\n         expression, BRE\n"))
+        .concat(translate("\nFORMAT is one of:\n\n  ln     left justified, no leading zeros\n  rn     right justified, no leading zeros\n  rz     right justified, leading zeros\n\n"))
+        .concat(ancillaryInfo("nl"))
+    return writeMessage(message, 1)
+}
+
+fn nlMaxI64() -> I64 { return 9223372036854775807 as I64 }
+fn nlMinI64() -> I64 { return (-9223372036854775807 as I64) - (1 as I64) }
+
+struct ParseI64Res {
+    ok: Bool
+    overflow: Bool
+    value: I64
+}
+
+fn parseSignedI64(text: String) -> ParseI64Res {
+    if (text.length == 0) { return ParseI64Res { ok: false, overflow: false, value: 0 as I64 } }
+    let mut i = 0
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9)) { i = i + 1 }
+    if (i >= text.length) { return ParseI64Res { ok: false, overflow: false, value: 0 as I64 } }
+    let mut neg = false
+    let first = text.byteAt(i)
+    if (first == 45) {
+        neg = true
+        i = i + 1
+    } else if (first == 43) {
+        i = i + 1
+    }
+    if (i >= text.length) { return ParseI64Res { ok: false, overflow: false, value: 0 as I64 } }
+    let mut val: I64 = 0 as I64
+    let mut overflow = false
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return ParseI64Res { ok: false, overflow: false, value: 0 as I64 } }
+        let d = (ch - 48) as I64
+        if (neg) {
+            if (overflow or val < (nlMinI64() + d) / (10 as I64)) { overflow = true }
+            else { val = val * (10 as I64) - d }
+        } else {
+            if (overflow or val > (nlMaxI64() - d) / (10 as I64)) { overflow = true }
+            else { val = val * (10 as I64) + d }
         }
+        i = i + 1
     }
-    if (process.args.count > index) {
-        let parsed = process.args[index].parseInt()
-        if (parsed != none) { width = expect(parsed) }
+    if (overflow) { return ParseI64Res { ok: false, overflow: true, value: 0 as I64 } }
+    return ParseI64Res { ok: true, overflow: false, value: val }
+}
+
+fn emitRangeError(msg: String, value: String, erange: Bool) {
+    let label = msg.concat(": ", quoteArg(value))
+    if (erange) { emitErrnoError(label, 34) }
+    else { emitError(label) }
+}
+
+struct StyleSpec {
+    kind: Int // 'a'=97, 't'=116, 'n'=110, 'p'=112
+    preg: Buffer
+    hasRegex: Bool
+}
+
+fn compileStyle(spec: String, inout dst: StyleSpec) -> Int {
+    // 1 = ok, 0 = invalid style, -1 = bad regex (already printed)
+    if (spec.length == 0) { return 0 }
+    let first = spec.byteAt(0)
+    if (first == 97 or first == 116 or first == 110) {
+        dst.kind = first
+        dst.hasRegex = false
+        return 1
     }
-    for line in readAll().lines() {
-        let mut prefix = number.toString()
-        while (prefix.length < width) { prefix = " " + prefix }
-        println(prefix + "  " + line)
-        number = number + 1
+    if (first == 112) {
+        dst.kind = 112
+        let pattern = spec.substring(1, spec.length - 1)
+        dst.preg = Buffer.new(128)
+        let rc = regcomp(dst.preg.address, pattern, 0)
+        if (rc != 0) {
+            let errBuf = Buffer.new(256)
+            let _ = regerror(rc, dst.preg.address, errBuf.address, 256 as Usize)
+            let mut end = 0
+            while (end < 256 and errBuf.readU8(end) != (0 as U8)) { end = end + 1 }
+            emitError(errBuf.slice(0, end).toString())
+            return -1
+        }
+        dst.hasRegex = true
+        return 1
     }
     return 0
+}
+
+fn appendStr(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn flushOutNl(inout out: Buffer, force: Bool) -> Bool {
+    if (out.length == 0) { return true }
+    if (force or out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn formatLineNo(num: I64, width: Int, fmt: Int, sep: String, inout out: Buffer) {
+    // fmt: 0=rn, 1=rz, 2=ln
+    let mut numStr = num.toString()
+    if (fmt == 1 and num < (0 as I64)) {
+        // GNU printf("%0*jd", width, num) places '-' before zero padding.
+        let mag = numStr.substring(1, numStr.length - 1)
+        out.push(45 as U8)
+        let mut pad = width - numStr.length
+        while (pad > 0) {
+            out.push(48 as U8)
+            pad = pad - 1
+        }
+        appendStr(out, mag)
+    } else if (fmt == 2) {
+        appendStr(out, numStr)
+        let mut pad = width - numStr.length
+        while (pad > 0) {
+            out.push(32 as U8)
+            pad = pad - 1
+        }
+    } else {
+        let mut padChar: U8 = 32 as U8
+        if (fmt == 1) { padChar = 48 as U8 }
+        let mut pad = width - numStr.length
+        while (pad > 0) {
+            out.push(padChar)
+            pad = pad - 1
+        }
+        appendStr(out, numStr)
+    }
+    appendStr(out, sep)
+}
+
+fn bufEqualsStr(line: Buffer, len: Int, text: String) -> Bool {
+    if (len != text.length) { return false }
+    let mut i = 0
+    while (i < len) {
+        if ((line.readU8(i) as Int) != text.byteAt(i)) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+struct NlState {
+    lineNo: I64
+    overflow: Bool
+    blankLines: I64
+    section: Int // 0=header, 1=body, 2=footer
+}
+
+fn printLineNoAndInc(inout st: NlState, width: Int, fmt: Int, sep: String, incr: I64, inout out: Buffer) -> Bool {
+    if (st.overflow) {
+        emitError(translate("line number overflow"))
+        return false
+    }
+    formatLineNo(st.lineNo, width, fmt, sep, out)
+    if (incr > (0 as I64) and st.lineNo > nlMaxI64() - incr) {
+        st.overflow = true
+    } else if (incr < (0 as I64) and st.lineNo < nlMinI64() - incr) {
+        st.overflow = true
+    } else {
+        st.lineNo = st.lineNo + incr
+    }
+    return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut bodyStyle = StyleSpec { kind: 116, preg: Buffer.new(0), hasRegex: false }
+    let mut headerStyle = StyleSpec { kind: 110, preg: Buffer.new(0), hasRegex: false }
+    let mut footerStyle = StyleSpec { kind: 110, preg: Buffer.new(0), hasRegex: false }
+    let mut sepStr = "\t"
+    let mut secDel = "\\:"
+    let mut startNum: I64 = 1 as I64
+    let mut incr: I64 = 1 as I64
+    let mut resetNumbers = true
+    let mut blankJoin: I64 = 1 as I64
+    let mut width = 6
+    let mut fmt = 0 // 0=rn, 1=rz, 2=ln
+    let mut files: Vec<String> = []
+    let mut optsOk = true
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("header-numbering")
+    longOpts.push("body-numbering")
+    longOpts.push("footer-numbering")
+    longOpts.push("starting-line-number")
+    longOpts.push("line-increment")
+    longOpts.push("no-renumber")
+    longOpts.push("join-blank-lines")
+    longOpts.push("number-separator")
+    longOpts.push("number-width")
+    longOpts.push("number-format")
+    longOpts.push("section-delimiter")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+
+        let mut optCode = 0
+        let mut optVal = ""
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 11) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 12) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("nl", "Scott Bartram and David MacKenzie")
+            }
+            if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                resetNumbers = false
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                optVal = val
+            } else {
+                if (i + 1 >= args.count) {
+                    emitOptionRequiresArgLong(longOpts[matched])
+                    return 1
+                }
+                i = i + 1
+                optVal = args[i].clone()
+            }
+            if (matched == 0) { optCode = 104 }
+            else if (matched == 1) { optCode = 98 }
+            else if (matched == 2) { optCode = 102 }
+            else if (matched == 3) { optCode = 118 }
+            else if (matched == 4) { optCode = 105 }
+            else if (matched == 6) { optCode = 108 }
+            else if (matched == 7) { optCode = 115 }
+            else if (matched == 8) { optCode = 119 }
+            else if (matched == 9) { optCode = 110 }
+            else if (matched == 10) { optCode = 100 }
+        } else {
+            let mut j = 1
+            let mut consumed = false
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 112) {
+                    resetNumbers = false
+                    j = j + 1
+                    continue
+                }
+                if (ch == 104 or ch == 98 or ch == 102 or ch == 118 or ch == 105 or ch == 108 or ch == 115 or ch == 119 or ch == 110 or ch == 100) {
+                    optCode = ch
+                    if (j + 1 < arg.length) {
+                        optVal = arg.substring(j + 1, arg.length - j - 1)
+                    } else {
+                        if (i + 1 >= args.count) {
+                            emitOptionRequiresArgShort(arg.substring(j, 1))
+                            return 1
+                        }
+                        i = i + 1
+                        optVal = args[i].clone()
+                    }
+                    consumed = true
+                    break
+                }
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            if (consumed == false) {
+                i = i + 1
+                continue
+            }
+        }
+
+        if (optCode == 104) {
+            let rc = compileStyle(optVal.clone(), headerStyle)
+            if (rc < 0) { return 1 }
+            if (rc == 0) {
+                emitError(formatOne(translate("invalid header numbering style: %s"), quoteArg(optVal)))
+                optsOk = false
+            }
+        } else if (optCode == 98) {
+            let rc = compileStyle(optVal.clone(), bodyStyle)
+            if (rc < 0) { return 1 }
+            if (rc == 0) {
+                emitError(formatOne(translate("invalid body numbering style: %s"), quoteArg(optVal)))
+                optsOk = false
+            }
+        } else if (optCode == 102) {
+            let rc = compileStyle(optVal.clone(), footerStyle)
+            if (rc < 0) { return 1 }
+            if (rc == 0) {
+                emitError(formatOne(translate("invalid footer numbering style: %s"), quoteArg(optVal)))
+                optsOk = false
+            }
+        } else if (optCode == 118) {
+            let r = parseSignedI64(optVal.clone())
+            if (r.ok == false) {
+                emitRangeError(translate("invalid starting line number"), optVal, r.overflow)
+                return 1
+            }
+            startNum = r.value
+        } else if (optCode == 105) {
+            let r = parseSignedI64(optVal.clone())
+            if (r.ok == false) {
+                emitRangeError(translate("invalid line number increment"), optVal, r.overflow)
+                return 1
+            }
+            incr = r.value
+        } else if (optCode == 108) {
+            let r = parseSignedI64(optVal.clone())
+            if (r.ok == false and r.overflow == false) {
+                emitRangeError(translate("invalid line number of blank lines"), optVal, false)
+                return 1
+            }
+            if (r.overflow) {
+                blankJoin = nlMaxI64()
+            } else if (r.value < (0 as I64)) {
+                emitRangeError(translate("invalid line number of blank lines"), optVal, true)
+                return 1
+            } else {
+                blankJoin = r.value
+            }
+        } else if (optCode == 115) {
+            sepStr = optVal
+        } else if (optCode == 119) {
+            let r = parseSignedI64(optVal.clone())
+            if (r.ok == false) {
+                emitRangeError(translate("invalid line number field width"), optVal, r.overflow)
+                return 1
+            }
+            if (r.value < (1 as I64) or r.value > (2147483647 as I64)) {
+                emitRangeError(translate("invalid line number field width"), optVal, true)
+                return 1
+            }
+            width = r.value as Int
+        } else if (optCode == 110) {
+            if (optVal == "ln") { fmt = 2 }
+            else if (optVal == "rn") { fmt = 0 }
+            else if (optVal == "rz") { fmt = 1 }
+            else {
+                emitError(formatOne(translate("invalid line numbering format: %s"), quoteArg(optVal)))
+                optsOk = false
+            }
+        } else if (optCode == 100) {
+            if (optVal.length == 1) {
+                secDel = optVal.concat(":")
+            } else {
+                secDel = optVal
+            }
+        }
+        i = i + 1
+    }
+
+    if (optsOk == false) {
+        tryHelp()
+        return 1
+    }
+
+    let headerDel = secDel.concat(secDel, secDel)
+    let bodyDel = secDel.concat(secDel)
+    let footerDel = secDel.clone()
+    let mut noLineFmt = ""
+    let mut pi = 0
+    while (pi < width + sepStr.length) {
+        noLineFmt = noLineFmt.concat(" ")
+        pi = pi + 1
+    }
+
+    if (files.length == 0) { files.push("-") }
+    let mut st = NlState {
+        lineNo: startNum,
+        overflow: false,
+        blankLines: 0 as I64,
+        section: 1
+    }
+    let input = Buffer.new(65536)
+    let mut line = Buffer.withCapacity(256)
+    let mut out = Buffer.withCapacity(65536)
+    let mut ok = true
+    let mut fi = 0
+
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut fd = 0
+        if (isStdin == false) {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                ok = false
+                continue
+            }
+        }
+        let mut pos = 0
+        let mut nread = 0
+        let mut eof = false
+        loop {
+            line.clear()
+            let mut gotAny = false
+            loop {
+                if (pos >= nread) {
+                    if (eof) { break }
+                    setErrno(0)
+                    let n = read(fd, input.address, 65536)
+                    if (n < (0 as I64)) {
+                        if (currentErrno() == 4) { continue }
+                        emitErrnoError(quotefArg(path.clone()), currentErrno())
+                        ok = false
+                        eof = true
+                        break
+                    }
+                    if (n == (0 as I64)) {
+                        eof = true
+                        break
+                    }
+                    pos = 0
+                    nread = n as Int
+                }
+                while (pos < nread) {
+                    let b = input.readU8(pos)
+                    pos = pos + 1
+                    gotAny = true
+                    line.push(b)
+                    if (b == (10 as U8)) { break }
+                }
+                if (line.length > 0 and line.readU8(line.length - 1) == (10 as U8)) { break }
+            }
+            if (gotAny == false) { break }
+
+            let mut contentLen = line.length
+            if (contentLen > 0 and line.readU8(contentLen - 1) == (10 as U8)) {
+                contentLen = contentLen - 1
+            }
+
+            let mut isDelim = 0 // 0=text, 1=header, 2=body, 3=footer
+            if (contentLen >= secDel.length) {
+                if (bufEqualsStr(line, contentLen, headerDel)) { isDelim = 1 }
+                else if (bufEqualsStr(line, contentLen, bodyDel)) { isDelim = 2 }
+                else if (bufEqualsStr(line, contentLen, footerDel)) { isDelim = 3 }
+            }
+            if (isDelim > 0) {
+                st.section = isDelim - 1
+                if (resetNumbers) {
+                    st.lineNo = startNum
+                    st.overflow = false
+                }
+                out.push(10 as U8)
+            } else {
+                let mut active = bodyStyle.kind
+                let mut useRegex = bodyStyle.hasRegex
+                if (st.section == 0) {
+                    active = headerStyle.kind
+                    useRegex = headerStyle.hasRegex
+                } else if (st.section == 2) {
+                    active = footerStyle.kind
+                    useRegex = footerStyle.hasRegex
+                }
+
+                let mut shouldNum = false
+                if (active == 97) { // 'a'
+                    if (blankJoin > (1 as I64)) {
+                        if (contentLen > 0) {
+                            shouldNum = true
+                            st.blankLines = 0 as I64
+                        } else {
+                            st.blankLines = st.blankLines + (1 as I64)
+                            if (st.blankLines == blankJoin) {
+                                shouldNum = true
+                                st.blankLines = 0 as I64
+                            }
+                        }
+                    } else {
+                        shouldNum = true
+                    }
+                } else if (active == 116) { // 't'
+                    shouldNum = contentLen > 0
+                } else if (active == 112 and useRegex) { // 'p'
+                    let mut copy = Buffer.withCapacity(contentLen + 1)
+                    let mut ci = 0
+                    while (ci < contentLen) {
+                        copy.push(line.readU8(ci))
+                        ci = ci + 1
+                    }
+                    copy.push(0 as U8)
+                    let mut rc = 1
+                    if (st.section == 0) { rc = regexec(headerStyle.preg.address, copy.address, 0 as Usize, 0 as Usize, 0) }
+                    else if (st.section == 2) { rc = regexec(footerStyle.preg.address, copy.address, 0 as Usize, 0 as Usize, 0) }
+                    else { rc = regexec(bodyStyle.preg.address, copy.address, 0 as Usize, 0 as Usize, 0) }
+                    shouldNum = rc == 0
+                }
+
+                if (shouldNum) {
+                    if (printLineNoAndInc(st, width, fmt, sepStr.clone(), incr, out) == false) {
+                        if (isStdin == false) { close(fd) }
+                        return 1
+                    }
+                } else {
+                    appendStr(out, noLineFmt)
+                }
+
+                let mut li = 0
+                while (li < line.length) {
+                    out.push(line.readU8(li))
+                    li = li + 1
+                }
+            }
+            if (flushOutNl(out, false) == false) {
+                if (isStdin == false) { close(fd) }
+                return 1
+            }
+        }
+        if (isStdin == false) {
+            setErrno(0)
+            if (close(fd) != 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                ok = false
+            }
+        }
+    }
+
+    if (flushOutNl(out, true) == false) { return 1 }
+    if (bodyStyle.hasRegex) { regfree(bodyStyle.preg.address) }
+    if (headerStyle.hasRegex) { regfree(headerStyle.preg.address) }
+    if (footerStyle.hasRegex) { regfree(footerStyle.preg.address) }
+    if (ok) { return 0 }
+    return 1
 }

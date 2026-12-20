@@ -1,0 +1,190 @@
+// Shared POSIX/GNU symbolic and octal file mode parser and applicator.
+// Supports `mode_compile` / `mode_adjust` semantics used by mkdir, mkfifo, chmod, install.
+// GPL-3.0-or-later.
+import std.core.vec
+import std.string
+
+// Bit flags:
+//   S_ISUID = 04000 (2048), S_ISGID = 02000 (1024), S_ISVTX = 01000 (512)
+//   S_IRWXU = 0700 (448),   S_IRWXG = 070 (56),     S_IRWXO = 07 (7)
+//   S_IRWXUGO = 0777 (511), CHMOD_MODE_BITS = 07777 (4095)
+public const MODE_RWX_UGO = 511
+public const MODE_ALL_BITS = 4095
+public const MODE_RW_UGO = 438
+
+public struct ModeOp {
+    op: Int,          // '=', '+', '-'
+    affected: Int,    // who mask (bits in 07777)
+    value: Int,       // explicit permission bits (or -1 if copy from u/g/o)
+    copySource: Int,  // 'u', 'g', 'o', or 0
+    conditionalX: Bool,
+}
+
+public struct CompiledMode {
+    public valid: Bool,
+    public isOctal: Bool,
+    public octalValue: Int,
+    public ops: Vec<ModeOp>,
+}
+
+fn invalidMode() -> CompiledMode {
+    let empty: Vec<ModeOp> = []
+    return CompiledMode { valid: false, isOctal: false, octalValue: 0, ops: empty }
+}
+
+fn parseOctalMode(spec: String) -> CompiledMode {
+    let mut value = 0
+    let mut i = 0
+    while (i < spec.length) {
+        let ch = spec.byteAt(i)
+        if (ch < 48 or ch > 55) { return invalidMode() }
+        value = value * 8 + (ch - 48)
+        if (value > MODE_ALL_BITS) { return invalidMode() }
+        i = i + 1
+    }
+    let empty: Vec<ModeOp> = []
+    return CompiledMode { valid: true, isOctal: true, octalValue: value, ops: empty }
+}
+
+public fn compileMode(spec: String) -> CompiledMode {
+    if (spec.length == 0) { return invalidMode() }
+    // Pure octal mode (starts with '0'..'7').
+    let first = spec.byteAt(0)
+    if (first >= 48 and first <= 55) {
+        return parseOctalMode(spec)
+    }
+
+    let mut ops: Vec<ModeOp> = []
+    let mut i = 0
+    loop {
+        // Parse [ugoa]*
+        let mut who = 0
+        while (i < spec.length) {
+            let ch = spec.byteAt(i)
+            if (ch == 117) { who = who | 2496 }      // u: 04700
+            else if (ch == 103) { who = who | 1080 } // g: 02070
+            else if (ch == 111) { who = who | 519 }  // o: 01007
+            else if (ch == 97) { who = who | 4095 }  // a: 07777
+            else { break }
+            i = i + 1
+        }
+        if (i >= spec.length) { return invalidMode() }
+
+        let mut sawOp = false
+        while (i < spec.length) {
+            let op = spec.byteAt(i)
+            if (op != 61 and op != 43 and op != 45) { // '=', '+', '-'
+                break
+            }
+            sawOp = true
+            i = i + 1
+            let mut value = 0
+            let mut copySource = 0
+            let mut conditionalX = false
+            let mut seenPerms = false
+
+            while (i < spec.length) {
+                let ch = spec.byteAt(i)
+                if (ch == 114) { value = value | 292 seenPerms = true }       // r: 0444
+                else if (ch == 119) { value = value | 146 seenPerms = true }  // w: 0222
+                else if (ch == 120) { value = value | 73 seenPerms = true }   // x: 0111
+                else if (ch == 88) { conditionalX = true seenPerms = true }   // X
+                else if (ch == 115) { value = value | 3072 seenPerms = true } // s: 06000
+                else if (ch == 116) { value = value | 512 seenPerms = true }  // t: 01000
+                else if (ch == 117 or ch == 103 or ch == 111) {
+                    if (seenPerms) { return invalidMode() }
+                    copySource = ch
+                    seenPerms = true
+                    i = i + 1
+                    break
+                } else {
+                    break
+                }
+                i = i + 1
+            }
+
+            // Record op (empty perm list is valid for '=' to clear bits, or '+'/'-' no-op).
+            let mut effWho = who
+            if (copySource != 0) {
+                ops.push(ModeOp {
+                    op: op,
+                    affected: effWho,
+                    value: -1,
+                    copySource: copySource,
+                    conditionalX: false
+                })
+            } else {
+                ops.push(ModeOp {
+                    op: op,
+                    affected: effWho,
+                    value: value,
+                    copySource: 0,
+                    conditionalX: conditionalX
+                })
+            }
+        }
+        if (sawOp == false) { return invalidMode() }
+        if (i >= spec.length) { break }
+        if (spec.byteAt(i) != 44) { return invalidMode() } // ','
+        i = i + 1
+    }
+
+    return CompiledMode { valid: true, isOctal: false, octalValue: 0, ops: ops }
+}
+
+fn expandCopy(oldMode: Int, copySource: Int) -> Int {
+    let mut triple = 0
+    if (copySource == 117) { triple = (oldMode >> 6) & 7 }      // u
+    else if (copySource == 103) { triple = (oldMode >> 3) & 7 } // g
+    else if (copySource == 111) { triple = oldMode & 7 }        // o
+    return (triple << 6) | (triple << 3) | triple
+}
+
+public fn adjustMode(oldMode: Int, isDir: Bool, umaskValue: Int, compiled: CompiledMode) -> Int {
+    if (compiled.isOctal) {
+        if (isDir) {
+            // Preserve S_ISUID/S_ISGID on directories only if explicitly set,
+            // matching GNU's mode_adjust for 4-digit octal modes.
+            return compiled.octalValue & MODE_ALL_BITS
+        }
+        return compiled.octalValue & MODE_ALL_BITS
+    }
+    let mut mode = oldMode & MODE_ALL_BITS
+    let origExec = (oldMode & 73) != 0
+    let mut k = 0
+    while (k < compiled.ops.length) {
+        let entry = compiled.ops[k]
+        let mut who = entry.affected
+        let mut mask = who
+        if (who == 0) {
+            // When no 'who' is specified, apply inverse of umask to rwx bits.
+            mask = MODE_ALL_BITS & (MODE_ALL_BITS ^ (umaskValue & MODE_RWX_UGO))
+            who = MODE_ALL_BITS
+        }
+        let mut val = 0
+        if (entry.copySource != 0) {
+            val = expandCopy(mode, entry.copySource) & mask
+        } else {
+            val = entry.value
+            if (entry.conditionalX and (isDir or origExec or (mode & 73) != 0)) {
+                val = val | 73
+            }
+            val = val & mask
+        }
+        if (entry.op == 61) { // '='
+            // For '=' with explicit who, clear bits in `who` (for empty who, clear non-special masked bits + special? Match POSIX/GNU).
+            let mut clearMask = who
+            if (entry.affected == 0) {
+                clearMask = MODE_RWX_UGO & (MODE_ALL_BITS ^ (umaskValue & MODE_RWX_UGO))
+                if (isDir == false) { clearMask = clearMask | 3584 } // 07000
+            }
+            mode = (mode & (MODE_ALL_BITS ^ clearMask)) | val
+        } else if (entry.op == 43) { // '+'
+            mode = mode | val
+        } else if (entry.op == 45) { // '-'
+            mode = mode & (MODE_ALL_BITS ^ val)
+        }
+        k = k + 1
+    }
+    return mode & MODE_ALL_BITS
+}

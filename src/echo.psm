@@ -1,25 +1,175 @@
+// GNU coreutils echo behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
 import std.io
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
+fn usage() -> Int {
+    let name = programName()
+    let message = formatTwo(translate("Usage: %s [SHORT-OPTION]... [STRING]...\n  or:  %s LONG-OPTION\n"), name, name)
+        .concat(translate("Echo the STRING(s) to standard output.\n\n"))
+        .concat(translate("  -n     do not output the trailing newline\n"))
+        .concat(translate("  -e     enable interpretation of backslash escapes\n"))
+        .concat(translate("  -E     disable interpretation of backslash escapes (default)\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nIf -e is in effect, the following sequences are recognized:\n\n"))
+        .concat(translate("  \\\\      backslash\n  \\a      alert (bell)\n  \\b      backspace\n  \\c      produce no further output\n  \\e      escape\n  \\f      form feed\n  \\n      new line\n  \\r      carriage return\n  \\t      horizontal tab\n  \\v      vertical tab\n"))
+        .concat(translate("  \\0NNN   byte with octal value NNN (1 to 3 digits)\n  \\xHH    byte with hexadecimal value HH (1 to 2 digits)\n"))
+        .concat(builtinWarning("echo"))
+        .concat(translate("\nConsider using the printf(1) command instead,\nas it avoids problems when outputting option-like strings.\n"))
+        .concat(ancillaryInfo("echo"))
+    return writeMessage(message, 1)
+}
 
-    let mut i = 1
-    let mut newline = true
-    if (process.args.count > 1 and process.args[1].equals("-n")) {
-        newline = false
-        i = 2
-    }
+fn isHexDigit(byte: Int) -> Bool {
+    return (byte >= 48 and byte <= 57) or
+           (byte >= 65 and byte <= 70) or
+           (byte >= 97 and byte <= 102)
+}
 
-    while (i < process.args.count) {
-        if (i > 1 and (newline or i > 2)) {
-            print(" ")
-        }
+fn hexToInt(byte: Int) -> Int {
+    if (byte >= 48 and byte <= 57) { return byte - 48 }
+    if (byte >= 65 and byte <= 70) { return byte - 55 }
+    return byte - 87
+}
 
-        print(process.args[i])
+fn isOctalDigit(byte: Int) -> Bool {
+    return byte >= 48 and byte <= 55
+}
+
+fn appendString(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
         i = i + 1
     }
+}
 
-    if (newline) { println("") }
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let posix = posixlyCorrect()
+    let allowOptions = (posix == false) or (argc > 1 and process.args[1] == "-n")
+    let mut displayReturn = true
+    let mut interpretEscapes = false
 
+    // GNU directly compares --help and --version instead of using getopt_long,
+    // so abbreviations are not accepted and only a sole argument triggers them.
+    if (allowOptions and argc == 2) {
+        if (process.args[1] == "--help") { return usage() }
+        if (process.args[1] == "--version") { return emitVersion("echo", "Brian Fox and Chet Ramey") }
+    }
+
+    let mut argIndex = 1
+    if (allowOptions) {
+        while (argIndex < argc) {
+            let arg = process.args[argIndex]
+            if (arg.startsWith("-") == false or arg.length == 1) { break }
+            let mut valid = true
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch != 101 and ch != 69 and ch != 110) { // 'e', 'E', 'n'
+                    valid = false
+                    break
+                }
+                j = j + 1
+            }
+            if (valid == false) { break }
+            j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 101) { interpretEscapes = true }
+                else if (ch == 69) { interpretEscapes = false }
+                else if (ch == 110) { displayReturn = false }
+                j = j + 1
+            }
+            argIndex = argIndex + 1
+        }
+    }
+
+    let mut out = Buffer.withCapacity(256)
+    let mut stopEarly = false
+    if (interpretEscapes or posix) {
+        while (argIndex < argc and stopEarly == false) {
+            let s = process.args[argIndex]
+            let mut i = 0
+            while (i < s.length) {
+                let mut c = s.byteAt(i)
+                i = i + 1
+                if (c == 92 and i < s.length) {
+                    let esc = s.byteAt(i)
+                    i = i + 1
+                    if (esc == 97) { c = 7 }        // \a
+                    else if (esc == 98) { c = 8 }   // \b
+                    else if (esc == 99) {           // \c
+                        stopEarly = true
+                        break
+                    }
+                    else if (esc == 101) { c = 27 } // \e
+                    else if (esc == 102) { c = 12 } // \f
+                    else if (esc == 110) { c = 10 } // \n
+                    else if (esc == 114) { c = 13 } // \r
+                    else if (esc == 116) { c = 9 }  // \t
+                    else if (esc == 118) { c = 11 } // \v
+                    else if (esc == 92) { c = 92 }  // \\
+                    else if (esc == 120) {          // \xHH
+                        if (i < s.length and isHexDigit(s.byteAt(i))) {
+                            c = hexToInt(s.byteAt(i))
+                            i = i + 1
+                            if (i < s.length and isHexDigit(s.byteAt(i))) {
+                                c = c * 16 + hexToInt(s.byteAt(i))
+                                i = i + 1
+                            }
+                        } else {
+                            out.push(92 as U8)
+                            c = esc
+                        }
+                    } else if (esc == 48) {         // \0NNN
+                        c = 0
+                        let mut digits = 0
+                        while (digits < 3 and i < s.length and isOctalDigit(s.byteAt(i))) {
+                            c = (c * 8 + (s.byteAt(i) - 48)) & 255
+                            i = i + 1
+                            digits = digits + 1
+                        }
+                    } else if (esc >= 49 and esc <= 55) { // \1..\7
+                        c = esc - 48
+                        let mut digits = 1
+                        while (digits < 3 and i < s.length and isOctalDigit(s.byteAt(i))) {
+                            c = (c * 8 + (s.byteAt(i) - 48)) & 255
+                            i = i + 1
+                            digits = digits + 1
+                        }
+                    } else {
+                        out.push(92 as U8)
+                        c = esc
+                    }
+                }
+                out.push(c as U8)
+            }
+            argIndex = argIndex + 1
+            if (stopEarly == false and argIndex < argc) {
+                out.push(32 as U8)
+            }
+        }
+    } else {
+        while (argIndex < argc) {
+            appendString(out, process.args[argIndex])
+            argIndex = argIndex + 1
+            if (argIndex < argc) { out.push(32 as U8) }
+        }
+    }
+
+    if (stopEarly == false and displayReturn) {
+        out.push(10 as U8)
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        return reportWriteError(1)
+    }
     return 0
 }

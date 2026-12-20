@@ -1,41 +1,530 @@
-import std.io
+// GNU coreutils seq behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
+
+private extern fn strtod(text: Usize, endptr: Usize) -> F64
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [OPTION]... LAST\n  or:  %s [OPTION]... FIRST LAST\n  or:  %s [OPTION]... FIRST INCREMENT LAST\n"),
+        prog, prog, prog
+    )
+        .concat(translate("Print numbers from FIRST to LAST, in steps of INCREMENT.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -f, --format=FORMAT\n         use printf style floating-point FORMAT\n"))
+        .concat(translate("  -s, --separator=STRING\n         use STRING to separate numbers (default: \\n)\n"))
+        .concat(translate("  -w, --equal-width\n         equalize width by padding with leading zeroes\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nIf FIRST or INCREMENT is omitted, it defaults to 1.  That is, an\nomitted INCREMENT defaults to 1 even when LAST is smaller than FIRST.\nThe sequence of numbers ends when the sum of the current number and\nINCREMENT would become greater than LAST.\nFIRST, INCREMENT, and LAST are interpreted as floating point values.\nINCREMENT is usually positive if FIRST is smaller than LAST, and\nINCREMENT is usually negative if FIRST is greater than LAST.\nINCREMENT must not be 0; none of FIRST, INCREMENT and LAST may be NaN.\n"))
+        .concat(translate("FORMAT must be suitable for printing one argument of type 'double';\nit defaults to %.PRECf if FIRST, INCREMENT, and LAST are all fixed point\ndecimal numbers with maximum precision PREC, and to %g otherwise.\n"))
+        .concat(ancillaryInfo("seq"))
+    return writeMessage(message, 1)
+}
+
+fn isFiniteF64(x: F64) -> Bool {
+    return (x * 0.0) == 0.0
+}
+
+fn isNanF64(x: F64) -> Bool {
+    return x != x
+}
+
+struct SeqOperand {
+    valid: Bool
+    isNan: Bool
+    value: F64
+    width: Int
+    precision: Int
+    raw: String
+}
+
+fn isAsciiSpace(b: Int) -> Bool {
+    return b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13
+}
+
+fn isHexFloat(arg: String) -> Bool {
+    let mut i = 0
+    while (i < arg.length) {
+        let ch = arg.byteAt(i)
+        if (ch == 120 or ch == 88) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn parseSeqOperand(arg: String) -> SeqOperand {
+    let mut i = 0
+    while (i < arg.length and isAsciiSpace(arg.byteAt(i))) { i = i + 1 }
+    if (i >= arg.length) {
+        return SeqOperand { valid: false, isNan: false, value: 0.0, width: 0, precision: 0, raw: arg }
+    }
+    let trimmed = arg.substring(i, arg.length - i)
+    let mut tbuf = Buffer.withCapacity(trimmed.length + 1)
+    let mut ti = 0
+    while (ti < trimmed.length) {
+        tbuf.push(trimmed.byteAt(ti) as U8)
+        ti = ti + 1
+    }
+    tbuf.push(0 as U8)
+    let endBuf = Buffer.new(8)
+    let val = strtod(tbuf.address, endBuf.address)
+    let endAddr = endBuf.readU64LE(0) as Usize
+    let startAddr = tbuf.address
+    if (endAddr == startAddr or endAddr != startAddr + (trimmed.length as Usize)) {
+        return SeqOperand { valid: false, isNan: false, value: 0.0, width: 0, precision: 0, raw: arg }
+    }
+    if (isNanF64(val)) {
+        return SeqOperand { valid: false, isNan: true, value: val, width: 0, precision: 0, raw: arg }
+    }
+
+    let mut start = 0
+    if (trimmed.byteAt(0) == 43) { start = 1 }
+    let body = trimmed.substring(start, trimmed.length - start)
+
+    let mut width = 0
+    let mut precision = 2147483647
+    let dot = body.indexOf(".")
+    if (dot < 0 and body.indexOf("p") < 0 and body.indexOf("P") < 0) {
+        precision = 0
+    }
+
+    if (isHexFloat(body.clone()) == false and isFiniteF64(val)) {
+        width = body.length
+        let mut fracLen = 0
+        if (dot >= 0) {
+            let mut ep = dot + 1
+            while (ep < body.length and body.byteAt(ep) != 101 and body.byteAt(ep) != 69) {
+                ep = ep + 1
+            }
+            fracLen = ep - (dot + 1)
+            precision = fracLen
+            if (fracLen == 0) {
+                width = width - 1
+            } else if (dot == 0 or body.byteAt(dot - 1) < 48 or body.byteAt(dot - 1) > 57) {
+                width = width + 1
+            }
+        }
+        let mut eIdx = body.indexOf("e")
+        if (eIdx < 0) { eIdx = body.indexOf("E") }
+        if (eIdx >= 0) {
+            let expStr = body.substring(eIdx + 1, body.length - eIdx - 1)
+            let mut expVal = 0
+            let mut expNeg = false
+            let mut ei = 0
+            if (ei < expStr.length and expStr.byteAt(ei) == 45) {
+                expNeg = true
+                ei = ei + 1
+            } else if (ei < expStr.length and expStr.byteAt(ei) == 43) {
+                ei = ei + 1
+            }
+            while (ei < expStr.length and expStr.byteAt(ei) >= 48 and expStr.byteAt(ei) <= 57) {
+                if (expVal < 1000000) {
+                    expVal = expVal * 10 + (expStr.byteAt(ei) - 48)
+                }
+                ei = ei + 1
+            }
+            if (expNeg) { expVal = 0 - expVal }
+            if (expVal < 0) {
+                precision = precision - expVal
+            } else if (expVal < precision) {
+                precision = precision - expVal
+            } else {
+                precision = 0
+            }
+            width = width - (body.length - eIdx)
+            if (expVal < 0) {
+                if (dot >= 0) {
+                    if (eIdx == dot + 1) { width = width + 1 }
+                } else {
+                    width = width + 1
+                }
+                width = width - expVal
+            } else {
+                if (dot >= 0 and precision == 0 and fracLen > 0) {
+                    width = width - 1
+                }
+                let mut adj = expVal
+                if (fracLen < adj) { adj = adj - fracLen }
+                else { adj = 0 }
+                width = width + adj
+            }
+        }
+    }
+
+    return SeqOperand { valid: true, isNan: false, value: val, width: width, precision: precision, raw: body }
+}
+
+fn validateFormat(fmt: String) -> Bool {
+    let mut i = 0
+    let mut sawSpec = false
+    while (i < fmt.length) {
+        if (fmt.byteAt(i) != 37) {
+            i = i + 1
+            continue
+        }
+        if (i + 1 < fmt.length and fmt.byteAt(i + 1) == 37) {
+            i = i + 2
+            continue
+        }
+        if (sawSpec) {
+            emitError(formatOne(translate("format %s has too many %% directives"), quoteArg(fmt)))
+            return false
+        }
+        sawSpec = true
+        i = i + 1
+        while (i < fmt.length) {
+            let c = fmt.byteAt(i)
+            if (c == 45 or c == 43 or c == 35 or c == 48 or c == 32 or c == 39) { i = i + 1 }
+            else { break }
+        }
+        while (i < fmt.length and fmt.byteAt(i) >= 48 and fmt.byteAt(i) <= 57) { i = i + 1 }
+        if (i < fmt.length and fmt.byteAt(i) == 46) {
+            i = i + 1
+            while (i < fmt.length and fmt.byteAt(i) >= 48 and fmt.byteAt(i) <= 57) { i = i + 1 }
+        }
+        if (i < fmt.length and fmt.byteAt(i) == 76) { i = i + 1 }
+        if (i >= fmt.length) {
+            emitError(formatOne(translate("format %s ends in %%"), quoteArg(fmt)))
+            return false
+        }
+        let spec = fmt.byteAt(i)
+        if (spec != 101 and spec != 102 and spec != 103 and spec != 97 and spec != 69 and spec != 70 and spec != 71 and spec != 65) {
+            emitError(formatTwo(translate("format %s has unknown %%%c directive"), quoteArg(fmt), fmt.substring(i, 1)))
+            return false
+        }
+        i = i + 1
+    }
+    if (sawSpec == false) {
+        emitError(formatOne(translate("format %s has no %% directive"), quoteArg(fmt)))
+        return false
+    }
+    return true
+}
+
+fn formatValue(fmt: String, x: F64) -> String {
+    let mut cap = 128
+    loop {
+        let buf = Buffer.new(cap)
+        let n = snprintf(buf.address, cap as Usize, fmt.clone(), x)
+        if (n < 0) { return "" }
+        if (n < cap) { return buf.slice(0, n).toString() }
+        cap = n + 1
+    }
+}
+
+fn isAllDigitsSeq(text: String) -> Bool {
+    if (text.length == 0) { return false }
+    let mut i = 0
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn isNegativeNumArg(arg: String) -> Bool {
+    if (arg.length < 2 or arg.byteAt(0) != 45) { return false }
+    let c = arg.byteAt(1)
+    return (c >= 48 and c <= 57) or c == 46
+}
+
+fn appendStrSeq(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn flushSeqOut(inout out: Buffer, force: Bool) -> Bool {
+    if (out.length == 0) { return true }
+    if (force or out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
 
 fn main() -> Int {
-    if (process.args.count < 2 or process.args.count > 4) {
-        eprintln("seq: usage: seq LAST | seq FIRST LAST | seq FIRST STEP LAST")
+    initializeLocale()
+    let args = process.args
+    let mut hasFormat = false
+    let mut fmtStr = ""
+    let mut sepStr = "\n"
+    let mut equalWidth = false
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("equal-width")
+    longOpts.push("format")
+    longOpts.push("separator")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-" or isNegativeNumArg(arg.clone())) {
+            operands.push(arg)
+            i = i + 1
+            // Stop parsing options once an operand is seen (matches GNU seq).
+            while (i < args.count) {
+                operands.push(args[i].clone())
+                i = i + 1
+            }
+            break
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("seq", "Ulrich Drepper")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                equalWidth = true
+            } else {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 1) {
+                    fmtStr = sval
+                    hasFormat = true
+                } else {
+                    sepStr = sval
+                }
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 119) {
+                equalWidth = true
+                j = j + 1
+            } else if (ch == 102 or ch == 115) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 102) {
+                    fmtStr = sval
+                    hasFormat = true
+                } else {
+                    sepStr = sval
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (operands.length < 1) {
+        emitMissingOperand()
         return 1
     }
-    let mut first = 1
-    let mut step = 1
-    let mut last = 0
-    if (process.args.count == 2) {
-        let parsed = process.args[1].parseInt()
-        if (parsed == none) { return 1 }
-        last = expect(parsed)
-    } else if (process.args.count == 3) {
-        let a = process.args[1].parseInt()
-        let b = process.args[2].parseInt()
-        if (a == none or b == none) { return 1 }
-        first = expect(a)
-        last = expect(b)
+    if (operands.length > 3) {
+        emitExtraOperand(operands[3].clone())
+        return 1
+    }
+    if (hasFormat) {
+        if (validateFormat(fmtStr.clone()) == false) {
+            return 1
+        }
+        if (equalWidth) {
+            emitError(translate("format string may not be specified when printing equal width strings"))
+            tryHelp()
+            return 1
+        }
+    }
+
+    let mut firstOp = parseSeqOperand("1")
+    let mut stepOp = parseSeqOperand("1")
+    let mut lastOp = parseSeqOperand("1")
+
+    if (operands.length == 1) {
+        lastOp = parseSeqOperand(operands[0].clone())
+    } else if (operands.length == 2) {
+        firstOp = parseSeqOperand(operands[0].clone())
+        lastOp = parseSeqOperand(operands[1].clone())
     } else {
-        let a = process.args[1].parseInt()
-        let b = process.args[2].parseInt()
-        let c = process.args[3].parseInt()
-        if (a == none or b == none or c == none) { return 1 }
-        first = expect(a)
-        step = expect(b)
-        last = expect(c)
+        firstOp = parseSeqOperand(operands[0].clone())
+        stepOp = parseSeqOperand(operands[1].clone())
+        lastOp = parseSeqOperand(operands[2].clone())
     }
-    if (step == 0) {
-        eprintln("seq: zero increment")
+
+    if (firstOp.valid == false) {
+        if (firstOp.isNan) {
+            emitError(formatTwo(translate("invalid %s argument: %s"), quoteArg("not-a-number"), quoteArg(operands[0].clone())))
+        } else {
+            emitError(formatOne(translate("invalid floating point argument: %s"), quoteArg(operands[0].clone())))
+        }
+        tryHelp()
         return 1
     }
-    let mut value = first
-    while ((step > 0 and value <= last) or (step < 0 and value >= last)) {
-        println(value)
-        value = value + step
+    if (stepOp.valid == false) {
+        if (stepOp.isNan) {
+            emitError(formatTwo(translate("invalid %s argument: %s"), quoteArg("not-a-number"), quoteArg(operands[1].clone())))
+        } else {
+            emitError(formatOne(translate("invalid floating point argument: %s"), quoteArg(operands[1].clone())))
+        }
+        tryHelp()
+        return 1
+    }
+    if (lastOp.valid == false) {
+        let lastArg = operands[operands.length - 1].clone()
+        if (lastOp.isNan) {
+            emitError(formatTwo(translate("invalid %s argument: %s"), quoteArg("not-a-number"), quoteArg(lastArg)))
+        } else {
+            emitError(formatOne(translate("invalid floating point argument: %s"), quoteArg(lastArg)))
+        }
+        tryHelp()
+        return 1
+    }
+
+    if (stepOp.value == 0.0) {
+        emitError(formatOne(translate("invalid Zero increment value: %s"), quoteArg(operands[1].clone())))
+        tryHelp()
+        return 1
+    }
+
+    let mut out = Buffer.withCapacity(65536)
+
+    // Fast path for non-negative integer sequences without -f and with default separator.
+    let fastOk = hasFormat == false and firstOp.precision == 0 and stepOp.precision == 0 and lastOp.precision == 0
+        and isFiniteF64(firstOp.value) and isFiniteF64(stepOp.value) and isFiniteF64(lastOp.value)
+        and isAllDigitsSeq(firstOp.raw.clone()) and isAllDigitsSeq(stepOp.raw.clone()) and isAllDigitsSeq(lastOp.raw.clone())
+
+    if (fastOk) {
+        let mut fv = firstOp.value as I64
+        let sv = stepOp.value as I64
+        let lv = lastOp.value as I64
+        let mut maxW = firstOp.width
+        if (lastOp.width > maxW) { maxW = lastOp.width }
+        if (sv > (0 as I64) and fv <= lv) {
+            let mut cur = fv
+            let mut printed = false
+            loop {
+                if (printed) { appendStrSeq(out, sepStr.clone()) }
+                let s = cur.toString()
+                if (equalWidth and s.length < maxW) {
+                    let mut p = maxW - s.length
+                    while (p > 0) {
+                        out.push(48 as U8)
+                        p = p - 1
+                    }
+                }
+                appendStrSeq(out, s)
+                printed = true
+                if (flushSeqOut(out, false) == false) { return 1 }
+                if (cur > lv - sv) { break }
+                cur = cur + sv
+            }
+            out.push(10 as U8)
+            if (flushSeqOut(out, true) == false) { return 1 }
+        }
+        return 0
+    }
+
+    let mut activeFmt = fmtStr.clone()
+    if (hasFormat == false) {
+        let mut prec = firstOp.precision
+        if (stepOp.precision > prec) { prec = stepOp.precision }
+        if (lastOp.precision > prec) { prec = lastOp.precision }
+        if (prec == 2147483647 or (lastOp.precision == 0 and isFiniteF64(lastOp.value) == false)) {
+            activeFmt = "%g"
+        } else {
+            let mut width = 0
+            if (equalWidth) {
+                let mut fW = firstOp.width + (prec - firstOp.precision)
+                if (firstOp.precision == 0 and prec > 0) { fW = fW + 1 }
+                let mut lW = lastOp.width + (prec - lastOp.precision)
+                if (lastOp.precision == 0 and prec > 0) { lW = lW + 1 }
+                width = fW
+                if (lW > width) { width = lW }
+                activeFmt = "%0".concat(width.toString(), ".", prec.toString(), "f")
+            } else {
+                activeFmt = "%.".concat(prec.toString(), "f")
+            }
+        }
+    }
+
+    let first = firstOp.value
+    let step = stepOp.value
+    let last = lastOp.value
+    let outOfRange = if (step < 0.0) { first < last } else { last < first }
+    if (outOfRange == false) {
+        let mut idx = 0.0
+        let mut printed = false
+        loop {
+            let x = first + idx * step
+            let done = if (step < 0.0) { x < last } else { last < x }
+            if (done) { break }
+            if (printed) { appendStrSeq(out, sepStr.clone()) }
+            appendStrSeq(out, formatValue(activeFmt.clone(), x))
+            printed = true
+            if (flushSeqOut(out, false) == false) { return 1 }
+            idx = idx + 1.0
+        }
+        out.push(10 as U8)
+        if (flushSeqOut(out, true) == false) { return 1 }
     }
     return 0
 }

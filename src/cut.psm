@@ -1,55 +1,826 @@
+// GNU coreutils cut behavior. GPL-3.0-or-later.
+import core.cli
+import core.expand_common
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    if (process.args.count < 2) {
-        eprintln("cut: expected a file")
-        return 1
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn iswblank(value: U32) -> Int
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s OPTION... [FILE]...\n"), programName())
+        .concat(translate("Print selected parts of lines from each FILE to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -b, --bytes=LIST\n         select only these byte positions\n"))
+        .concat(translate("  -c, --characters=LIST\n         select only these character positions\n"))
+        .concat(translate("      --complement\n         complement the set of selected bytes, characters or fields\n"))
+        .concat(translate("  -d, --delimiter=DELIM\n         use DELIM instead of TAB for field delimiter\n"))
+        .concat(translate("  -f, --fields=LIST\n         select only these fields;  also print any line that contains\n         no delimiter character, unless the -s option is specified\n"))
+        .concat(translate("  -F LIST\n         like -f, but also implies -w and -O ' '\n"))
+        .concat(translate("  -n, --no-partial\n         with -b, don't output partial multi-byte characters\n"))
+        .concat(translate("  -O, --output-delimiter=STRING\n         use STRING as the output delimiter;\n         the default is to use the input delimiter\n"))
+        .concat(translate("  -s, --only-delimited\n         do not print lines not containing delimiters\n"))
+        .concat(translate("  -w, --whitespace-delimited[=trimmed]\n         use a run of blank characters as the field delimiter;\n         with 'trimmed', ignore leading and trailing blanks\n"))
+        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nUse one, and only one of -b, -c, -f or -F.  Each LIST is made up of one\nrange, or many ranges separated by commas.  Selected input is written\nin the same order that it is read, and is written exactly once.\n"))
+        .concat(translate("Each range is one of:\n\n  N     N'th byte, character or field, counted from 1\n  N-    from N'th byte, character or field, to end of line\n  N-M   from N'th to M'th (included) byte, character or field\n  -M    from first to M'th (included) byte, character or field\n"))
+        .concat(ancillaryInfo("cut"))
+    return writeMessage(message, 1)
+}
+
+fn cutMaxU64() -> U64 { return 18446744073709551615 as U64 }
+
+struct RangePair {
+    lo: U64
+    hi: U64
+}
+
+fn parseRangeNum(text: String, start: Int, inout outEnd: Vec<Int>) -> U64? {
+    let mut i = start
+    if (i >= text.length or text.byteAt(i) < 48 or text.byteAt(i) > 57) {
+        outEnd.push(i)
+        return none
     }
-    let mut delimiter = '\t'
-    let mut index = 1
-    let mut fieldsSpec = "1"
-    while (index < process.args.count) {
-        if (process.args[index].equals("-d") and index + 1 < process.args.count) {
-            delimiter = process.args[index + 1].charAt(0)
-            index = index + 2
-        } else if (process.args[index].equals("-f") and index + 1 < process.args.count) {
-            fieldsSpec = process.args[index + 1]
-            index = index + 2
+    let mut val: U64 = 0 as U64
+    let mut overflow = false
+    let limit = cutMaxU64()
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { break }
+        let d = (ch - 48) as U64
+        if (overflow or val > (limit - d) / (10 as U64)) { overflow = true }
+        else { val = val * (10 as U64) + d }
+        i = i + 1
+    }
+    outEnd.push(i)
+    if (overflow) { return limit - (1 as U64) }
+    return val
+}
+
+fn parseRanges(spec: String, usePos: Bool, complement: Bool) -> Vec<RangePair>? {
+    let noun = if (usePos) { translate("byte/character") } else { translate("field") }
+    let fromOne = if (usePos) { translate("byte/character positions are numbered from 1") } else { translate("fields are numbered from 1") }
+    let mut raw: Vec<RangePair> = []
+    let mut i = 0
+    let mut lhs: U64 = 0 as U64
+    let mut initial = false
+    let mut dashFound = false
+    let mut inDigits = false
+
+    loop {
+        if (i >= spec.length or spec.byteAt(i) == 44 or spec.byteAt(i) == 32 or spec.byteAt(i) == 9) {
+            if (dashFound) {
+                if (initial == false and inDigits == false) {
+                    emitError(translate("invalid range with no endpoint: -"))
+                    tryHelp()
+                    return none
+                }
+                let lo = if (initial) { lhs } else { 1 as U64 }
+                let hi = cutMaxU64()
+                raw.push(RangePair { lo: lo, hi: hi })
+            } else if (inDigits) {
+                raw.push(RangePair { lo: lhs, hi: lhs })
+            } else {
+                emitError(fromOne)
+                tryHelp()
+                return none
+            }
+            if (i >= spec.length) { break }
+            i = i + 1
+            while (i < spec.length and (spec.byteAt(i) == 44 or spec.byteAt(i) == 32 or spec.byteAt(i) == 9)) {
+                i = i + 1
+            }
+            if (i >= spec.length) { break }
+            lhs = 0 as U64
+            initial = false
+            dashFound = false
+            inDigits = false
+            continue
+        }
+
+        let ch = spec.byteAt(i)
+        if (ch == 45) {
+            if (dashFound) {
+                emitError(formatOne(translate("invalid %s range"), noun))
+                tryHelp()
+                return none
+            }
+            dashFound = true
+            initial = inDigits
+            if (initial and lhs == (0 as U64)) {
+                emitError(fromOne)
+                tryHelp()
+                return none
+            }
+            inDigits = false
+            i = i + 1
+            continue
+        }
+        if (ch >= 48 and ch <= 57) {
+            let mut endArr: Vec<Int> = []
+            if let num = parseRangeNum(spec.clone(), i, endArr) {
+                let endIdx = endArr[0]
+                if (num == (0 as U64)) {
+                    emitError(fromOne)
+                    tryHelp()
+                    return none
+                }
+                if (dashFound) {
+                    let lo = if (initial) { lhs } else { 1 as U64 }
+                    if (num < lo) {
+                        emitError(translate("invalid decreasing range"))
+                        tryHelp()
+                        return none
+                    }
+                    raw.push(RangePair { lo: lo, hi: num })
+                    // Expect delimiter or end of string after N-M.
+                    i = endIdx
+                    if (i < spec.length and spec.byteAt(i) != 44 and spec.byteAt(i) != 32 and spec.byteAt(i) != 9) {
+                        emitError(formatOne(translate("invalid %s range"), quoteArg(spec.substring(i, spec.length - i))))
+                        tryHelp()
+                        return none
+                    }
+                    if (i >= spec.length) { break }
+                    i = i + 1
+                    while (i < spec.length and (spec.byteAt(i) == 44 or spec.byteAt(i) == 32 or spec.byteAt(i) == 9)) {
+                        i = i + 1
+                    }
+                    if (i >= spec.length) { break }
+                    lhs = 0 as U64
+                    initial = false
+                    dashFound = false
+                    inDigits = false
+                    continue
+                } else {
+                    lhs = num
+                    inDigits = true
+                    i = endIdx
+                    continue
+                }
+            } else {
+                emitError(formatOne(translate("invalid %s range"), quoteArg(spec.substring(i, spec.length - i))))
+                tryHelp()
+                return none
+            }
+        }
+        emitError(formatOne(translate("invalid %s value %s"), noun))
+        tryHelp()
+        return none
+    }
+
+    if (raw.length == 0) {
+        emitError(formatOne(translate("%s list is empty"), noun))
+        tryHelp()
+        return none
+    }
+
+    // Insertion sort by lo ascending, then hi ascending.
+    let mut s = 1
+    while (s < raw.length) {
+        let keyLo = raw[s].lo
+        let keyHi = raw[s].hi
+        let mut k = s - 1
+        while (k >= 0 and (raw[k].lo > keyLo or (raw[k].lo == keyLo and raw[k].hi > keyHi))) {
+            let rLo = raw[k].lo
+            let rHi = raw[k].hi
+            raw[k + 1] = RangePair { lo: rLo, hi: rHi }
+            k = k - 1
+        }
+        raw[k + 1] = RangePair { lo: keyLo, hi: keyHi }
+        s = s + 1
+    }
+
+    // Merge overlapping/adjacent ranges.
+    let mut merged: Vec<RangePair> = []
+    merged.push(RangePair { lo: raw[0].lo, hi: raw[0].hi })
+    let mut m = 1
+    while (m < raw.length) {
+        let curLo = raw[m].lo
+        let curHi = raw[m].hi
+        let lastIdx = merged.length - 1
+        let lastLo = merged[lastIdx].lo
+        let lastHi = merged[lastIdx].hi
+        if (lastHi == cutMaxU64() or curLo <= lastHi + (1 as U64)) {
+            if (curHi > lastHi) {
+                merged[lastIdx] = RangePair { lo: lastLo, hi: curHi }
+            }
         } else {
+            merged.push(RangePair { lo: curLo, hi: curHi })
+        }
+        m = m + 1
+    }
+
+    if (complement == false) {
+        return merged
+    }
+
+    let mut comp: Vec<RangePair> = []
+    let mut nextLo: U64 = 1 as U64
+    let mut ci = 0
+    while (ci < merged.length) {
+        let r = merged[ci]
+        if (r.lo > nextLo) {
+            comp.push(RangePair { lo: nextLo, hi: r.lo - (1 as U64) })
+        }
+        if (r.hi == cutMaxU64()) {
+            nextLo = cutMaxU64()
             break
         }
+        nextLo = r.hi + (1 as U64)
+        ci = ci + 1
     }
-    let mut text = ""
-    if (process.args.count > index and process.args[index] != "-") { text = readFile(process.args[index]) }
-    else { text = readAll() }
-    for line in text.lines() {
-        let fields = line.split(delimiter)
-        let selections = fieldsSpec.split(',')
-        let mut selected = ""
-        let mut fieldIndex = 0
-        for selection in selections {
-            let dash = selection.indexOf('-')
-            let mut first = selection.parseInt()
-            if (first == none) { continue }
-            let mut start = expect(first)
-            let mut finish = start
-            if (dash >= 0) {
-                let parsedFinish = selection.substring(dash + 1, selection.length - dash - 1).parseInt()
-                if (parsedFinish == none) { continue }
-                finish = expect(parsedFinish)
-            }
-            while (start <= finish and start <= fields.length) {
-                if (start > 0) {
-                    if (selected.length > 0) { selected = selected + delimiter.toString() }
-                    selected = selected + fields[start - 1]
-                    fieldIndex = fieldIndex + 1
+    if (merged[merged.length - 1].hi != cutMaxU64()) {
+        comp.push(RangePair { lo: nextLo, hi: cutMaxU64() })
+    }
+    return comp
+}
+
+fn isSelected(ranges: Vec<RangePair>, idx: U64) -> Bool {
+    let mut i = 0
+    while (i < ranges.length) {
+        let r = ranges[i]
+        if (idx < r.lo) { return false }
+        if (idx <= r.hi) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn flushCutOut(inout out: Buffer, force: Bool) -> Bool {
+    if (out.length == 0) { return true }
+    if (force or out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn appendBufRange(inout dst: Buffer, src: Buffer, start: Int, len: Int) {
+    let mut i = 0
+    while (i < len) {
+        dst.push(src.readU8(start + i))
+        i = i + 1
+    }
+}
+
+fn isWsCodepoint(cp: Int) -> Bool {
+    if (cp == 32 or cp == 9) { return true }
+    if (cp < 128) { return false }
+    return iswblank(cp as U32) != 0
+}
+
+fn processLineBytes(line: Buffer, contentLen: Int, hasEol: Bool, eol: U8, ranges: Vec<RangePair>, outDelim: Buffer, noSplit: Bool, multi: Bool, wide: Buffer, inout mbState: Buffer, inout out: Buffer) -> Bool {
+    let mut printedAny = false
+    let mut inRange = false
+    if (multi == false or noSplit == false) {
+        let mut i = 0
+        while (i < contentLen) {
+            let pos = (i + 1) as U64
+            let sel = isSelected(ranges, pos)
+            if (sel) {
+                if (printedAny and inRange == false and outDelim.length > 0) {
+                    appendBufRange(out, outDelim, 0, outDelim.length)
                 }
-                start = start + 1
+                out.push(line.readU8(i))
+                printedAny = true
+                inRange = true
+            } else {
+                inRange = false
+            }
+            i = i + 1
+        }
+    } else {
+        // -b with -n: include multibyte char only if its last byte is selected.
+        let mut i = 0
+        while (i < contentLen) {
+            let mc = decodeMbChar(line, i, true, multi, wide, mbState)
+            let endPos = (i + mc.len) as U64
+            if (isSelected(ranges, endPos)) {
+                if (printedAny and inRange == false and outDelim.length > 0) {
+                    appendBufRange(out, outDelim, 0, outDelim.length)
+                }
+                appendBufRange(out, line, i, mc.len)
+                printedAny = true
+                inRange = true
+            } else {
+                inRange = false
+            }
+            i = i + mc.len
+        }
+    }
+    if (hasEol) { out.push(eol) }
+    else if (contentLen > 0) { out.push(eol) }
+    return flushCutOut(out, false)
+}
+
+fn processLineChars(line: Buffer, contentLen: Int, hasEol: Bool, eol: U8, ranges: Vec<RangePair>, outDelim: Buffer, multi: Bool, wide: Buffer, inout mbState: Buffer, inout out: Buffer) -> Bool {
+    let mut printedAny = false
+    let mut inRange = false
+    let mut charIdx: U64 = 0 as U64
+    let mut i = 0
+    while (i < contentLen) {
+        let mc = decodeMbChar(line, i, true, multi, wide, mbState)
+        charIdx = charIdx + (1 as U64)
+        if (isSelected(ranges, charIdx)) {
+            if (printedAny and inRange == false and outDelim.length > 0) {
+                appendBufRange(out, outDelim, 0, outDelim.length)
+            }
+            appendBufRange(out, line, i, mc.len)
+            printedAny = true
+            inRange = true
+        } else {
+            inRange = false
+        }
+        i = i + mc.len
+    }
+    if (hasEol or contentLen > 0) { out.push(eol) }
+    return flushCutOut(out, false)
+}
+
+fn matchDelimAt(buf: Buffer, pos: Int, lim: Int, delim: Buffer) -> Bool {
+    if (pos + delim.length > lim) { return false }
+    let mut k = 0
+    while (k < delim.length) {
+        if (buf.readU8(pos + k) != delim.readU8(k)) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn processLineFields(line: Buffer, contentLen: Int, eol: U8, ranges: Vec<RangePair>, delim: Buffer, outDelim: Buffer, suppress: Bool, wsMode: Bool, trimOuterWs: Bool, multi: Bool, wide: Buffer, inout mbState: Buffer, inout out: Buffer) -> Bool {
+    let mut starts: Vec<Int> = []
+    let mut lens: Vec<Int> = []
+    let mut foundDelim = false
+
+    if (wsMode) {
+        let mut p = 0
+        let mut end = contentLen
+        if (trimOuterWs) {
+            while (p < end) {
+                let mc = decodeMbChar(line, p, true, multi, wide, mbState)
+                if (isWsCodepoint(mc.ch) == false) { break }
+                p = p + mc.len
+            }
+            while (end > p) {
+                // Find start of last char by walking from p if multibyte, else end - 1.
+                if (multi == false or (line.readU8(end - 1) as Int) < 128) {
+                    if (isWsCodepoint(line.readU8(end - 1) as Int) == false) { break }
+                    end = end - 1
+                } else {
+                    let mut back = end - 1
+                    while (back > p and ((line.readU8(back) as Int) & 192) == 128) {
+                        back = back - 1
+                    }
+                    let mc = decodeMbChar(line, back, true, multi, wide, mbState)
+                    if (isWsCodepoint(mc.ch) == false) { break }
+                    end = back
+                }
             }
         }
-        if (fieldIndex > 0) { println(selected) }
+        let mut fStart = p
+        while (p < end) {
+            let mc = decodeMbChar(line, p, true, multi, wide, mbState)
+            if (isWsCodepoint(mc.ch)) {
+                foundDelim = true
+                starts.push(fStart)
+                lens.push(p - fStart)
+                while (p < end) {
+                    let mc2 = decodeMbChar(line, p, true, multi, wide, mbState)
+                    if (isWsCodepoint(mc2.ch) == false) { break }
+                    p = p + mc2.len
+                }
+                fStart = p
+            } else {
+                p = p + mc.len
+            }
+        }
+        starts.push(fStart)
+        lens.push(end - fStart)
+    } else {
+        let mut fStart = 0
+        let mut p = 0
+        while (p < contentLen) {
+            if (multi == false or delim.length == 1) {
+                if (matchDelimAt(line, p, contentLen, delim)) {
+                    foundDelim = true
+                    starts.push(fStart)
+                    lens.push(p - fStart)
+                    p = p + delim.length
+                    fStart = p
+                } else {
+                    p = p + 1
+                }
+            } else {
+                let mc = decodeMbChar(line, p, true, multi, wide, mbState)
+                if (matchDelimAt(line, p, contentLen, delim)) {
+                    foundDelim = true
+                    starts.push(fStart)
+                    lens.push(p - fStart)
+                    p = p + delim.length
+                    fStart = p
+                } else {
+                    p = p + mc.len
+                }
+            }
+        }
+        starts.push(fStart)
+        lens.push(contentLen - fStart)
     }
-    return 0
+
+    if (foundDelim == false) {
+        if (suppress == false) {
+            appendBufRange(out, line, 0, contentLen)
+            out.push(eol)
+        }
+        return flushCutOut(out, false)
+    }
+
+    let mut printedAny = false
+    let mut fi = 0
+    while (fi < starts.length) {
+        let fieldNum = (fi + 1) as U64
+        if (isSelected(ranges, fieldNum)) {
+            if (printedAny) {
+                appendBufRange(out, outDelim, 0, outDelim.length)
+            }
+            appendBufRange(out, line, starts[fi], lens[fi])
+            printedAny = true
+        }
+        fi = fi + 1
+    }
+    out.push(eol)
+    return flushCutOut(out, false)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut cutMode = 0 // 0=none, 1=bytes, 2=chars, 3=fields
+    let mut specStr = ""
+    let mut hasSpec = false
+    let mut delimStr = ""
+    let mut delimSpecified = false
+    let mut wsMode = false
+    let mut wsSpecified = false
+    let mut trimOuterWs = false
+    let mut spaceOutDefault = false
+    let mut hasOutDelim = false
+    let mut outDelimStr = ""
+    let mut suppress = false
+    let mut noSplit = false
+    let mut complement = false
+    let mut eol: U8 = 10 as U8
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("bytes")
+    longOpts.push("characters")
+    longOpts.push("fields")
+    longOpts.push("delimiter")
+    longOpts.push("no-partial")
+    longOpts.push("whitespace-delimited")
+    longOpts.push("only-delimited")
+    longOpts.push("output-delimiter")
+    longOpts.push("complement")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 10) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 11) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("cut", "David M. Ihnat, David MacKenzie, and Jim Meyering")
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                noSplit = true
+            } else if (matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                suppress = true
+            } else if (matched == 8) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                complement = true
+            } else if (matched == 9) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                eol = 0 as U8
+            } else if (matched == 5) {
+                wsMode = true
+                wsSpecified = true
+                if (hasEq) {
+                    if ("trimmed".startsWith(val) and val.length > 0) {
+                        trimOuterWs = true
+                    } else {
+                        emitError(formatTwo(translate("invalid argument %s for %s"), quoteArg(val), quoteArg("--whitespace-delimited")))
+                        eprintln(translate("Valid arguments are:\n  - 'trimmed'"))
+                        tryHelp()
+                        return 1
+                    }
+                }
+            } else {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 0 or matched == 1 or matched == 2) {
+                    if (hasSpec) {
+                        emitError(translate("only one list may be specified"))
+                        tryHelp()
+                        return 1
+                    }
+                    cutMode = matched + 1
+                    specStr = sval
+                    hasSpec = true
+                } else if (matched == 3) {
+                    delimStr = sval
+                    delimSpecified = true
+                } else if (matched == 7) {
+                    outDelimStr = sval
+                    hasOutDelim = true
+                }
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 110) {
+                noSplit = true
+                j = j + 1
+            } else if (ch == 115) {
+                suppress = true
+                j = j + 1
+            } else if (ch == 119) {
+                wsMode = true
+                wsSpecified = true
+                j = j + 1
+            } else if (ch == 122) {
+                eol = 0 as U8
+                j = j + 1
+            } else if (ch == 98 or ch == 99 or ch == 102 or ch == 70 or ch == 100 or ch == 79) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 98 or ch == 99 or ch == 102 or ch == 70) {
+                    if (hasSpec) {
+                        emitError(translate("only one list may be specified"))
+                        tryHelp()
+                        return 1
+                    }
+                    if (ch == 98) { cutMode = 1 }
+                    else if (ch == 99) { cutMode = 2 }
+                    else { cutMode = 3 }
+                    if (ch == 70) {
+                        wsMode = true
+                        spaceOutDefault = true
+                    }
+                    specStr = sval
+                    hasSpec = true
+                } else if (ch == 100) {
+                    delimStr = sval
+                    delimSpecified = true
+                } else if (ch == 79) {
+                    outDelimStr = sval
+                    hasOutDelim = true
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (hasSpec == false) {
+        emitError(translate("you must specify a list of bytes, characters, or fields"))
+        tryHelp()
+        return 1
+    }
+    if (cutMode == 1 or cutMode == 2) {
+        if (delimSpecified or wsMode) {
+            emitError(translate("an input delimiter makes sense\n\tonly when operating on fields"))
+            tryHelp()
+            return 1
+        }
+        if (suppress) {
+            emitError(translate("suppressing non-delimited lines makes sense\n\tonly when operating on fields"))
+            tryHelp()
+            return 1
+        }
+    }
+    if (delimSpecified and wsSpecified) {
+        emitError(translate("-d and -w are mutually exclusive"))
+        tryHelp()
+        return 1
+    }
+    if (delimSpecified and wsSpecified == false) {
+        wsMode = false
+    }
+
+    let multi = isMultibyteLocale()
+    let mut mbState = Buffer.new(128)
+    let wide = Buffer.new(4)
+
+    let mut delimBuf = Buffer.withCapacity(8)
+    if (delimSpecified == false) {
+        delimBuf.push(9 as U8)
+    } else if (delimStr.length == 0) {
+        delimBuf.push(0 as U8)
+    } else {
+        let mut raw = Buffer.withCapacity(delimStr.length)
+        let mut k = 0
+        while (k < delimStr.length) {
+            raw.push(delimStr.byteAt(k) as U8)
+            k = k + 1
+        }
+        let mc = decodeMbChar(raw, 0, true, multi, wide, mbState)
+        if (mc.len != raw.length) {
+            emitError(translate("the delimiter must be a single character"))
+            tryHelp()
+            return 1
+        }
+        delimBuf.append(raw)
+    }
+
+    let mut outDelimBuf = Buffer.withCapacity(16)
+    if (hasOutDelim) {
+        if (outDelimStr.length == 0) {
+            outDelimBuf.push(0 as U8)
+        } else {
+            let mut k = 0
+            while (k < outDelimStr.length) {
+                outDelimBuf.push(outDelimStr.byteAt(k) as U8)
+                k = k + 1
+            }
+        }
+    } else if (spaceOutDefault) {
+        outDelimBuf.push(32 as U8)
+    } else if (cutMode == 3) {
+        outDelimBuf.append(delimBuf)
+    }
+
+    let usePos = cutMode == 1 or cutMode == 2
+    let rangesOpt = parseRanges(specStr, usePos, complement)
+    if let ranges = rangesOpt {
+        if (files.length == 0) { files.push("-") }
+        let input = Buffer.new(65536)
+        let mut line = Buffer.withCapacity(256)
+        let mut out = Buffer.withCapacity(65536)
+        let mut ok = true
+        let mut fi = 0
+
+        while (fi < files.length) {
+            let path = files[fi].clone()
+            fi = fi + 1
+            let isStdin = path == "-"
+            let mut fd = 0
+            if (isStdin == false) {
+                setErrno(0)
+                fd = open(path.clone(), 0)
+                if (fd < 0) {
+                    emitErrnoError(quotefArg(path), currentErrno())
+                    ok = false
+                    continue
+                }
+            }
+            let mut pos = 0
+            let mut nread = 0
+            let mut eof = false
+            loop {
+                line.clear()
+                let mut gotAny = false
+                let mut hasEol = false
+                loop {
+                    if (pos >= nread) {
+                        if (eof) { break }
+                        setErrno(0)
+                        let n = read(fd, input.address, 65536)
+                        if (n < (0 as I64)) {
+                            if (currentErrno() == 4) { continue }
+                            emitErrnoError(quotefArg(path.clone()), currentErrno())
+                            ok = false
+                            eof = true
+                            break
+                        }
+                        if (n == (0 as I64)) {
+                            eof = true
+                            break
+                        }
+                        pos = 0
+                        nread = n as Int
+                    }
+                    while (pos < nread) {
+                        let b = input.readU8(pos)
+                        pos = pos + 1
+                        gotAny = true
+                        if (b == eol) {
+                            hasEol = true
+                            break
+                        }
+                        line.push(b)
+                    }
+                    if (hasEol) { break }
+                }
+                if (gotAny == false) { break }
+
+                let mut lineOk = false
+                if (cutMode == 1) {
+                    lineOk = processLineBytes(line, line.length, hasEol, eol, ranges, outDelimBuf, noSplit, multi, wide, mbState, out)
+                } else if (cutMode == 2) {
+                    lineOk = processLineChars(line, line.length, hasEol, eol, ranges, outDelimBuf, multi, wide, mbState, out)
+                } else {
+                    lineOk = processLineFields(line, line.length, eol, ranges, delimBuf, outDelimBuf, suppress, wsMode, trimOuterWs, multi, wide, mbState, out)
+                }
+                if (lineOk == false) {
+                    if (isStdin == false) { close(fd) }
+                    return 1
+                }
+            }
+            if (isStdin == false) {
+                setErrno(0)
+                if (close(fd) != 0) {
+                    emitErrnoError(quotefArg(path), currentErrno())
+                    ok = false
+                }
+            }
+        }
+        if (flushCutOut(out, true) == false) { return 1 }
+        if (ok) { return 0 }
+        return 1
+    }
+    return 1
 }

@@ -1,0 +1,155 @@
+// GNU coreutils mkfifo behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.mode
+import std.core.vec
+import std.io
+import std.process
+import std.string
+
+private extern fn mkfifo(path: String borrow, mode: Int) -> Int
+private extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn umask(mask: Int) -> Int
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... NAME...\n"), programName())
+        .concat(translate("Create named pipes (FIFOs) with the given NAMEs.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -m, --mode=MODE\n         set file permission bits to MODE, not a=rw - umask\n"))
+        .concat(translate("  -Z\n         set the SELinux security context to default type\n"))
+        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("mkfifo"))
+    return writeMessage(message, 1)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut hasMode = false
+    let mut modeSpec = ""
+    let candidates: Vec<String> = ["context", "mode", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitError(translate("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel"))
+                }
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    modeSpec = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong("mode")
+                        return 1
+                    }
+                    i = i + 1
+                    modeSpec = process.args[i]
+                }
+                hasMode = true
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 2) { return usage() }
+            if (matched == 3) { return emitVersion("mkfifo", "David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "Z") { }
+                else if (flag == "m") {
+                    if (j + 1 < arg.length) {
+                        modeSpec = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        modeSpec = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort("m")
+                        return 1
+                    }
+                    hasMode = true
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length == 0) {
+        emitMissingOperand()
+        return 1
+    }
+
+    let mut newMode = MODE_RW_UGO
+    if (hasMode) {
+        let compiled = compileMode(modeSpec)
+        if (compiled.valid == false) {
+            emitError(translate("invalid mode"))
+            return 1
+        }
+        let umaskVal = umask(0)
+        umask(umaskVal)
+        newMode = adjustMode(MODE_RW_UGO, false, umaskVal, compiled)
+        if ((newMode & (MODE_ALL_BITS ^ MODE_RWX_UGO)) != 0) {
+            emitError(translate("mode must specify only file permission bits"))
+            return 1
+        }
+    }
+
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        let path = operands[k]
+        setErrno(0)
+        if (mkfifo(path, newMode) != 0) {
+            emitErrnoError(formatOne(translate("cannot create fifo %s"), quoteArg(path)), currentErrno())
+            ok = false
+        } else if (hasMode) {
+            setErrno(0)
+            if (chmod(path, newMode) != 0) {
+                emitErrnoError(formatOne(translate("cannot set permissions of %s"), quoteArg(path)), currentErrno())
+                ok = false
+            }
+        }
+        k = k + 1
+    }
+
+    if (ok) { return 0 }
+    return 1
+}

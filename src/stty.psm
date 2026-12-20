@@ -1,0 +1,124 @@
+// GNU coreutils stty behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn tcgetattr(fd: Int, termios: Usize) -> Int
+private extern fn cfgetospeed(termios: Usize) -> U64
+private extern fn ioctl(fd: Int, req: U64, arg: Usize) -> Int
+
+macos {
+    fn tiocgwinsz() -> U64 { return 1074295912 as U64 } // _IOR('t', 104, struct winsize)
+}
+linux {
+    fn tiocgwinsz() -> U64 { return 21523 as U64 } // TIOCGWINSZ
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(translate("Usage: %s [-F DEVICE | --file=DEVICE] [SETTING]...\n  or:  %s [-F DEVICE | --file=DEVICE] [-a|--all]\n  or:  %s [-F DEVICE | --file=DEVICE] [-g|--save]\n"), prog, prog, prog)
+        .concat(translate("Print or change terminal characteristics.\n\n"))
+        .concat(translate("  -a, --all          print all current settings in human-readable form\n"))
+        .concat(translate("  -g, --save         print all current settings in a stty-readable form\n"))
+        .concat(translate("      --help         display this help and exit\n"))
+        .concat(translate("      --version      output version information and exit\n"))
+        .concat(ancillaryInfo("stty"))
+    return writeMessage(message, 1)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut showAll = false
+    let mut showSave = false
+    let mut showSize = false
+    let mut showSpeed = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("all")
+    longNames.push("save")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (arg == "--") {
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 2) { return usage() }
+            if (idx == 3) {
+                return emitVersionWithStatus("stty", "David MacKenzie", 1)
+            }
+            if (idx == 0) { showAll = true }
+            else if (idx == 1) { showSave = true }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 97) { showAll = true }
+                else if (ch == 103) { showSave = true }
+                else {
+                    emitError(formatOne(translate("invalid argument %s"), quoteArg(arg)))
+                    tryHelp()
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        if (arg == "size") { showSize = true }
+        else if (arg == "speed") { showSpeed = true }
+        else {
+            emitError(formatOne(translate("invalid argument %s"), quoteArg(arg)))
+            tryHelp()
+            return 1
+        }
+        i = i + 1
+    }
+
+    let termBuf = Buffer.new(128)
+    setErrno(0)
+    if (tcgetattr(0, termBuf.address) != 0) {
+        emitErrnoError(translate("standard input"), currentErrno())
+        return 1
+    }
+
+    if (showSize) {
+        let ws = Buffer.new(16)
+        if (ioctl(0, tiocgwinsz(), ws.address) != 0) {
+            emitErrnoError(translate("standard input"), currentErrno())
+            return 1
+        }
+        let rows = ws.readU16LE(0) as Int
+        let cols = ws.readU16LE(2) as Int
+        return writeMessage(rows.toString().concat(" ", cols.toString(), "\n"), 1)
+    }
+
+    let speed = cfgetospeed(termBuf.address)
+    if (showSpeed) {
+        return writeMessage(speed.toString().concat("\n"), 1)
+    }
+    if (showSave) {
+        return writeMessage("0:0:".concat(speed.toString(), "\n"), 1)
+    }
+    let _ = showAll
+    return writeMessage("speed ".concat(speed.toString(), " baud; line = 0;\n"), 1)
+}

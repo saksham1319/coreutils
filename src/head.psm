@@ -1,40 +1,519 @@
-import std.io
-import std.fs
+// GNU coreutils head behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let mut limit = 10
-    let mut index = 1
-    if (process.args.count > 1 and process.args[1].equals("-n")) {
-        if (process.args.count < 3) { return 1 }
-        let parsed = process.args[2].parseInt()
-        if (parsed == none) { return 1 }
-        limit = expect(parsed)
-        index = 3
-    }
-    let fileCount = process.args.count - index
-    if (fileCount > 0) {
-        let mut fileIndex = index
-        while (fileIndex < process.args.count) {
-            if (fileCount > 1) {
-                println("==> " + process.args[fileIndex] + " <==")
-            }
-            if (process.args[fileIndex] == "-") { printHead(readAll(), limit) }
-            else { printHead(readFile(process.args[fileIndex]), limit) }
-            fileIndex = fileIndex + 1
-        }
-        return 0
-    }
-    printHead(readAll(), limit)
-    return 0
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Print the first 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -c, --bytes=[-]NUM\n         print the first NUM bytes of each file;\n         with the leading '-', print all but the last NUM bytes of each file\n"))
+        .concat(translate("  -n, --lines=[-]NUM\n         print the first NUM lines instead of the first 10;\n         with the leading '-', print all but the last NUM lines of each file\n"))
+        .concat(translate("  -q, --quiet, --silent\n         never print headers giving file names\n"))
+        .concat(translate("  -v, --verbose\n         always print headers giving file names\n"))
+        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nNUM may have a multiplier suffix:\nb 512, kB 1000, K 1024, MB 1000*1000, M 1024*1024,\nGB 1000*1000*1000, G 1024*1024*1024, and so on for T, P, E, Z, Y, R, Q.\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n"))
+        .concat(ancillaryInfo("head"))
+    return writeMessage(message, 1)
 }
 
-fn printHead(text: String, limit: Int) {
-    let lines = text.lines()
-    let count = limit
+fn headMaxU64() -> U64 { return 18446744073709551615 as U64 }
+
+struct NumRes {
+    ok: Bool
+    value: U64
+}
+
+fn parseUnit(text: String) -> NumRes {
     let mut i = 0
-    while (i < count and i < lines.length) {
-        println(lines[i])
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9)) { i = i + 1 }
+    if (i >= text.length) { return NumRes { ok: false, value: 0 as U64 } }
+    if (text.byteAt(i) == 43) { i = i + 1 }
+    if (i >= text.length or text.byteAt(i) < 48 or text.byteAt(i) > 57) {
+        return NumRes { ok: false, value: 0 as U64 }
+    }
+    let mut val: U64 = 0 as U64
+    let mut overflow = false
+    let limit = headMaxU64()
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { break }
+        let d = (ch - 48) as U64
+        if (overflow or val > (limit - d) / (10 as U64)) { overflow = true }
+        else { val = val * (10 as U64) + d }
         i = i + 1
     }
+    if (i < text.length) {
+        let sfx = text.substring(i, text.length - i)
+        let mut base: U64 = 1024 as U64
+        let mut exp = 0
+        if (sfx == "b") {
+            base = 512 as U64
+            exp = 1
+        } else {
+            let f = sfx.byteAt(0)
+            if (f == 107 or f == 75) { exp = 1 }       // k/K
+            else if (f == 109 or f == 77) { exp = 2 }  // m/M
+            else if (f == 103 or f == 71) { exp = 3 }  // g/G
+            else if (f == 116 or f == 84) { exp = 4 }  // t/T
+            else if (f == 112 or f == 80) { exp = 5 }  // p/P
+            else if (f == 101 or f == 69) { exp = 6 }  // e/E
+            else if (f == 122 or f == 90 or f == 121 or f == 89 or f == 114 or f == 82 or f == 113 or f == 81) {
+                overflow = true
+                exp = 1
+            } else {
+                return NumRes { ok: false, value: 0 as U64 }
+            }
+            if (sfx.length == 1) {
+                base = 1024 as U64
+            } else if (sfx.length == 2 and sfx.byteAt(1) == 66) { // 'B'
+                base = 1000 as U64
+            } else if (sfx.length == 3 and sfx.byteAt(1) == 105 and sfx.byteAt(2) == 66) { // 'iB'
+                base = 1024 as U64
+            } else {
+                return NumRes { ok: false, value: 0 as U64 }
+            }
+        }
+        if (overflow == false) {
+            let mut k = 0
+            while (k < exp) {
+                if (val > limit / base) {
+                    overflow = true
+                    break
+                }
+                val = val * base
+                k = k + 1
+            }
+        }
+    }
+    if (overflow) { return NumRes { ok: true, value: limit } }
+    return NumRes { ok: true, value: val }
+}
+
+struct HeaderState {
+    first: Bool
+}
+
+fn writeHeader(name: String, inout hs: HeaderState) -> Bool {
+    let mut prefix = ""
+    if (hs.first == false) { prefix = "\n" }
+    hs.first = false
+    let line = prefix.concat("==> ", quotefArg(name), " <==\n")
+    if (writeStdout(line) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn headBytes(fd: Int, path: String, nBytes: U64) -> Bool {
+    let buf = Buffer.new(65536)
+    let mut rem = nBytes
+    while (rem > (0 as U64)) {
+        let mut toRead: Usize = 65536 as Usize
+        if (rem < (65536 as U64)) { toRead = rem as Usize }
+        setErrno(0)
+        let n = read(fd, buf.address, toRead)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        if (writeStdoutBytes(buf, n as Int) == false) {
+            reportWriteError(1)
+            return false
+        }
+        rem = rem - (n as U64)
+    }
+    return true
+}
+
+fn headLines(fd: Int, path: String, nLines: U64, eol: U8) -> Bool {
+    if (nLines == (0 as U64)) { return true }
+    let buf = Buffer.new(65536)
+    let mut rem = nLines
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        let count = n as Int
+        let mut i = 0
+        while (i < count) {
+            if (buf.readU8(i) == eol) {
+                rem = rem - (1 as U64)
+                if (rem == (0 as U64)) {
+                    if (writeStdoutBytes(buf, i + 1) == false) {
+                        reportWriteError(1)
+                        return false
+                    }
+                    // For seekable files with multiple inputs, rewind unread bytes.
+                    let unread = (count - (i + 1)) as I64
+                    if (unread > (0 as I64)) {
+                        let _ = lseek(fd, (0 as I64) - unread, 1)
+                    }
+                    return true
+                }
+            }
+            i = i + 1
+        }
+        if (writeStdoutBytes(buf, count) == false) {
+            reportWriteError(1)
+            return false
+        }
+    }
+    return true
+}
+
+fn elideTailBytes(fd: Int, path: String, nElide: U64) -> Bool {
+    if (nElide == (0 as U64)) {
+        return headBytes(fd, path, headMaxU64())
+    }
+    let chunk = Buffer.new(65536)
+    let mut data = Buffer.withCapacity(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    if ((data.length as U64) <= nElide) { return true }
+    let keep = (data.length as U64) - nElide
+    if (writeStdoutBytes(data, keep as Int) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn elideTailLines(fd: Int, path: String, nElide: U64, eol: U8) -> Bool {
+    if (nElide == (0 as U64)) {
+        return headLines(fd, path, headMaxU64(), eol)
+    }
+    let chunk = Buffer.new(65536)
+    let mut data = Buffer.withCapacity(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    if (data.length == 0) { return true }
+    let mut pos = data.length
+    let mut rem = nElide
+    // If file does not end with eol, the trailing partial line counts as 1 line.
+    if (data.readU8(pos - 1) != eol) {
+        rem = rem - (1 as U64)
+        while (pos > 0 and data.readU8(pos - 1) != eol) {
+            pos = pos - 1
+        }
+    }
+    while (rem > (0 as U64) and pos > 0) {
+        // Step past the eol ending the current line.
+        pos = pos - 1
+        while (pos > 0 and data.readU8(pos - 1) != eol) {
+            pos = pos - 1
+        }
+        rem = rem - (1 as U64)
+    }
+    if (pos == 0) { return true }
+    if (writeStdoutBytes(data, pos) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut headerMode = 0 // 0=multiple, 1=always, 2=never
+    let mut countLines = true
+    let mut elideEnd = false
+    let mut nUnits: U64 = 10 as U64
+    let mut eol: U8 = 10 as U8
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    // Obsolete syntax: head -NUM[bcklmqvz]* as argv[1]
+    if (args.count > 1) {
+        let first = args[1].clone()
+        if (first.length >= 2 and first.byteAt(0) == 45 and first.byteAt(1) >= 48 and first.byteAt(1) <= 57) {
+            let mut p = 1
+            while (p < first.length and first.byteAt(p) >= 48 and first.byteAt(p) <= 57) {
+                p = p + 1
+            }
+            let digits = first.substring(1, p - 1)
+            let mut mult = ""
+            while (p < first.length) {
+                let ch = first.byteAt(p)
+                if (ch == 99) {
+                    countLines = false
+                    mult = ""
+                } else if (ch == 98) {
+                    countLines = false
+                    mult = "b"
+                } else if (ch == 107) {
+                    countLines = false
+                    mult = "k"
+                } else if (ch == 109) {
+                    countLines = false
+                    mult = "m"
+                } else if (ch == 108) { countLines = true }
+                else if (ch == 113) { headerMode = 2 }
+                else if (ch == 118) { headerMode = 1 }
+                else if (ch == 122) { eol = 0 as U8 }
+                else {
+                    emitError(formatOne(translate("invalid trailing option -- %c"), first.substring(p, 1)))
+                    tryHelp()
+                    return 1
+                }
+                p = p + 1
+            }
+            let spec = digits.concat(mult)
+            let r = parseUnit(spec.clone())
+            if (r.ok == false) {
+                if (countLines) {
+                    emitError(translate("invalid number of lines").concat(": ", quoteArg(spec)))
+                } else {
+                    emitError(translate("invalid number of bytes").concat(": ", quoteArg(spec)))
+                }
+                return 1
+            }
+            nUnits = r.value
+            i = 2
+        }
+    }
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("bytes")
+    longOpts.push("lines")
+    longOpts.push("quiet")
+    longOpts.push("silent")
+    longOpts.push("verbose")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 7) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("head", "David MacKenzie and Jim Meyering")
+            }
+            if (matched == 2 or matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                headerMode = 2
+            } else if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                headerMode = 1
+            } else if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                eol = 0 as U8
+            } else {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                countLines = matched == 1
+                if (sval.startsWith("-")) {
+                    elideEnd = true
+                    sval = sval.substring(1, sval.length - 1)
+                } else {
+                    elideEnd = false
+                }
+                let r = parseUnit(sval.clone())
+                if (r.ok == false) {
+                    if (countLines) {
+                        emitError(translate("invalid number of lines").concat(": ", quoteArg(sval)))
+                    } else {
+                        emitError(translate("invalid number of bytes").concat(": ", quoteArg(sval)))
+                    }
+                    return 1
+                }
+                nUnits = r.value
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 113) {
+                headerMode = 2
+                j = j + 1
+            } else if (ch == 118) {
+                headerMode = 1
+                j = j + 1
+            } else if (ch == 122) {
+                eol = 0 as U8
+                j = j + 1
+            } else if (ch == 99 or ch == 110) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                countLines = ch == 110
+                if (sval.startsWith("-")) {
+                    elideEnd = true
+                    sval = sval.substring(1, sval.length - 1)
+                } else {
+                    elideEnd = false
+                }
+                let r = parseUnit(sval.clone())
+                if (r.ok == false) {
+                    if (countLines) {
+                        emitError(translate("invalid number of lines").concat(": ", quoteArg(sval)))
+                    } else {
+                        emitError(translate("invalid number of bytes").concat(": ", quoteArg(sval)))
+                    }
+                    return 1
+                }
+                nUnits = r.value
+                break
+            } else if (ch >= 48 and ch <= 57) {
+                emitError(formatOne(translate("invalid trailing option -- %c"), arg.substring(j, 1)))
+                tryHelp()
+                return 1
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (files.length == 0) { files.push("-") }
+    let printHeaders = headerMode == 1 or (headerMode == 0 and files.length > 1)
+    let mut hs = HeaderState { first: true }
+    let mut ok = true
+    let mut fi = 0
+
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut display = path.clone()
+        let mut fd = 0
+        if (isStdin) {
+            display = translate("standard input")
+        } else {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(path)), currentErrno())
+                ok = false
+                continue
+            }
+        }
+
+        if (printHeaders) {
+            if (writeHeader(display.clone(), hs) == false) {
+                if (isStdin == false) { close(fd) }
+                return 1
+            }
+        }
+
+        let mut fileOk = false
+        if (elideEnd) {
+            if (countLines) { fileOk = elideTailLines(fd, display.clone(), nUnits, eol) }
+            else { fileOk = elideTailBytes(fd, display.clone(), nUnits) }
+        } else {
+            if (countLines) { fileOk = headLines(fd, display.clone(), nUnits, eol) }
+            else { fileOk = headBytes(fd, display.clone(), nUnits) }
+        }
+        if (fileOk == false) { ok = false }
+
+        if (isStdin == false) {
+            setErrno(0)
+            if (close(fd) != 0) {
+                emitErrnoError(formatOne(translate("failed to close %s"), quoteArg(path)), currentErrno())
+                ok = false
+            }
+        }
+    }
+
+    if (ok) { return 0 }
+    return 1
 }

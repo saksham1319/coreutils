@@ -1,25 +1,537 @@
+// GNU coreutils od behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
 
-fn main() -> Int {
-    let mut input = ""
-    if (process.args.count > 1) {
-        input = readFile(process.args[process.args.count - 1])
-    } else { input = readAll() }
-    let mut out = StringBuilder.new()
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(translate("Usage: %s [OPTION]... [FILE]...\n  or:  %s [-abcdfilosx]... [FILE]...\n"), prog, prog)
+        .concat(translate("Write an unambiguous representation, octal bytes by default,\nof FILE to standard output.\n\n"))
+        .concat(translate("  -A, --address-radix=RADIX   output format for file offsets; RADIX is one\n                                of [doxn], for Decimal, Octal, Hex or None\n"))
+        .concat(translate("  -j, --skip-bytes=BYTES      skip BYTES input bytes first\n"))
+        .concat(translate("  -N, --read-bytes=BYTES      limit dump to BYTES input bytes\n"))
+        .concat(translate("  -t, --format=TYPE           select output format or formats\n"))
+        .concat(translate("  -v, --output-duplicates     do not use * to mark line suppression\n"))
+        .concat(translate("  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line\n"))
+        .concat(translate("  -b   same as -t o1\n"))
+        .concat(translate("  -c   same as -t c\n"))
+        .concat(translate("  -d   same as -t u2\n"))
+        .concat(translate("  -i   same as -t dI\n"))
+        .concat(translate("  -l   same as -t dL\n"))
+        .concat(translate("  -o   same as -t o2\n"))
+        .concat(translate("  -s   same as -t d2\n"))
+        .concat(translate("  -x   same as -t x2\n"))
+        .concat(translate("      --help                  display this help and exit\n"))
+        .concat(translate("      --version               output version information and exit\n"))
+        .concat(ancillaryInfo("od"))
+    return writeMessage(message, 1)
+}
+
+struct FormatSpec {
+    kind: Int // 1=a, 2=c, 3=o, 4=u, 5=d, 6=x
+    size: Int // 1, 2, 4, 8
+}
+
+fn formatOffset(off: I64, radix: Int) -> String {
+    if (radix == 110) { return "" } // 'n'
+    let buf = Buffer.new(32)
+    let fmt = if (radix == 100) { "%07lld" }
+              else if (radix == 120) { "%06llx" }
+              else { "%07llo" }
+    let n = snprintf(buf.address, 31 as Usize, fmt, off)
+    if (n <= 0) { return "" }
+    let mut out = Buffer.withCapacity(n)
     let mut i = 0
-    while (i < input.length) {
-        if (i > 0 and i % 16 == 0) { out.append("\n") }
-        if (i % 16 != 0) { out.append(" ") }
-        let value = input.charAt(i) as U8
-        let hex = (value as U64).toHex()
-        if (hex.length == 1) { out.append("0") }
-        out.append(hex)
+    while (i < n) {
+        out.push(buf.readU8(i))
         i = i + 1
     }
-    if (input.length > 0) { out.append("\n") }
-    print(out.toString())
-    return 0
+    return out.toString()
+}
+
+struct ReadStatus {
+    status: Int
+}
+
+fn readAllFiles(files: Vec<String>, inout rs: ReadStatus) -> Buffer {
+    let mut out = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    let mut i = 0
+    let count = if (files.length == 0) { 1 } else { files.length }
+    while (i < count) {
+        let name = if (files.length == 0) { "-" } else { files[i].clone() }
+        let mut fd = 0
+        if (name != "-") {
+            setErrno(0)
+            fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(name, currentErrno())
+                rs.status = 1
+                i = i + 1
+                continue
+            }
+        }
+        loop {
+            let n = read(fd, chunk.address, 8192 as Usize)
+            if (n < 0) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(name, currentErrno())
+                rs.status = 1
+                break
+            }
+            if (n == (0 as I64)) { break }
+            let mut k = 0
+            while (k < (n as Int)) {
+                out.push(chunk.readU8(k))
+                k = k + 1
+            }
+        }
+        if (name != "-") { let _ = close(fd) }
+        i = i + 1
+    }
+    return out
+}
+
+fn readUIntLE(data: Buffer, pos: Int, end: Int, size: Int) -> U64 {
+    let mut val: U64 = 0 as U64
+    let mut i = 0
+    while (i < size) {
+        let b = if (pos + i < end) { data.readU8(pos + i) as U64 } else { 0 as U64 }
+        val = val | (b << ((i * 8) as U64))
+        i = i + 1
+    }
+    return val
+}
+
+fn readIntLE(data: Buffer, pos: Int, end: Int, size: Int) -> I64 {
+    let u = readUIntLE(data, pos, end, size)
+    if (size == 1) {
+        let v = u as Int
+        if (v >= 128) { return (v - 256) as I64 }
+        return v as I64
+    }
+    if (size == 2) {
+        let v = u as Int
+        if (v >= 32768) { return (v - 65536) as I64 }
+        return v as I64
+    }
+    if (size == 4) {
+        let v = u as I64
+        if (v >= (2147483648 as I64)) { return v - (4294967296 as I64) }
+        return v
+    }
+    return u as I64
+}
+
+fn padLeft(s: String, width: Int) -> String {
+    let mut out = ""
+    let mut pad = width - s.length
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out.concat(s)
+}
+
+fn formatCByte(b: Int) -> String {
+    if (b == 0) { return " \\0" }
+    if (b == 7) { return " \\a" }
+    if (b == 8) { return " \\b" }
+    if (b == 9) { return " \\t" }
+    if (b == 10) { return " \\n" }
+    if (b == 11) { return " \\v" }
+    if (b == 12) { return " \\f" }
+    if (b == 13) { return " \\r" }
+    if (b >= 32 and b <= 126) {
+        let mut s = Buffer.withCapacity(4)
+        s.push(32 as U8)
+        s.push(32 as U8)
+        s.push(b as U8)
+        return s.toString()
+    }
+    let buf = Buffer.new(8)
+    let _ = snprintf(buf.address, 7 as Usize, "%03o", b)
+    let mut o = Buffer.withCapacity(3)
+    o.push(buf.readU8(0))
+    o.push(buf.readU8(1))
+    o.push(buf.readU8(2))
+    return o.toString()
+}
+
+fn specFieldWidth(spec: FormatSpec) -> Int {
+    if (spec.kind <= 2) { return 3 }
+    if (spec.kind == 3) {
+        if (spec.size == 1) { return 3 }
+        if (spec.size == 2) { return 6 }
+        if (spec.size == 4) { return 11 }
+        return 22
+    }
+    if (spec.kind == 4) {
+        if (spec.size == 1) { return 3 }
+        if (spec.size == 2) { return 5 }
+        if (spec.size == 4) { return 10 }
+        return 20
+    }
+    if (spec.kind == 5) {
+        if (spec.size == 1) { return 4 }
+        if (spec.size == 2) { return 6 }
+        if (spec.size == 4) { return 11 }
+        return 20
+    }
+    return spec.size * 2
+}
+
+fn formatSpecLine(spec: FormatSpec, data: Buffer, start: Int, end: Int, minUnitWidth: Int) -> String {
+    let mut line = ""
+    let mut p = start
+    while (p < end) {
+        if (spec.kind == 2) { // c
+            let b = data.readU8(p) as Int
+            line = line.concat(" ", padLeft(formatCByte(b), minUnitWidth))
+            p = p + 1
+            continue
+        }
+        let buf = Buffer.new(64)
+        let mut w = specFieldWidth(spec)
+        if (spec.kind == 3) { // o
+            let u = readUIntLE(data, p, end, spec.size)
+            let fmt = if (spec.size == 1) { "%03llo" } else if (spec.size == 2) { "%06llo" } else if (spec.size == 4) { "%011llo" } else { "%022llo" }
+            let _ = snprintf(buf.address, 63 as Usize, fmt, u)
+        } else if (spec.kind == 4) { // u
+            let u = readUIntLE(data, p, end, spec.size)
+            let _ = snprintf(buf.address, 63 as Usize, "%llu", u)
+        } else if (spec.kind == 5) { // d
+            let v = readIntLE(data, p, end, spec.size)
+            let _ = snprintf(buf.address, 63 as Usize, "%lld", v)
+        } else { // x
+            let u = readUIntLE(data, p, end, spec.size)
+            let fmt = if (spec.size == 1) { "%02llx" } else if (spec.size == 2) { "%04llx" } else if (spec.size == 4) { "%08llx" } else { "%016llx" }
+            let _ = snprintf(buf.address, 63 as Usize, fmt, u)
+        }
+        let mut sBuf = Buffer.withCapacity(32)
+        let mut k = 0
+        while (k < 63 and buf.readU8(k) != (0 as U8)) {
+            sBuf.push(buf.readU8(k))
+            k = k + 1
+        }
+        if (minUnitWidth > w) { w = minUnitWidth }
+        line = line.concat(" ", padLeft(sBuf.toString(), w))
+        p = p + spec.size
+    }
+    return line
+}
+
+fn parseFormatType(specStr: String, inout specs: Vec<FormatSpec>) -> Bool {
+    let mut i = 0
+    while (i < specStr.length) {
+        let ch = specStr.byteAt(i)
+        let chStr = specStr.substring(i, 1)
+        i = i + 1
+        let mut kind = 0
+        if (ch == 97) { kind = 1 }
+        else if (ch == 99) { kind = 2 }
+        else if (ch == 111) { kind = 3 }
+        else if (ch == 117) { kind = 4 }
+        else if (ch == 100) { kind = 5 }
+        else if (ch == 120) { kind = 6 }
+        else {
+            emitError(formatTwo(translate("invalid character '%s' in type string %s"), chStr, quoteArg(specStr)))
+            return false
+        }
+        let mut size = if (kind <= 2) { 1 } else { 4 }
+        if (kind >= 3 and i < specStr.length) {
+            let sc = specStr.byteAt(i)
+            if (sc == 49 or sc == 67) {
+                size = 1
+                i = i + 1
+            } else if (sc == 50 or sc == 83) {
+                size = 2
+                i = i + 1
+            } else if (sc == 52 or sc == 73) {
+                size = 4
+                i = i + 1
+            } else if (sc == 56 or sc == 76) {
+                size = 8
+                i = i + 1
+            }
+        }
+        specs.push(FormatSpec { kind: kind, size: size })
+    }
+    return true
+}
+
+fn linesEqual(data: Buffer, a: Int, b: Int, len: Int) -> Bool {
+    let mut i = 0
+    while (i < len) {
+        if (data.readU8(a + i) != data.readU8(b + i)) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn pushStr(inout out: Buffer, s: String) {
+    let mut i = 0
+    while (i < s.length) {
+        out.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut addrRadix = 111 // 'o'
+    let mut skipBytes = 0
+    let mut hasLimit = false
+    let mut limitBytes = 0
+    let mut bytesPerLine = 16
+    let mut showDupes = false
+    let mut specs: Vec<FormatSpec> = []
+
+    let mut longNames: Vec<String> = []
+    longNames.push("address-radix")
+    longNames.push("skip-bytes")
+    longNames.push("read-bytes")
+    longNames.push("format")
+    longNames.push("output-duplicates")
+    longNames.push("width")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 6) { return usage() }
+            if (idx == 7) {
+                return emitVersionWithStatus("od", "Jim Meyering", 1)
+            }
+            if (idx == 4) {
+                showDupes = true
+                i = i + 1
+                continue
+            }
+            if (idx == 5) {
+                if (hasEq) {
+                    let parsed = eqVal.parseInt()
+                    if (parsed == none or expect(parsed) <= 0) {
+                        emitError(formatOne(translate("invalid -w argument %s"), quoteArg(eqVal)))
+                        return 1
+                    }
+                    bytesPerLine = expect(parsed)
+                } else {
+                    bytesPerLine = 32
+                }
+                i = i + 1
+                continue
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (idx == 0) {
+                if (val == "d" or val == "o" or val == "x" or val == "n") {
+                    addrRadix = val.byteAt(0)
+                } else {
+                    emitError(formatOne(translate("invalid output address radix '%s'; it must be one character from [doxn]"), val))
+                    return 1
+                }
+            } else if (idx == 1) {
+                let parsed = val.parseInt()
+                if (parsed == none or expect(parsed) < 0) {
+                    emitError(formatOne(translate("invalid -j argument %s"), quoteArg(val)))
+                    return 1
+                }
+                skipBytes = expect(parsed)
+            } else if (idx == 2) {
+                let parsed = val.parseInt()
+                if (parsed == none or expect(parsed) < 0) {
+                    emitError(formatOne(translate("invalid -N argument %s"), quoteArg(val)))
+                    return 1
+                }
+                limitBytes = expect(parsed)
+                hasLimit = true
+            } else if (idx == 3) {
+                if (!parseFormatType(val, specs)) {
+                    return 1
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 118) { showDupes = true }
+                else if (ch == 98) { specs.push(FormatSpec { kind: 3, size: 1 }) }
+                else if (ch == 99) { specs.push(FormatSpec { kind: 2, size: 1 }) }
+                else if (ch == 100) { specs.push(FormatSpec { kind: 4, size: 2 }) }
+                else if (ch == 105) { specs.push(FormatSpec { kind: 5, size: 4 }) }
+                else if (ch == 108) { specs.push(FormatSpec { kind: 5, size: 8 }) }
+                else if (ch == 111) { specs.push(FormatSpec { kind: 3, size: 2 }) }
+                else if (ch == 115) { specs.push(FormatSpec { kind: 5, size: 2 }) }
+                else if (ch == 120) { specs.push(FormatSpec { kind: 6, size: 2 }) }
+                else if (ch == 65 or ch == 106 or ch == 78 or ch == 116 or ch == 119) {
+                    if (ch == 119 and j + 1 >= arg.length) {
+                        bytesPerLine = 32
+                        break
+                    }
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 65) {
+                        if (val == "d" or val == "o" or val == "x" or val == "n") {
+                            addrRadix = val.byteAt(0)
+                        } else {
+                            emitError(formatOne(translate("invalid output address radix '%s'; it must be one character from [doxn]"), val))
+                            return 1
+                        }
+                    } else if (ch == 106) {
+                        let parsed = val.parseInt()
+                        if (parsed == none or expect(parsed) < 0) {
+                            emitError(formatOne(translate("invalid -j argument %s"), quoteArg(val)))
+                            return 1
+                        }
+                        skipBytes = expect(parsed)
+                    } else if (ch == 78) {
+                        let parsed = val.parseInt()
+                        if (parsed == none or expect(parsed) < 0) {
+                            emitError(formatOne(translate("invalid -N argument %s"), quoteArg(val)))
+                            return 1
+                        }
+                        limitBytes = expect(parsed)
+                        hasLimit = true
+                    } else if (ch == 116) {
+                        if (!parseFormatType(val, specs)) {
+                            return 1
+                        }
+                    } else if (ch == 119) {
+                        let parsed = val.parseInt()
+                        if (parsed == none or expect(parsed) <= 0) {
+                            emitError(formatOne(translate("invalid -w argument %s"), quoteArg(val)))
+                            return 1
+                        }
+                        bytesPerLine = expect(parsed)
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (specs.length == 0) {
+        specs.push(FormatSpec { kind: 3, size: 2 })
+    }
+
+    let mut rs = ReadStatus { status: 0 }
+    let data = readAllFiles(files, rs)
+    let mut start = skipBytes
+    if (start > data.length) { start = data.length }
+    let mut end = data.length
+    if (hasLimit and start + limitBytes < end) { end = start + limitBytes }
+
+    let mut maxFieldW = 0
+    let mut wi = 0
+    while (wi < specs.length) {
+        let sc = FormatSpec { kind: specs[wi].kind, size: specs[wi].size }
+        let fw = specFieldWidth(sc)
+        if (specs.length > 1 and fw > maxFieldW and sc.size == 1) { maxFieldW = fw }
+        wi = wi + 1
+    }
+
+    let mut out = Buffer.withCapacity(4096)
+    let mut pos = start
+    let mut prevStart = -1
+    let mut prevWasStar = false
+
+    while (pos < end) {
+        let mut lineEnd = pos + bytesPerLine
+        if (lineEnd > end) { lineEnd = end }
+        let lineLen = lineEnd - pos
+        if (!showDupes and prevStart >= 0 and lineLen == bytesPerLine and linesEqual(data, prevStart, pos, bytesPerLine)) {
+            if (!prevWasStar) {
+                pushStr(out, "*\n")
+                prevWasStar = true
+            }
+            pos = lineEnd
+            continue
+        }
+        prevWasStar = false
+        prevStart = pos
+        let offStr = formatOffset(pos as I64, addrRadix)
+        let mut sIdx = 0
+        while (sIdx < specs.length) {
+            if (sIdx == 0) {
+                pushStr(out, offStr)
+            } else {
+                let mut p = 0
+                while (p < offStr.length) {
+                    out.push(32 as U8)
+                    p = p + 1
+                }
+            }
+            let specCopy = FormatSpec { kind: specs[sIdx].kind, size: specs[sIdx].size }
+            pushStr(out, formatSpecLine(specCopy, data, pos, lineEnd, maxFieldW))
+            out.push(10 as U8)
+            sIdx = sIdx + 1
+        }
+        pos = lineEnd
+    }
+
+    if (addrRadix != 110) {
+        pushStr(out, formatOffset(end as I64, addrRadix))
+        out.push(10 as U8)
+    }
+
+    if (out.length > 0 and !writeStdoutBytes(out, out.length)) {
+        return reportWriteError(1)
+    }
+    return rs.status
 }

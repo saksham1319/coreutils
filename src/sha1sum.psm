@@ -1,0 +1,6 @@
+// GNU coreutils sha1sum behavior. GPL-3.0-or-later.
+import core.digest
+
+fn main() -> Int {
+    return runDigestTool(1, "sha1sum")
+}

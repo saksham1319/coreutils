@@ -1,0 +1,320 @@
+// GNU coreutils factor behavior (64-bit exact). GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(translate("Usage: %s [OPTION] [NUMBER]...\n"), prog, prog)
+        .concat(translate("Print the prime factors of each specified integer NUMBER.  If none\nare specified on the command line, read them from standard input.\n\n"))
+        .concat(translate("  -h, --exponents   print repeated factors in form p^e unless e is 1\n"))
+        .concat(translate("      --help        display this help and exit\n"))
+        .concat(translate("      --version     output version information and exit\n"))
+        .concat(ancillaryInfo("factor"))
+    return writeMessage(message, 1)
+}
+
+fn parseU64Factor(text: String) -> U64? {
+    let mut i = 0
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9 or text.byteAt(i) == 10)) {
+        i = i + 1
+    }
+    if (i < text.length and text.byteAt(i) == 43) { i = i + 1 }
+    if (i >= text.length) { return none }
+    let mut val: U64 = 0 as U64
+    let limit: U64 = 18446744073709551615 as U64
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let d = (ch - 48) as U64
+        if (val > (limit - d) / (10 as U64)) { return none }
+        val = val * (10 as U64) + d
+        i = i + 1
+    }
+    return val
+}
+
+// Overflow-safe (a * b) % m for 64-bit unsigned integers via binary multiplication.
+fn mulMod(aInit: U64, bInit: U64, m: U64) -> U64 {
+    let mut a = aInit % m
+    let mut b = bInit
+    let mut res: U64 = 0 as U64
+    while (b > (0 as U64)) {
+        if ((b & (1 as U64)) != (0 as U64)) {
+            if (a >= m - res) { res = a - (m - res) }
+            else { res = res + a }
+        }
+        if (a >= m - a) { a = a - (m - a) }
+        else { a = a + a }
+        b = b >> (1 as U64)
+    }
+    return res
+}
+
+fn powMod(baseInit: U64, expInit: U64, m: U64) -> U64 {
+    let mut base = baseInit % m
+    let mut exp = expInit
+    let mut res: U64 = 1 as U64
+    while (exp > (0 as U64)) {
+        if ((exp & (1 as U64)) != (0 as U64)) {
+            res = mulMod(res, base, m)
+        }
+        base = mulMod(base, base, m)
+        exp = exp >> (1 as U64)
+    }
+    return res
+}
+
+fn isProbablePrime(n: U64) -> Bool {
+    if (n < (2 as U64)) { return false }
+    if (n == (2 as U64) or n == (3 as U64) or n == (5 as U64) or n == (7 as U64)) { return true }
+    if ((n % (2 as U64)) == (0 as U64) or (n % (3 as U64)) == (0 as U64) or (n % (5 as U64)) == (0 as U64)) { return false }
+    let mut d = n - (1 as U64)
+    let mut s = 0
+    while ((d & (1 as U64)) == (0 as U64)) {
+        d = d >> (1 as U64)
+        s = s + 1
+    }
+    // Deterministic bases for all 64-bit integers.
+    let mut bases: Vec<U64> = []
+    bases.push(2 as U64)
+    bases.push(3 as U64)
+    bases.push(5 as U64)
+    bases.push(7 as U64)
+    bases.push(11 as U64)
+    bases.push(13 as U64)
+    bases.push(17 as U64)
+    bases.push(19 as U64)
+    bases.push(23 as U64)
+    bases.push(29 as U64)
+    bases.push(31 as U64)
+    bases.push(37 as U64)
+
+    let mut bi = 0
+    while (bi < bases.length) {
+        let a = bases[bi]
+        bi = bi + 1
+        if (a >= n) { continue }
+        let mut x = powMod(a, d, n)
+        if (x == (1 as U64) or x == n - (1 as U64)) { continue }
+        let mut composite = true
+        let mut r = 1
+        while (r < s) {
+            x = mulMod(x, x, n)
+            if (x == n - (1 as U64)) {
+                composite = false
+                break
+            }
+            r = r + 1
+        }
+        if (composite) { return false }
+    }
+    return true
+}
+
+fn gcdU64(aInit: U64, bInit: U64) -> U64 {
+    let mut a = aInit
+    let mut b = bInit
+    while (b != (0 as U64)) {
+        let t = a % b
+        a = b
+        b = t
+    }
+    return a
+}
+
+fn pollardRho(n: U64) -> U64 {
+    if ((n & (1 as U64)) == (0 as U64)) { return 2 as U64 }
+    let mut c: U64 = 1 as U64
+    loop {
+        let mut x: U64 = 2 as U64
+        let mut y: U64 = 2 as U64
+        let mut d: U64 = 1 as U64
+        while (d == (1 as U64)) {
+            x = (mulMod(x, x, n) + c) % n
+            y = (mulMod(y, y, n) + c) % n
+            y = (mulMod(y, y, n) + c) % n
+            let diff = if (x > y) { x - y } else { y - x }
+            d = gcdU64(diff, n)
+        }
+        if (d != n) { return d }
+        c = c + (1 as U64)
+    }
+}
+
+fn factorRec(n: U64, inout out: Vec<U64>) {
+    if (n <= (1 as U64)) { return }
+    if (isProbablePrime(n)) {
+        out.push(n)
+        return
+    }
+    let d = pollardRho(n)
+    factorRec(d, out)
+    factorRec(n / d, out)
+}
+
+fn factorOne(raw: String, exponents: Bool) -> Bool {
+    if let n = parseU64Factor(raw.clone()) {
+        let mut factors: Vec<U64> = []
+        let mut rem = n
+        let mut p: U64 = 2 as U64
+        while (rem > (1 as U64) and p < (1000 as U64)) {
+            while ((rem % p) == (0 as U64)) {
+                factors.push(p)
+                rem = rem / p
+            }
+            if (p == (2 as U64)) { p = 3 as U64 }
+            else { p = p + (2 as U64) }
+        }
+        if (rem > (1 as U64)) {
+            factorRec(rem, factors)
+        }
+        // Insertion sort ascending
+        let mut i = 1
+        while (i < factors.length) {
+            let key = factors[i]
+            let mut j = i - 1
+            while (j >= 0 and factors[j] > key) {
+                factors[j + 1] = factors[j]
+                j = j - 1
+            }
+            factors[j + 1] = key
+            i = i + 1
+        }
+        let mut line = n.toString().concat(":")
+        if (exponents) {
+            let mut k = 0
+            while (k < factors.length) {
+                let f = factors[k]
+                let mut e = 1
+                while (k + e < factors.length and factors[k + e] == f) {
+                    e = e + 1
+                }
+                line = line.concat(" ", f.toString())
+                if (e > 1) {
+                    line = line.concat("^", e.toString())
+                }
+                k = k + e
+            }
+        } else {
+            let mut k = 0
+            while (k < factors.length) {
+                line = line.concat(" ", factors[k].toString())
+                k = k + 1
+            }
+        }
+        line = line.concat("\n")
+        if (writeStdout(line) == false) {
+            reportWriteError(1)
+            return false
+        }
+        return true
+    }
+    emitError(formatOne(translate("%s is not a valid positive integer"), quoteArg(raw)))
+    return false
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut exponents = false
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("exponents")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            operands.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let optName = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let matched = resolveLongOption(optName.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(optName)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(longOpts[matched])
+                return 1
+            }
+            if (matched == 0) { exponents = true }
+            else if (matched == 1) { return usage() }
+            else if (matched == 2) { return emitVersion("factor", "Paul Rubin, Torbjorn Granlund, and Niels Moller") }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 104) { exponents = true }
+            else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    let mut ok = true
+    if (operands.length > 0) {
+        let mut k = 0
+        while (k < operands.length) {
+            if (factorOne(operands[k].clone(), exponents) == false) {
+                ok = false
+            }
+            k = k + 1
+        }
+    } else {
+        let chunk = Buffer.new(65536)
+        let mut data = Buffer.withCapacity(1024)
+        loop {
+            setErrno(0)
+            let n = read(0, chunk.address, 65536)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(translate("read error"), currentErrno())
+                return 1
+            }
+            if (n == (0 as I64)) { break }
+            data.append(chunk.slice(0, n as Int))
+        }
+        let mut p = 0
+        while (p < data.length) {
+            while (p < data.length and (data.readU8(p) == (32 as U8) or data.readU8(p) == (9 as U8) or data.readU8(p) == (10 as U8))) {
+                p = p + 1
+            }
+            if (p >= data.length) { break }
+            let st = p
+            while (p < data.length and data.readU8(p) != (32 as U8) and data.readU8(p) != (9 as U8) and data.readU8(p) != (10 as U8)) {
+                p = p + 1
+            }
+            if (factorOne(data.slice(st, p - st).toString(), exponents) == false) {
+                ok = false
+            }
+        }
+    }
+    if (ok) { return 0 }
+    return 1
+}

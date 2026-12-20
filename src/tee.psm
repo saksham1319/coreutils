@@ -1,18 +1,248 @@
+// GNU coreutils tee behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-fn main() -> Int {
-    let input = readAll()
-    print(input)
-    let mut failed = 0
-    let mut i = 1
-    while (i < process.args.count) {
-        if (!writeFile(process.args[i], input)) {
-            eprintln("tee: cannot write ".concat(process.args[i]))
-            failed = 1
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn signal(sig: Int, handler: Usize) -> Usize
+
+macos {
+    fn openFlags(append: Bool) -> Int {
+        if (append) { return 1 | 512 | 8 }       // O_WRONLY | O_CREAT | O_APPEND
+        return 1 | 512 | 1024                    // O_WRONLY | O_CREAT | O_TRUNC
+    }
+}
+linux {
+    fn openFlags(append: Bool) -> Int {
+        if (append) { return 1 | 64 | 1024 }     // O_WRONLY | O_CREAT | O_APPEND
+        return 1 | 64 | 512                      // O_WRONLY | O_CREAT | O_TRUNC
+    }
+}
+
+fn errPipe() -> Int { return 32 }
+fn errIntr() -> Int { return 4 }
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Copy standard input to each FILE, and also to standard output.\n\n"))
+        .concat(translate("  -a, --append\n         append to the given FILEs, do not overwrite\n"))
+        .concat(translate("  -i, --ignore-interrupts\n         ignore interrupt signals\n"))
+        .concat(translate("  -p\n         operate in a more appropriate MODE with pipes\n"))
+        .concat(translate("      --output-error[=MODE]\n         set behavior on write error.  See MODE below\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nMODE determines behavior with write errors on the outputs:\n  warn           diagnose errors writing to any output\n  warn-nopipe    diagnose errors writing to any output not a pipe\n  exit           exit on error writing to any output\n  exit-nopipe    exit on error writing to any output not a pipe\nThe default MODE for the -p option is 'warn-nopipe'.\nWith \"nopipe\" MODEs, exit immediately if all outputs become broken pipes.\nThe default operation when --output-error is not specified, is to\nexit immediately on error writing to a pipe, and diagnose errors\nwriting to non pipe outputs.\n"))
+        .concat(ancillaryInfo("tee"))
+    return writeMessage(message, 1)
+}
+
+fn writeAllFd(fd: Int, buf: Buffer, count: Int) -> Bool {
+    let mut written = 0
+    while (written < count) {
+        setErrno(0)
+        let out = write(fd, buf.address + (written as Usize), (count - written) as Usize)
+        if (out < 0) {
+            if (currentErrno() == errIntr()) { continue }
+            return false
+        }
+        if (out == 0) { return false }
+        written = written + (out as Int)
+    }
+    return true
+}
+
+// outputErrorMode:
+//   0 = sigpipe (default)
+//   1 = warn
+//   2 = warn-nopipe
+//   3 = exit
+//   4 = exit-nopipe
+fn parseOutputErrorMode(value: String) -> Int {
+    let choices: Vec<String> = ["warn", "warn-nopipe", "exit", "exit-nopipe"]
+    let mut matchIndex = -1
+    let mut matches = 0
+    let mut i = 0
+    while (i < choices.length) {
+        if (choices[i] == value) { return i + 1 }
+        if (choices[i].startsWith(value)) {
+            matchIndex = i + 1
+            matches = matches + 1
         }
         i = i + 1
     }
-    return failed
+    if (matches == 1) { return matchIndex }
+    if (matches > 1) {
+        emitError(formatOne(translate("ambiguous argument %s for '--output-error'"), quoteArg(value)))
+    } else {
+        emitError(formatOne(translate("invalid argument %s for '--output-error'"), quoteArg(value)))
+    }
+    eprintln(translate("Valid arguments are:\n  - 'warn'\n  - 'warn-nopipe'\n  - 'exit'\n  - 'exit-nopipe'"))
+    tryHelp()
+    return -1
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut append = false
+    let mut ignoreInterrupts = false
+    let mut outputError = 0
+    let candidates: Vec<String> = ["append", "ignore-interrupts", "output-error", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 2) {
+                if (hasEq) {
+                    let mode = parseOutputErrorMode(optionValuePart(arg))
+                    if (mode < 0) { return 1 }
+                    outputError = mode
+                } else {
+                    outputError = 2
+                }
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { append = true }
+            else if (matched == 1) { ignoreInterrupts = true }
+            else if (matched == 3) { return usage() }
+            else if (matched == 4) { return emitVersion("tee", "Mike Parker, Richard M. Stallman, and David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "a") { append = true }
+                else if (flag == "i") { ignoreInterrupts = true }
+                else if (flag == "p") { outputError = 2 }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (ignoreInterrupts) {
+        signal(2, 1) // SIGINT, SIG_IGN
+    }
+    if (outputError != 0) {
+        signal(13, 1) // SIGPIPE, SIG_IGN
+    }
+
+    let mut fds: Vec<Int> = [1]
+    let mut names: Vec<String> = [translate("standard output")]
+    let mut nOutputs = 1
+    let mut ok = true
+    let flags = openFlags(append)
+
+    let mut k = 0
+    while (k < operands.length) {
+        let path = operands[k]
+        // POSIX requires "-" to be treated as a literal filename by tee.
+        setErrno(0)
+        let fd = open(path, flags, 438) // 0666
+        if (fd < 0) {
+            emitErrnoError(quotefArg(path), currentErrno())
+            if (outputError == 3 or outputError == 4) { return 1 }
+            ok = false
+        } else {
+            nOutputs = nOutputs + 1
+        }
+        fds.push(fd)
+        names.push(path.concat(""))
+        k = k + 1
+    }
+
+    let buf = Buffer.new(8192)
+    let mut readFailed = false
+    while (nOutputs > 0) {
+        setErrno(0)
+        let n = read(0, buf.address, 8192)
+        if (n < 0) {
+            if (currentErrno() == errIntr()) { continue }
+            readFailed = true
+            break
+        }
+        if (n == 0) { break }
+        let mut idx = 0
+        while (idx < fds.length) {
+            let fd = fds[idx]
+            if (fd >= 0) {
+                if (writeAllFd(fd, buf, n as Int) == false) {
+                    let err = currentErrno()
+                    let fail = err != errPipe() or outputError == 3 or outputError == 1
+                    if (fail) {
+                        emitErrnoError(quotefArg(names[idx]), err)
+                        if (outputError == 3 or outputError == 4) { return 1 }
+                        ok = false
+                    }
+                    fds[idx] = -1
+                    nOutputs = nOutputs - 1
+                }
+            }
+            idx = idx + 1
+        }
+    }
+
+    if (readFailed) {
+        emitErrnoError(translate("read error"), currentErrno())
+        ok = false
+    }
+
+    let mut idx = 1
+    while (idx < fds.length) {
+        let fd = fds[idx]
+        if (fd >= 0) {
+            setErrno(0)
+            if (close(fd) < 0) {
+                emitErrnoError(quotefArg(names[idx]), currentErrno())
+                ok = false
+            }
+        }
+        idx = idx + 1
+    }
+
+    setErrno(0)
+    if (close(0) != 0) {
+        emitErrnoError(translate("standard input"), currentErrno())
+        return 1
+    }
+
+    if (ok) { return 0 }
+    return 1
 }

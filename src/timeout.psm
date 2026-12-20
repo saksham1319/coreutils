@@ -1,0 +1,310 @@
+// GNU coreutils timeout behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn fork() -> Int
+private extern fn execvp(file: String borrow, argv: Usize) -> Int
+private extern fn waitpid(pid: Int, status: Usize, options: Int) -> Int
+private extern fn kill(pid: Int, sig: Int) -> Int
+private extern fn nanosleep(req: Usize, rem: Usize) -> Int
+private extern fn strtod(s: Usize, endptr: Usize) -> F64
+private extern fn _exit(status: Int)
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(translate("Usage: %s [OPTION] DURATION COMMAND [ARG]...\n  or:  %s [OPTION]\n"), prog, prog)
+        .concat(translate("Start COMMAND, and kill it if still running after DURATION.\n\n"))
+        .concat(translate("      --preserve-status   exit with the same status as COMMAND, even when\n                          the command times out\n"))
+        .concat(translate("      --foreground        when not running timeout directly from a shell prompt,\n                          allow COMMAND to read from the TTY\n"))
+        .concat(translate("  -k, --kill-after=DURATION\n                          also send a KILL signal if COMMAND is still running\n                          this long after the initial signal was sent\n"))
+        .concat(translate("  -s, --signal=SIGNAL     specify the signal to be sent on timeout\n"))
+        .concat(translate("  -v, --verbose           diagnose to stderr any signal sent upon timeout\n"))
+        .concat(translate("      --help              display this help and exit\n"))
+        .concat(translate("      --version           output version information and exit\n"))
+        .concat(ancillaryInfo("timeout"))
+    return writeMessage(message, 125)
+}
+
+fn parseDuration(raw: String) -> F64? {
+    if (raw.length == 0) { return none }
+    let mut b = Buffer.withCapacity(raw.length + 1)
+    let mut i = 0
+    while (i < raw.length) {
+        b.push(raw.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    let endBuf = Buffer.new(8)
+    setErrno(0)
+    let val = strtod(b.address, endBuf.address)
+    if (currentErrno() != 0) { return none }
+    let endPtr = endBuf.readU64LE(0) as Usize
+    if (endPtr == b.address) { return none }
+    let used = (endPtr - b.address) as Int
+    let mut mult = 1.0
+    if (used < raw.length) {
+        let suf = raw.substring(used, raw.length - used)
+        if (suf == "s") { mult = 1.0 }
+        else if (suf == "m") { mult = 60.0 }
+        else if (suf == "h") { mult = 3600.0 }
+        else if (suf == "d") { mult = 86400.0 }
+        else { return none }
+    }
+    let res = val * mult
+    if (res < 0.0) { return none }
+    return res
+}
+
+fn asciiUpper(s: String) -> String {
+    let mut out = Buffer.withCapacity(s.length)
+    let mut i = 0
+    while (i < s.length) {
+        let ch = s.byteAt(i)
+        if (ch >= 97 and ch <= 122) { out.push((ch - 32) as U8) }
+        else { out.push(ch as U8) }
+        i = i + 1
+    }
+    return out.toString()
+}
+
+fn parseSignal(raw: String) -> Int {
+    let p = raw.parseInt()
+    if let n = p {
+        if (n >= 0 and n < 64) { return n }
+        return -1
+    }
+    let mut s = asciiUpper(raw)
+    if (s.startsWith("SIG")) {
+        s = s.substring(3, s.length - 3)
+    }
+    if (s == "HUP") { return 1 }
+    if (s == "INT") { return 2 }
+    if (s == "QUIT") { return 3 }
+    if (s == "KILL") { return 9 }
+    if (s == "ALRM") { return 14 }
+    if (s == "TERM") { return 15 }
+    if (s == "USR1") { return 30 }
+    if (s == "USR2") { return 31 }
+    return -1
+}
+
+fn sleepMs(ms: Int) {
+    let mut req = Buffer.new(16)
+    req.writeI64LE(0, (ms / 1000) as I64)
+    req.writeI64LE(8, ((ms % 1000) * 1000000) as I64)
+    let _ = nanosleep(req.address, 0 as Usize)
+}
+
+fn makeCStr(s: String) -> Buffer {
+    let mut b = Buffer.withCapacity(s.length + 1)
+    let mut i = 0
+    while (i < s.length) {
+        b.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    return b
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut termSig = 15 // SIGTERM
+    let mut killAfter = 0.0
+    let mut preserveStatus = false
+    let mut verbose = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("preserve-status")
+    longNames.push("foreground")
+    longNames.push("kill-after")
+    longNames.push("signal")
+    longNames.push("verbose")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            i = i + 1
+            break
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 125
+            }
+            if (idx == -2) { return 125 }
+            if (idx == 5) { return usage() }
+            if (idx == 6) {
+                return emitVersionWithStatus("timeout", "Padraig Brady", 125)
+            }
+            if (idx == 0) { preserveStatus = true }
+            else if (idx == 1) { }
+            else if (idx == 4) { verbose = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 125
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 2) {
+                    let d = parseDuration(val)
+                    if let dv = d { killAfter = dv }
+                    else {
+                        emitError(formatOne(translate("invalid time interval %s"), quoteArg(val)))
+                        tryHelp()
+                        return 125
+                    }
+                } else if (idx == 3) {
+                    let sig = parseSignal(val)
+                    if (sig < 0) {
+                        emitError(formatOne(translate("%s: invalid signal"), quoteArg(val)))
+                        tryHelp()
+                        return 125
+                    }
+                    termSig = sig
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 118) { verbose = true }
+                else if (ch == 107 or ch == 115) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 125
+                    }
+                    if (ch == 107) {
+                        let d = parseDuration(val)
+                        if let dv = d { killAfter = dv }
+                        else {
+                            emitError(formatOne(translate("invalid time interval %s"), quoteArg(val)))
+                            tryHelp()
+                            return 125
+                        }
+                    } else {
+                        let sig = parseSignal(val)
+                        if (sig < 0) {
+                            emitError(formatOne(translate("%s: invalid signal"), quoteArg(val)))
+                            tryHelp()
+                            return 125
+                        }
+                        termSig = sig
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 125
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        break
+    }
+
+    if (argc - i < 2) {
+        tryHelp()
+        return 125
+    }
+    let durStr = process.args[i].clone()
+    let durOpt = parseDuration(durStr)
+    if (durOpt == none) {
+        emitError(formatOne(translate("invalid time interval %s"), quoteArg(durStr)))
+        tryHelp()
+        return 125
+    }
+    let duration = expect(durOpt)
+    i = i + 1
+
+    let cmd = process.args[i].clone()
+    let mut cmdArgs: Vec<Buffer> = []
+    let mut argvBuf = Buffer.new((argc - i + 1) * 8)
+    let mut ai = 0
+    while (i + ai < argc) {
+        let cb = makeCStr(process.args[i + ai].clone())
+        argvBuf.writeU64LE(ai * 8, cb.address as U64)
+        cmdArgs.push(cb)
+        ai = ai + 1
+    }
+    argvBuf.writeU64LE(ai * 8, 0 as U64)
+
+    let pid = fork()
+    if (pid < 0) {
+        emitErrnoError(translate("fork system call failed"), currentErrno())
+        return 125
+    }
+    if (pid == 0) {
+        setErrno(0)
+        let _ = execvp(cmd, argvBuf.address)
+        let err = currentErrno()
+        emitErrnoError(formatOne(translate("failed to run command %s"), quoteArg(cmd)), err)
+        if (err == 2) { _exit(127) }
+        _exit(126)
+    }
+
+    let statusBuf = Buffer.new(8)
+    let durMs = (duration * 1000.0) as Int
+    let mut elapsed = 0
+    let mut timedOut = false
+    let mut sentKill = false
+    let killMs = (killAfter * 1000.0) as Int
+
+    loop {
+        let wp = waitpid(pid, statusBuf.address, 1) // WNOHANG
+        if (wp == pid or wp < 0) { break }
+        if (duration > 0.0 and !timedOut and elapsed >= durMs) {
+            if (verbose) {
+                emitError(formatTwo(translate("sending signal %s to command %s"), termSig.toString(), quoteArg(cmd)))
+            }
+            let _ = kill(pid, termSig)
+            timedOut = true
+            elapsed = 0
+        } else if (timedOut and killAfter > 0.0 and !sentKill and elapsed >= killMs) {
+            if (verbose) {
+                emitError(formatTwo(translate("sending signal %s to command %s"), "KILL", quoteArg(cmd)))
+            }
+            let _ = kill(pid, 9)
+            sentKill = true
+        }
+        sleepMs(10)
+        elapsed = elapsed + 10
+    }
+
+    let rawStatus = statusBuf.readI32LE(0)
+    if (timedOut and !preserveStatus) {
+        return 124
+    }
+    if ((rawStatus & 127) == 0) {
+        return (rawStatus >> 8) & 255
+    }
+    return 128 + (rawStatus & 127)
+}

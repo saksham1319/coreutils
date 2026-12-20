@@ -1,16 +1,78 @@
+// GNU coreutils whoami behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.string
 import std.process
+import std.string
 
-extern fn getuid() -> Int
-extern fn proc_user_name(uid: Int) -> String produce(free)
+private extern fn geteuid() -> Int
+private extern fn proc_user_name(uid: Int) -> String produce(rt_free)
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
+        .concat(translate("Print the user name associated with the current effective user ID.\nSame as id -un.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("whoami"))
+    return writeMessage(message, 1)
+}
 
 fn main() -> Int {
-    let name = proc_user_name(getuid())
-    if (name.length == 0) {
-        eprintln("whoami: cannot resolve current user")
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // GNU calls parse_gnu_standard_options_only(..., scan_all = true, ...),
+    // which scans past operands unless POSIXLY_CORRECT is set.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("whoami", "Richard Mlynarik") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length > 0) {
+        emitExtraOperand(operands[0])
         return 1
     }
-    println(name)
-    return 0
+
+    setErrno(0)
+    let uid = geteuid()
+    let name = proc_user_name(uid)
+    if (name.length == 0) {
+        let err = currentErrno()
+        let message = formatOne(translate("cannot find name for user ID %s"), uid.toString())
+        if (err != 0) { emitErrnoError(message, err) }
+        else { emitError(message) }
+        return 1
+    }
+    return writeMessage(name.concat("\n"), 1)
 }

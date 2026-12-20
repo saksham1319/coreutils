@@ -1,0 +1,339 @@
+// GNU coreutils csplit behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn unlink(path: String borrow) -> Int
+private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
+private extern fn regexec(preg: Usize, text: String borrow, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
+private extern fn regfree(preg: Usize)
+
+macos {
+    fn openOutFlags() -> Int { return 1 | 512 | 1024 }
+}
+linux {
+    fn openOutFlags() -> Int { return 1 | 64 | 512 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE PATTERN...\n"), prog)
+        .concat(translate("Output pieces of FILE separated by PATTERN(s) to files 'xx00', 'xx01', ...,\nand output byte counts of each piece to standard output.\n\n"))
+        .concat(translate("  -b, --suffix-format=FORMAT  use sprintf FORMAT instead of %02d\n"))
+        .concat(translate("  -f, --prefix=PREFIX         use PREFIX instead of 'xx'\n"))
+        .concat(translate("  -k, --keep-files            do not remove output files on errors\n"))
+        .concat(translate("  -n, --digits=DIGITS         use specified number of digits instead of 2\n"))
+        .concat(translate("  -s, --quiet, --silent       do not print counts of output file sizes\n"))
+        .concat(translate("  -z, --elide-empty-files     remove empty output files\n"))
+        .concat(translate("      --help                  display this help and exit\n"))
+        .concat(translate("      --version               output version information and exit\n"))
+        .concat(ancillaryInfo("csplit"))
+    return writeMessage(message, 1)
+}
+
+fn readAllLines(fd: Int) -> Vec<String> {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n <= (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
+    }
+    let text = raw.toString()
+    let mut lines: Vec<String> = []
+    let mut pos = 0
+    while (pos < text.length) {
+        let nl = text.indexOf("\n", pos)
+        if (nl < 0) {
+            lines.push(text.substring(pos, text.length - pos))
+            break
+        }
+        lines.push(text.substring(pos, nl - pos + 1))
+        pos = nl + 1
+    }
+    return lines
+}
+
+fn formatIndex(idx: Int, digits: Int) -> String {
+    let s = idx.toString()
+    let mut pad = digits - s.length
+    let mut out = ""
+    while (pad > 0) {
+        out = out.concat("0")
+        pad = pad - 1
+    }
+    return out.concat(s)
+}
+
+fn writePiece(name: String, lines: Vec<String>, fromIdx: Int, toIdx: Int, silent: Bool, elideEmpty: Bool) -> Bool {
+    let mut content = Buffer.withCapacity(1024)
+    let mut i = fromIdx
+    while (i < toIdx and i < lines.length) {
+        let l = lines[i].clone()
+        let mut k = 0
+        while (k < l.length) {
+            content.push(l.byteAt(k) as U8)
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if (elideEmpty and content.length == 0) { return true }
+    setErrno(0)
+    let fd = open(name, openOutFlags(), 438)
+    if (fd < 0) {
+        emitErrnoError(name, currentErrno())
+        return false
+    }
+    let mut written = 0
+    while (written < content.length) {
+        let w = write(fd, content.address + (written as Usize), (content.length - written) as Usize)
+        if (w < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(name, currentErrno())
+            let _ = close(fd)
+            return false
+        }
+        written = written + (w as Int)
+    }
+    let _ = close(fd)
+    if (!silent) {
+        let _ = writeStdout(content.length.toString().concat("\n"))
+    }
+    return true
+}
+
+fn findRegexLine(lines: Vec<String>, startIdx: Int, pat: String) -> Int {
+    let preg = Buffer.new(128)
+    if (regcomp(preg.address, pat, 0) != 0) { return -2 }
+    let mut i = startIdx
+    let mut found = -1
+    while (i < lines.length) {
+        let raw = lines[i].clone()
+        let clean = if (raw.endsWith("\n")) { raw.substring(0, raw.length - 1) } else { raw }
+        if (regexec(preg.address, clean, 0 as Usize, 0 as Usize, 0) == 0) {
+            found = i
+            break
+        }
+        i = i + 1
+    }
+    regfree(preg.address)
+    return found
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut prefix = "xx"
+    let mut digits = 2
+    let mut silent = false
+    let mut keepFiles = false
+    let mut elideEmpty = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("prefix")
+    longNames.push("digits")
+    longNames.push("quiet")
+    longNames.push("silent")
+    longNames.push("keep-files")
+    longNames.push("elide-empty-files")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut posArgs: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 6) { return usage() }
+            if (idx == 7) {
+                return emitVersionWithStatus("csplit", "Stuart Kemp, David MacKenzie", 1)
+            }
+            if (idx == 2 or idx == 3) { silent = true }
+            else if (idx == 4) { keepFiles = true }
+            else if (idx == 5) { elideEmpty = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 0) { prefix = val }
+                else if (idx == 1) {
+                    let p = val.parseInt()
+                    if (p == none or expect(p) <= 0) {
+                        emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                        return 1
+                    }
+                    digits = expect(p)
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 115 or ch == 113) { silent = true }
+                else if (ch == 107) { keepFiles = true }
+                else if (ch == 122) { elideEmpty = true }
+                else if (ch == 102 or ch == 110) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 102) { prefix = val }
+                    else {
+                        let p = val.parseInt()
+                        if (p == none or expect(p) <= 0) {
+                            emitError(formatOne(translate("invalid number: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        digits = expect(p)
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    if (posArgs.length < 2) {
+        emitMissingOperand()
+        return 1
+    }
+    let inName = posArgs[0].clone()
+    let mut fd = 0
+    if (inName != "-") {
+        setErrno(0)
+        fd = open(inName, 0, 0)
+        if (fd < 0) {
+            emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(inName)), currentErrno())
+            return 1
+        }
+    }
+    let lines = readAllLines(fd)
+    if (inName != "-") { let _ = close(fd) }
+
+    let mut created: Vec<String> = []
+    let mut curLine = 0
+    let mut fileIdx = 0
+    let mut pi = 1
+    let mut failed = false
+
+    while (pi < posArgs.length and !failed) {
+        let pat = posArgs[pi].clone()
+        let mut target = -1
+        if (pat.startsWith("/") and pat.length >= 2) {
+            let closeSlash = pat.lastIndexOf("/")
+            if (closeSlash <= 0) {
+                emitError(formatOne(translate("%s: closing delimiter '/' missing"), pat))
+                failed = true
+                break
+            }
+            let re = pat.substring(1, closeSlash - 1)
+            let offStr = pat.substring(closeSlash + 1, pat.length - closeSlash - 1)
+            let off = if (offStr.length > 0) {
+                let p = offStr.parseInt()
+                if (p == none) { 0 } else { expect(p) }
+            } else { 0 }
+            let found = findRegexLine(lines, curLine, re)
+            if (found < 0) {
+                emitError(formatOne(translate("%s: no match"), quoteArg(pat)))
+                failed = true
+                break
+            }
+            target = found + off
+        } else {
+            let p = pat.parseInt()
+            if (p == none or expect(p) <= 0) {
+                emitError(formatOne(translate("%s: invalid pattern"), quoteArg(pat)))
+                failed = true
+                break
+            }
+            target = expect(p) - 1
+            if (target > lines.length) {
+                emitError(formatOne(translate("%s: line number out of range"), quoteArg(pat)))
+                failed = true
+                break
+            }
+        }
+        if (target < curLine) { target = curLine }
+        if (target > lines.length) { target = lines.length }
+        let outName = prefix.clone().concat(formatIndex(fileIdx, digits))
+        if (!writePiece(outName.clone(), lines, curLine, target, silent, elideEmpty)) {
+            failed = true
+            break
+        }
+        if (!elideEmpty or target > curLine) {
+            created.push(outName)
+            fileIdx = fileIdx + 1
+        }
+        curLine = target
+        pi = pi + 1
+    }
+
+    if (!failed) {
+        let outName = prefix.clone().concat(formatIndex(fileIdx, digits))
+        if (!writePiece(outName.clone(), lines, curLine, lines.length, silent, elideEmpty)) {
+            failed = true
+        } else {
+            created.push(outName)
+        }
+    }
+    if (failed and !keepFiles) {
+        let mut ci = 0
+        while (ci < created.length) {
+            let _ = unlink(created[ci].clone())
+            ci = ci + 1
+        }
+        return 1
+    }
+    if (failed) { return 1 }
+    return 0
+}

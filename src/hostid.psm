@@ -1,0 +1,79 @@
+// GNU coreutils hostid behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.process
+import std.string
+
+private extern fn gethostid() -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]\n"), programName())
+        .concat(translate("Print the numeric identifier (in hexadecimal) for the current host.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("hostid"))
+    return writeMessage(message, 1)
+}
+
+fn formatHex8(value: U64) -> String {
+    let digits = "0123456789abcdef"
+    let masked = value & (4294967295 as U64)
+    let mut out = ""
+    let mut shift = 28
+    while (shift >= 0) {
+        let nibble = ((masked >> (shift as U64)) & (15 as U64)) as Int
+        out = out.concat(digits.substring(nibble, 1))
+        shift = shift - 4
+    }
+    return out
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("hostid", "Jim Meyering") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length > 0) {
+        emitExtraOperand(operands[0])
+        return 1
+    }
+
+    let id = gethostid() as U64
+    return writeMessage(formatHex8(id).concat("\n"), 1)
+}

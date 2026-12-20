@@ -1,0 +1,238 @@
+// GNU coreutils shred behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
+private extern fn fsync(fd: Int) -> Int
+private extern fn ftruncate(fd: Int, length: I64) -> Int
+private extern fn unlink(path: String borrow) -> Int
+private extern fn arc4random_buf(buf: Usize, nbytes: Usize)
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
+        .concat(translate("Overwrite the specified FILE(s) repeatedly, in order to make it harder\nfor even very expensive hardware probing to recover the data.\n\n"))
+        .concat(translate("  -f, --force    change permissions to allow writing if necessary\n"))
+        .concat(translate("  -n, --iterations=N  overwrite N times instead of the default (3)\n"))
+        .concat(translate("  -u             deallocate and remove file after overwriting\n"))
+        .concat(translate("  -v, --verbose  show progress\n"))
+        .concat(translate("  -x, --exact    do not round file sizes up to the next full block\n"))
+        .concat(translate("  -z, --zero     add a final overwrite with zeros to hide shredding\n"))
+        .concat(translate("      --help     display this help and exit\n"))
+        .concat(translate("      --version  output version information and exit\n"))
+        .concat(ancillaryInfo("shred"))
+    return writeMessage(message, 1)
+}
+
+fn overwritePass(fd: Int, size: I64, zeroPass: Bool) -> Bool {
+    if (lseek(fd, 0 as I64, 0) < (0 as I64)) { return false }
+    let chunkSize = 65536
+    let mut buf = Buffer.new(chunkSize)
+    if (!zeroPass) {
+        arc4random_buf(buf.address, chunkSize as Usize)
+    }
+    let mut rem = size
+    while (rem > (0 as I64)) {
+        let take = if (rem > (chunkSize as I64)) { chunkSize } else { rem as Int }
+        let mut written = 0
+        while (written < take) {
+            let w = write(fd, buf.address + (written as Usize), (take - written) as Usize)
+            if (w < 0) {
+                if (currentErrno() == 4) { continue }
+                return false
+            }
+            written = written + (w as Int)
+        }
+        rem = rem - (take as I64)
+    }
+    let _ = fsync(fd)
+    return true
+}
+
+fn shredFile(path: String, iterations: Int, zeroFinal: Bool, removeAfter: Bool, exact: Bool, verbose: Bool) -> Bool {
+    let st = statFull(path)
+    if (!st.ok) {
+        emitErrnoError(formatOne(translate("%s: failed to open for writing"), path), currentErrno())
+        return false
+    }
+    setErrno(0)
+    let fd = open(path, 2, 0) // O_RDWR
+    if (fd < 0) {
+        emitErrnoError(formatOne(translate("%s: failed to open for writing"), path), currentErrno())
+        return false
+    }
+    let mut targetSize = st.size
+    if (!exact and targetSize > (0 as I64)) {
+        let bs = if (st.blksize > (0 as I64)) { st.blksize } else { 4096 as I64 }
+        targetSize = ((targetSize + bs - (1 as I64)) / bs) * bs
+    }
+    let totalPasses = iterations + (if (zeroFinal) { 1 } else { 0 })
+    let mut pass = 1
+    let mut ok = true
+    while (pass <= iterations) {
+        if (verbose) {
+            eprintln(formatThree("%s: pass %s/%s (random)...", path, pass.toString(), totalPasses.toString()))
+        }
+        if (!overwritePass(fd, targetSize, false)) {
+            emitErrnoError(formatOne(translate("%s: error writing"), path), currentErrno())
+            ok = false
+            break
+        }
+        pass = pass + 1
+    }
+    if (ok and zeroFinal) {
+        if (verbose) {
+            eprintln(formatThree("%s: pass %s/%s (000000)...", path, pass.toString(), totalPasses.toString()))
+        }
+        if (!overwritePass(fd, targetSize, true)) {
+            emitErrnoError(formatOne(translate("%s: error writing"), path), currentErrno())
+            ok = false
+        }
+    }
+    if (ok and removeAfter) {
+        let _ = ftruncate(fd, 0 as I64)
+    }
+    let _ = close(fd)
+    if (ok and removeAfter) {
+        if (verbose) {
+            eprintln(formatOne("%s: removing", path))
+        }
+        if (unlink(path) != 0) {
+            emitErrnoError(formatOne(translate("%s: failed to remove"), path), currentErrno())
+            return false
+        }
+    }
+    return ok
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut iterations = 3
+    let mut removeAfter = false
+    let mut verbose = false
+    let mut exact = false
+    let mut zeroFinal = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("force")
+    longNames.push("iterations")
+    longNames.push("verbose")
+    longNames.push("exact")
+    longNames.push("zero")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 5) { return usage() }
+            if (idx == 6) {
+                return emitVersionWithStatus("shred", "Colin Plumb", 1)
+            }
+            if (idx == 0) { }
+            else if (idx == 2) { verbose = true }
+            else if (idx == 3) { exact = true }
+            else if (idx == 4) { zeroFinal = true }
+            else if (idx == 1) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                let p = val.parseInt()
+                if (p == none or expect(p) < 0) {
+                    emitError(formatOne(translate("invalid number of passes: %s"), quoteArg(val)))
+                    return 1
+                }
+                iterations = expect(p)
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 102) { }
+                else if (ch == 117) { removeAfter = true }
+                else if (ch == 118) { verbose = true }
+                else if (ch == 120) { exact = true }
+                else if (ch == 122) { zeroFinal = true }
+                else if (ch == 110) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort("n")
+                        return 1
+                    }
+                    let p = val.parseInt()
+                    if (p == none or expect(p) < 0) {
+                        emitError(formatOne(translate("invalid number of passes: %s"), quoteArg(val)))
+                        return 1
+                    }
+                    iterations = expect(p)
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
+        return 1
+    }
+    let mut status = 0
+    let mut fi = 0
+    while (fi < files.length) {
+        if (!shredFile(files[fi].clone(), iterations, zeroFinal, removeAfter, exact, verbose)) {
+            status = 1
+        }
+        fi = fi + 1
+    }
+    return status
+}

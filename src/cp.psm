@@ -1,88 +1,511 @@
+// GNU coreutils cp behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.timeutil
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
 
-fn main() -> Int {
-    if (process.args.count < 3) {
-        eprintln("cp: expected source and destination")
-        return 1
-    }
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn unlink(path: String borrow) -> Int
+private extern fn mkdir(path: String borrow, mode: Int) -> Int
+private extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn symlink(target: String borrow, linkpath: String borrow) -> Int
+private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+private extern fn link(oldpath: String borrow, newpath: String borrow) -> Int
+private extern fn utimensat(dirfd: Int, path: String borrow, times: Usize, flag: Int) -> Int
 
-    let mut recursive = false
-    let mut first = 1
-    while (first < process.args.count - 2) {
-        let option = process.args[first]
-        if (option == "-r" or option == "-R" or option == "--recursive") {
-            recursive = true
-            first = first + 1
-        } else if (option == "--") {
-            first = first + 1
-            break
-        } else {
-            break
-        }
-    }
-    if (process.args.count - first != 2) {
-        eprintln("cp: this baseline accepts one source and one destination")
-        return 1
-    }
-
-    let source = process.args[first]
-    let destination = process.args[first + 1]
-    let info = metadata(source)
-    if let m = info {
-            if (m.isDirectory) {
-                if (!recursive) {
-                    eprintln("cp: omitting directory ".concat(source))
-                    return 1
-                }
-                if (!copyDirectory(source, destination)) {
-                    eprintln("cp: cannot copy ".concat(source))
-                    return 1
-                }
-                return 0
-            }
-        } else {
-            eprintln("cp: cannot open ".concat(source))
-            return 1
-        }
-
-    let content = tryReadFile(source)
-
-    if let data = content {
-            if (!writeFile(destination, data)) {
-                eprintln("cp: cannot write ".concat(destination))
-                return 1
-            }
-        } else {
-            eprintln("cp: cannot open ".concat(source))
-            return 1
-        }
-
-    return 0
+macos {
+    fn openWriteFlags() -> Int { return 1 | 512 | 1024 }
+}
+linux {
+    fn openWriteFlags() -> Int { return 1 | 64 | 512 }
 }
 
-fn copyDirectory(source: String, destination: String) -> Bool {
-    let target = destination
-    if (!makeDirectory(target) and !directoryExists(target)) { return false }
-    let entries = listDirectory(source)
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"), prog, prog, prog)
+        .concat(translate("Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.\n\n"))
+        .concat(translate("  -a, --archive                same as -dR --preserve=all\n"))
+        .concat(translate("  -d                           same as --no-dereference --preserve=links\n"))
+        .concat(translate("  -f, --force                  if an existing destination file cannot be\n                                 opened, remove it and try again\n"))
+        .concat(translate("  -H                           follow command-line symbolic links in SOURCE\n"))
+        .concat(translate("  -i, --interactive            prompt before overwrite\n"))
+        .concat(translate("  -l, --link                   hard link files instead of copying\n"))
+        .concat(translate("  -L, --dereference            always follow symbolic links in SOURCE\n"))
+        .concat(translate("  -n, --no-clobber             do not overwrite an existing file\n"))
+        .concat(translate("  -P, --no-dereference         never follow symbolic links in SOURCE\n"))
+        .concat(translate("  -p                           same as --preserve=mode,ownership,timestamps\n"))
+        .concat(translate("  -R, -r, --recursive          copy directories recursively\n"))
+        .concat(translate("  -s, --symbolic-link          make symbolic links instead of copying\n"))
+        .concat(translate("  -t, --target-directory=DIR   copy all SOURCE arguments into DIR\n"))
+        .concat(translate("  -T, --no-target-directory    treat DEST as a normal file\n"))
+        .concat(translate("  -u, --update                 copy only when SOURCE is newer than DEST\n"))
+        .concat(translate("  -v, --verbose                explain what is being done\n"))
+        .concat(translate("      --help                   display this help and exit\n"))
+        .concat(translate("      --version                output version information and exit\n"))
+        .concat(ancillaryInfo("cp"))
+    return writeMessage(message, 1)
+}
+
+struct CpCfg {
+    recursive: Bool
+    force: Bool
+    interactive: Bool
+    noClobber: Bool
+    preserveMode: Bool
+    preserveTimes: Bool
+    derefMode: Int // 0=auto(follow cli), 1=P(never), 2=L(always), 3=H(cli)
+    hardLink: Bool
+    symLink: Bool
+    update: Bool
+    verbose: Bool
+    noTargetDir: Bool
+    hasTargetDir: Bool
+    targetDir: String
+    status: Int
+}
+
+fn confirmOverwrite(dst: String) -> Bool {
+    let prompt = formatTwo(translate("%s: overwrite %s? "), programName(), quoteArg(dst))
+    eprint(prompt)
+    let buf = Buffer.new(64)
+    let n = read(0, buf.address, 63 as Usize)
+    if (n <= (0 as I64)) { return false }
+    let b = buf.readU8(0) as Int
+    return b == 121 or b == 89
+}
+
+fn copyRawFile(src: String, dst: String, mode: Int, cfg: CpCfg) -> Bool {
+    setErrno(0)
+    let inFd = open(src, 0, 0)
+    if (inFd < 0) {
+        emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(src)), currentErrno())
+        return false
+    }
+    setErrno(0)
+    let mut outFd = open(dst, openWriteFlags(), mode & 511)
+    if (outFd < 0 and cfg.force) {
+        let _ = unlink(dst)
+        setErrno(0)
+        outFd = open(dst, openWriteFlags(), mode & 511)
+    }
+    if (outFd < 0) {
+        emitErrnoError(formatOne(translate("cannot create regular file %s"), quoteArg(dst)), currentErrno())
+        let _ = close(inFd)
+        return false
+    }
+    let buf = Buffer.new(65536)
+    let mut ok = true
+    loop {
+        let n = read(inFd, buf.address, 65536 as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(src)), currentErrno())
+            ok = false
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let mut written = 0
+        while (written < (n as Int)) {
+            let w = write(outFd, buf.address + (written as Usize), ((n as Int) - written) as Usize)
+            if (w < 0) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(formatOne(translate("error writing %s"), quoteArg(dst)), currentErrno())
+                ok = false
+                break
+            }
+            written = written + (w as Int)
+        }
+        if (!ok) { break }
+    }
+    let _ = close(inFd)
+    if (close(outFd) != 0 and ok) {
+        emitErrnoError(formatOne(translate("error writing %s"), quoteArg(dst)), currentErrno())
+        ok = false
+    }
+    return ok
+}
+
+fn preserveMeta(srcStat: FullStat, dst: String, cfg: CpCfg) {
+    if (cfg.preserveMode) {
+        let _ = chmod(dst, srcStat.mode & 4095)
+    }
+    if (cfg.preserveTimes) {
+        let mut ts = Buffer.new(32)
+        ts.writeI64LE(0, srcStat.atimeSec)
+        ts.writeI64LE(8, srcStat.atimeNsec)
+        ts.writeI64LE(16, srcStat.mtimeSec)
+        ts.writeI64LE(24, srcStat.mtimeNsec)
+        let _ = utimensat(atFdcwd(), dst, ts.address, 0)
+    }
+}
+
+fn readSymlinkTarget(path: String) -> String {
+    let buf = Buffer.new(4096)
+    let n = readlink(path, buf.address, 4095 as Usize)
+    if (n <= (0 as I64)) { return "" }
+    let mut out = Buffer.withCapacity(n as Int)
     let mut i = 0
-    while (i < entries.length) {
-        let childSource = joinPath(source, entries[i])
-        let childTarget = joinPath(target, entries[i])
-        let info = metadata(childSource)
-        if let m = info {
-                if (m.isDirectory) {
-                    if (!copyDirectory(childSource, childTarget)) { return false }
-                } else {
-                    let content = tryReadFile(childSource)
-                    if let data = content {
-                            if (!writeFile(childTarget, data)) { return false }
-                        } else { return false }
-                }
-            } else { return false }
+    while (i < (n as Int)) {
+        out.push(buf.readU8(i))
         i = i + 1
     }
+    return out.toString()
+}
+
+fn copyOne(src: String, dst: String, isCmdLine: Bool, inout cfg: CpCfg) -> Bool {
+    let follow = (cfg.derefMode == 2) or (cfg.derefMode == 3 and isCmdLine) or (cfg.derefMode == 0 and isCmdLine and !cfg.recursive)
+    let sStat = if (follow) { statFull(src) } else { lstatFull(src) }
+    if (!sStat.ok) {
+        emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
+        cfg.status = 1
+        return false
+    }
+    let dStat = lstatFull(dst)
+    if (dStat.ok and sStat.dev == dStat.dev and sStat.ino == dStat.ino and !cfg.symLink) {
+        emitError(formatTwo(translate("%s and %s are the same file"), quoteArg(src), quoteArg(dst)))
+        cfg.status = 1
+        return false
+    }
+
+    if (isDirMode(sStat.mode)) {
+        if (!cfg.recursive) {
+            emitError(formatOne(translate("-r not specified; omitting directory %s"), quoteArg(src)))
+            cfg.status = 1
+            return false
+        }
+        if (dStat.ok and !isDirMode(dStat.mode)) {
+            emitError(formatTwo(translate("cannot overwrite non-directory %s with directory %s"), quoteArg(dst), quoteArg(src)))
+            cfg.status = 1
+            return false
+        }
+        let mut created = false
+        if (!dStat.ok) {
+            setErrno(0)
+            if (mkdir(dst, sStat.mode & 4095 | 448) != 0) {
+                emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(dst)), currentErrno())
+                cfg.status = 1
+                return false
+            }
+            created = true
+            if (cfg.verbose) {
+                let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+            }
+        }
+        let listed = listDirEntries(src)
+        let mut ok = true
+        if let entries = listed {
+            let mut i = 0
+            while (i < entries.length) {
+                let name = entries[i].clone()
+                if (!copyOne(joinPath(src, name.clone()), joinPath(dst, name), false, cfg)) {
+                    ok = false
+                }
+                i = i + 1
+            }
+        } else {
+            emitErrnoError(formatOne(translate("cannot open directory %s"), quoteArg(src)), currentErrno())
+            cfg.status = 1
+            ok = false
+        }
+        if (created or cfg.preserveMode or cfg.preserveTimes) {
+            let _ = chmod(dst, sStat.mode & 4095)
+            if (cfg.preserveTimes) {
+                preserveMeta(sStat, dst, cfg)
+            }
+        }
+        return ok
+    }
+
+    if (dStat.ok) {
+        if (cfg.noClobber) { return true }
+        if (cfg.update and compareTimespec(sStat.mtimeSec, sStat.mtimeNsec, dStat.mtimeSec, dStat.mtimeNsec) <= 0) {
+            return true
+        }
+        if (cfg.interactive and !confirmOverwrite(dst)) { return true }
+    }
+
+    if (isSymlinkMode(sStat.mode)) {
+        if (dStat.ok) { let _ = unlink(dst) }
+        let target = readSymlinkTarget(src)
+        setErrno(0)
+        if (symlink(target, dst) != 0) {
+            emitErrnoError(formatTwo(translate("cannot create symbolic link %s to %s"), quoteArg(dst), quoteArg(target)), currentErrno())
+            cfg.status = 1
+            return false
+        }
+        if (cfg.verbose) {
+            let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+        }
+        return true
+    }
+
+    if (cfg.symLink) {
+        if (dStat.ok) { let _ = unlink(dst) }
+        setErrno(0)
+        if (symlink(src, dst) != 0) {
+            emitErrnoError(formatTwo(translate("cannot create symbolic link %s to %s"), quoteArg(dst), quoteArg(src)), currentErrno())
+            cfg.status = 1
+            return false
+        }
+        if (cfg.verbose) {
+            let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+        }
+        return true
+    }
+
+    if (cfg.hardLink) {
+        if (dStat.ok) { let _ = unlink(dst) }
+        setErrno(0)
+        if (link(src, dst) != 0) {
+            emitErrnoError(formatTwo(translate("cannot create hard link %s to %s"), quoteArg(dst), quoteArg(src)), currentErrno())
+            cfg.status = 1
+            return false
+        }
+        if (cfg.verbose) {
+            let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+        }
+        return true
+    }
+
+    if (!copyRawFile(src, dst, sStat.mode, cfg)) {
+        cfg.status = 1
+        return false
+    }
+    preserveMeta(sStat, dst, cfg)
+    if (cfg.verbose) {
+        let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+    }
     return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut cfg = CpCfg {
+        recursive: false,
+        force: false,
+        interactive: false,
+        noClobber: false,
+        preserveMode: false,
+        preserveTimes: false,
+        derefMode: 0,
+        hardLink: false,
+        symLink: false,
+        update: false,
+        verbose: false,
+        noTargetDir: false,
+        hasTargetDir: false,
+        targetDir: "",
+        status: 0
+    }
+
+    let mut longNames: Vec<String> = []
+    longNames.push("archive")
+    longNames.push("force")
+    longNames.push("interactive")
+    longNames.push("link")
+    longNames.push("dereference")
+    longNames.push("no-clobber")
+    longNames.push("no-dereference")
+    longNames.push("recursive")
+    longNames.push("symbolic-link")
+    longNames.push("target-directory")
+    longNames.push("no-target-directory")
+    longNames.push("update")
+    longNames.push("verbose")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut posArgs: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 13) { return usage() }
+            if (idx == 14) {
+                return emitVersionWithStatus("cp", "Torbjorn Granlund, David MacKenzie, Jim Meyering", 1)
+            }
+            if (idx == 0) {
+                cfg.recursive = true
+                cfg.derefMode = 1
+                cfg.preserveMode = true
+                cfg.preserveTimes = true
+            } else if (idx == 1) { cfg.force = true }
+            else if (idx == 2) {
+                cfg.interactive = true
+                cfg.noClobber = false
+            } else if (idx == 3) { cfg.hardLink = true }
+            else if (idx == 4) { cfg.derefMode = 2 }
+            else if (idx == 5) {
+                cfg.noClobber = true
+                cfg.interactive = false
+            } else if (idx == 6) { cfg.derefMode = 1 }
+            else if (idx == 7) { cfg.recursive = true }
+            else if (idx == 8) { cfg.symLink = true }
+            else if (idx == 10) { cfg.noTargetDir = true }
+            else if (idx == 11) { cfg.update = true }
+            else if (idx == 12) { cfg.verbose = true }
+            else if (idx == 9) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                cfg.hasTargetDir = true
+                cfg.targetDir = val
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 97) {
+                    cfg.recursive = true
+                    cfg.derefMode = 1
+                    cfg.preserveMode = true
+                    cfg.preserveTimes = true
+                } else if (ch == 100) { cfg.derefMode = 1 }
+                else if (ch == 102) { cfg.force = true }
+                else if (ch == 72) { cfg.derefMode = 3 }
+                else if (ch == 105) {
+                    cfg.interactive = true
+                    cfg.noClobber = false
+                } else if (ch == 108) { cfg.hardLink = true }
+                else if (ch == 76) { cfg.derefMode = 2 }
+                else if (ch == 110) {
+                    cfg.noClobber = true
+                    cfg.interactive = false
+                } else if (ch == 80) { cfg.derefMode = 1 }
+                else if (ch == 112) {
+                    cfg.preserveMode = true
+                    cfg.preserveTimes = true
+                } else if (ch == 114 or ch == 82) { cfg.recursive = true }
+                else if (ch == 115) { cfg.symLink = true }
+                else if (ch == 84) { cfg.noTargetDir = true }
+                else if (ch == 117) { cfg.update = true }
+                else if (ch == 118) { cfg.verbose = true }
+                else if (ch == 90) { }
+                else if (ch == 116) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort("t")
+                        return 1
+                    }
+                    cfg.hasTargetDir = true
+                    cfg.targetDir = val
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    if (cfg.hasTargetDir and cfg.noTargetDir) {
+        emitError(translate("cannot combine --target-directory (-t) and --no-target-directory (-T)"))
+        tryHelp()
+        return 1
+    }
+    if (posArgs.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
+        return 1
+    }
+
+    if (cfg.hasTargetDir) {
+        let tst = statFull(cfg.targetDir.clone())
+        if (!tst.ok or !isDirMode(tst.mode)) {
+            emitError(formatOne(translate("target %s is not a directory"), quoteArg(cfg.targetDir.clone())))
+            return 1
+        }
+        let mut si = 0
+        while (si < posArgs.length) {
+            let src = posArgs[si].clone()
+            let dst = joinPath(cfg.targetDir.clone(), baseNameSimple(src.clone()))
+            let _ = copyOne(src, dst, true, cfg)
+            si = si + 1
+        }
+        return cfg.status
+    }
+
+    if (posArgs.length == 1) {
+        emitError(formatOne(translate("missing destination file operand after %s"), quoteArg(posArgs[0].clone())))
+        tryHelp()
+        return 1
+    }
+
+    let dstArg = posArgs[posArgs.length - 1].clone()
+    let dstStat = statFull(dstArg.clone())
+    if (cfg.noTargetDir) {
+        if (posArgs.length > 2) {
+            emitExtraOperand(posArgs[2].clone())
+            return 1
+        }
+        let _ = copyOne(posArgs[0].clone(), dstArg, true, cfg)
+        return cfg.status
+    }
+    if (posArgs.length > 2) {
+        if (!dstStat.ok or !isDirMode(dstStat.mode)) {
+            emitError(formatOne(translate("target %s is not a directory"), quoteArg(dstArg)))
+            return 1
+        }
+        let mut si = 0
+        while (si < posArgs.length - 1) {
+            let src = posArgs[si].clone()
+            let dst = joinPath(dstArg.clone(), baseNameSimple(src.clone()))
+            let _ = copyOne(src, dst, true, cfg)
+            si = si + 1
+        }
+        return cfg.status
+    }
+
+    let src = posArgs[0].clone()
+    let dst = if (dstStat.ok and isDirMode(dstStat.mode)) {
+        joinPath(dstArg, baseNameSimple(src.clone()))
+    } else {
+        dstArg
+    }
+    let _ = copyOne(src, dst, true, cfg)
+    return cfg.status
 }

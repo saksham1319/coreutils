@@ -1,0 +1,6 @@
+// GNU coreutils chgrp behavior. GPL-3.0-or-later.
+import core.chown_core
+
+fn main() -> Int {
+    return runChownOrChgrp(true)
+}

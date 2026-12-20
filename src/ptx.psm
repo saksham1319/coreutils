@@ -1,0 +1,252 @@
+// GNU coreutils ptx behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [INPUT]...  (without -G)\n"), prog)
+        .concat(translate("Output a permuted index, including context, of the words in the input files.\n\n"))
+        .concat(translate("  -f, --ignore-case          fold lower case to upper case for sorting\n"))
+        .concat(translate("  -g, --gap-size=NUMBER      gap size in columns between output fields\n"))
+        .concat(translate("  -w, --width=NUMBER         output width in columns, reference excluded\n"))
+        .concat(translate("  -t, --typeset-mode         not implemented\n"))
+        .concat(translate("      --help                 display this help and exit\n"))
+        .concat(translate("      --version              output version information and exit\n"))
+        .concat(ancillaryInfo("ptx"))
+    return writeMessage(message, 1)
+}
+
+fn isWordChar(b: Int) -> Bool {
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+}
+
+fn toUpper(b: Int) -> Int {
+    if (b >= 97 and b <= 122) { return b - 32 }
+    return b
+}
+
+fn cmpKey(a: String, b: String, ignoreCase: Bool) -> Int {
+    let minLen = if (a.length < b.length) { a.length } else { b.length }
+    let mut i = 0
+    while (i < minLen) {
+        let mut ca = a.byteAt(i)
+        let mut cb = b.byteAt(i)
+        if (ignoreCase) {
+            ca = toUpper(ca)
+            cb = toUpper(cb)
+        }
+        if (ca < cb) { return -1 }
+        if (ca > cb) { return 1 }
+        i = i + 1
+    }
+    if (a.length < b.length) { return -1 }
+    if (a.length > b.length) { return 1 }
+    return 0
+}
+
+struct PtxEntry {
+    key: String
+    left: String
+    right: String
+}
+
+fn makeSpaces(n: Int) -> String {
+    let mut b = Buffer.withCapacity(n)
+    let mut i = 0
+    while (i < n) {
+        b.push(32 as U8)
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn readAllFd(fd: Int) -> String {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n <= (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
+    }
+    return raw.toString()
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut ignoreCase = false
+    let mut width = 72
+    let mut gap = 3
+
+    let mut longNames: Vec<String> = []
+    longNames.push("ignore-case")
+    longNames.push("gap-size")
+    longNames.push("width")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 3) { return usage() }
+            if (idx == 4) {
+                return emitVersionWithStatus("ptx", "F. Pinard", 1)
+            }
+            if (idx == 0) { ignoreCase = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                let p = val.parseInt()
+                if (p == none or expect(p) <= 0) {
+                    emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                    return 1
+                }
+                if (idx == 1) { gap = expect(p) } else { width = expect(p) }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 102) { ignoreCase = true }
+                else if (ch == 103 or ch == 119) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    let p = val.parseInt()
+                    if (p == none or expect(p) <= 0) {
+                        emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                        return 1
+                    }
+                    if (ch == 103) { gap = expect(p) } else { width = expect(p) }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (files.length == 0) { files.push("-") }
+    let mut entries: Vec<PtxEntry> = []
+    let half = (width - gap) / 2
+    let mut fi = 0
+    while (fi < files.length) {
+        let name = files[fi].clone()
+        let mut text = ""
+        if (name == "-") {
+            text = readAllFd(0)
+        } else {
+            setErrno(0)
+            let fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(name, currentErrno())
+                return 1
+            }
+            text = readAllFd(fd)
+            let _ = close(fd)
+        }
+        let mut pos = 0
+        while (pos < text.length) {
+            let nl = text.indexOf("\n", pos)
+            let line = if (nl < 0) { text.substring(pos, text.length - pos) } else { text.substring(pos, nl - pos) }
+            pos = if (nl < 0) { text.length } else { nl + 1 }
+            let mut wi = 0
+            while (wi < line.length) {
+                while (wi < line.length and !isWordChar(line.byteAt(wi))) { wi = wi + 1 }
+                if (wi >= line.length) { break }
+                let wStart = wi
+                while (wi < line.length and isWordChar(line.byteAt(wi))) { wi = wi + 1 }
+                let word = line.substring(wStart, wi - wStart)
+                let mut left = line.substring(0, wStart).trim()
+                if (left.length > half) {
+                    left = left.substring(left.length - half, half)
+                }
+                let mut right = line.substring(wStart, line.length - wStart).trim()
+                if (right.length > half) {
+                    right = right.substring(0, half)
+                }
+                entries.push(PtxEntry { key: word, left: left, right: right })
+            }
+        }
+        fi = fi + 1
+    }
+
+    // Sort entries by key
+    let mut a = 1
+    while (a < entries.length) {
+        let mut b = a
+        while (b > 0) {
+            if (cmpKey(entries[b - 1].key.clone(), entries[b].key.clone(), ignoreCase) <= 0) { break }
+            let tmp = PtxEntry { key: entries[b - 1].key.clone(), left: entries[b - 1].left.clone(), right: entries[b - 1].right.clone() }
+            entries[b - 1] = PtxEntry { key: entries[b].key.clone(), left: entries[b].left.clone(), right: entries[b].right.clone() }
+            entries[b] = tmp
+            b = b - 1
+        }
+        a = a + 1
+    }
+
+    let gapStr = makeSpaces(gap)
+    let mut ei = 0
+    while (ei < entries.length) {
+        let left = entries[ei].left.clone()
+        let pad = if (half > left.length) { makeSpaces(half - left.length) } else { "" }
+        let row = pad.concat(left, gapStr, entries[ei].right.clone(), "\n")
+        if (!writeStdout(row)) { return reportWriteError(1) }
+        ei = ei + 1
+    }
+    return 0
+}

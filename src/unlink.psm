@@ -1,0 +1,75 @@
+// GNU coreutils unlink behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.process
+import std.string
+
+private extern fn unlink(path: String borrow) -> Int
+
+fn usage() -> Int {
+    let name = programName()
+    let message = formatTwo(translate("Usage: %s FILE\n  or:  %s OPTION\n"), name, name)
+        .concat(translate("Call the unlink function to remove the specified FILE.\n\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("unlink"))
+    return writeMessage(message, 1)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("unlink", "Michael Stone") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length < 1) {
+        emitMissingOperand()
+        return 1
+    }
+    if (operands.length > 1) {
+        emitExtraOperand(operands[1])
+        return 1
+    }
+
+    setErrno(0)
+    if (unlink(operands[0]) != 0) {
+        emitErrnoError(formatOne(translate("cannot unlink %s"), quoteArg(operands[0])), currentErrno())
+        return 1
+    }
+    return 0
+}

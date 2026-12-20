@@ -1,16 +1,129 @@
+// GNU coreutils dirname behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+fn usage() -> Int {
+    let name = programName()
+    let message = formatOne(translate("Usage: %s [OPTION] NAME...\n"), name)
+        .concat(translate("Output each NAME with its last non-slash component and trailing slashes\nremoved; if NAME contains no /'s, output '.' (meaning the current directory).\n\n"))
+        .concat(translate("  -z, --zero\n         end each output line with NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(formatExamples(name))
+        .concat(ancillaryInfo("dirname"))
+    return writeMessage(message, 1)
+}
+
+fn formatExamples(name: String) -> String {
+    let mut text = translate("\nExamples:\n")
+    text = text.concat(formatOne(translate("  %s /usr/bin/          -> \"/usr\"\n"), name))
+    text = text.concat(formatOne(translate("  %s dir1/str dir2/str  -> \"dir1\" followed by \"dir2\"\n"), name))
+    text = text.concat(formatOne(translate("  %s stdio.h            -> \".\"\n"), name))
+    return text
+}
+
+fn dirNameOf(path: String) -> String {
+    let mut end = path.length
+    while (end > 0 and path.byteAt(end - 1) == 47) {
+        end = end - 1
+    }
+    if (end == 0) {
+        if (path.length > 0) { return "/" }
+        return "."
+    }
+    while (end > 0 and path.byteAt(end - 1) != 47) {
+        end = end - 1
+    }
+    if (end == 0) { return "." }
+    while (end > 1 and path.byteAt(end - 1) == 47) {
+        end = end - 1
+    }
+    return path.substring(0, end)
+}
+
+fn appendString(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
 
 fn main() -> Int {
-    if (process.args.count < 2) {
-        eprintln("dirname: expected path")
+    initializeLocale()
+    let mut useNuls = false
+    let candidates: Vec<String> = ["zero", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { useNuls = true }
+            else if (matched == 1) { return usage() }
+            else if (matched == 2) { return emitVersion("dirname", "David MacKenzie and Jim Meyering") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "z") { useNuls = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (operands.length == 0) {
+        emitMissingOperand()
         return 1
     }
-    let mut index = 1
-    while (index < process.args.count) {
-        println(directoryOf(process.args[index]))
-        index = index + 1
+
+    let mut out = Buffer.withCapacity(128)
+    let mut k = 0
+    while (k < operands.length) {
+        let formatted = formatOutputName(dirNameOf(operands[k]), useNuls)
+        appendString(out, formatted)
+        if (useNuls) { out.push(0 as U8) }
+        else { out.push(10 as U8) }
+        k = k + 1
+    }
+
+    if (writeStdoutBytes(out, out.length) == false) {
+        return reportWriteError(1)
     }
     return 0
 }

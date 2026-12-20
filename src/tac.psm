@@ -1,14 +1,380 @@
+// GNU coreutils tac behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
 import std.core.vec
-import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
+private extern fn regexec(preg: Usize, text: Usize, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
+private extern fn regerror(errcode: Int, preg: Usize, errbuf: Usize, errbufSize: Usize) -> Usize
+private extern fn regfree(preg: Usize)
+
+macos {
+    fn matchStartOffset(pmatch: Buffer) -> Int { return pmatch.readI64LE(0) as Int }
+    fn matchEndOffset(pmatch: Buffer) -> Int { return pmatch.readI64LE(8) as Int }
+    fn regStartEndFlags() -> Int { return 4 } // REG_STARTEND on Darwin
+}
+linux {
+    fn matchStartOffset(pmatch: Buffer) -> Int { return pmatch.readI32LE(0) as Int }
+    fn matchEndOffset(pmatch: Buffer) -> Int { return pmatch.readI32LE(4) as Int }
+    fn regStartEndFlags() -> Int { return 0 }
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Write each FILE to standard output, last line first.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -b, --before             attach the separator before instead of after\n"))
+        .concat(translate("  -r, --regex              interpret the separator as a regular expression\n"))
+        .concat(translate("  -s, --separator=STRING   use STRING as the separator instead of newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nNon-seekable input is buffered to $TMPDIR, defaulting to /tmp.\n"))
+        .concat(ancillaryInfo("tac"))
+    return writeMessage(message, 1)
+}
+
+fn appendRange(inout out: Buffer, data: Buffer, start: Int, end: Int) -> Bool {
+    let mut i = start
+    while (i < end) {
+        out.push(data.readU8(i))
+        i = i + 1
+        if (out.length >= 65536) {
+            if (writeStdoutBytes(out, out.length) == false) {
+                reportWriteError(1)
+                return false
+            }
+            out.clear()
+        }
+    }
+    return true
+}
+
+fn readAllFd(fd: Int, path: String, inout data: Buffer) -> Bool {
+    let chunk = Buffer.new(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, chunk.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("%s: read error"), quotefArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        data.append(chunk.slice(0, n as Int))
+    }
+    return true
+}
+
+fn tacLiteral(data: Buffer, sep: Buffer, before: Bool, inout out: Buffer) -> Bool {
+    if (data.length == 0) { return true }
+    let slen = sep.length
+    let mut pastEnd = data.length
+    let mut firstTime = true
+    let mut pos = data.length - slen
+
+    while (pos >= 0) {
+        let mut matched = true
+        let mut k = 0
+        while (k < slen) {
+            if (data.readU8(pos + k) != sep.readU8(k)) {
+                matched = false
+                break
+            }
+            k = k + 1
+        }
+        if (matched) {
+            if (before == false) {
+                let matchEnd = pos + slen
+                if (firstTime == false or matchEnd != pastEnd) {
+                    if (appendRange(out, data, matchEnd, pastEnd) == false) { return false }
+                }
+                pastEnd = matchEnd
+                firstTime = false
+            } else {
+                if (appendRange(out, data, pos, pastEnd) == false) { return false }
+                pastEnd = pos
+            }
+            pos = pos - slen
+        } else {
+            pos = pos - 1
+        }
+    }
+    return appendRange(out, data, 0, pastEnd)
+}
+
+fn findLastRegexMatch(preg: Buffer, data: Buffer, limit: Int, inout outStart: Buffer) -> Bool {
+    // Search backward starting at limit - 1 down to 0 for the rightmost match
+    // whose start is < limit and end <= limit.
+    let mut pmatch = Buffer.new(16)
+    let mut s = limit - 1
+    while (s >= 0) {
+        macos {
+            pmatch.writeI64LE(0, s as I64)
+            pmatch.writeI64LE(8, limit as I64)
+            if (regexec(preg.address, data.address, 1 as Usize, pmatch.address, regStartEndFlags()) == 0) {
+                let ms = matchStartOffset(pmatch)
+                let me = matchEndOffset(pmatch)
+                if (ms == s and me <= limit) {
+                    outStart.writeI64LE(0, ms as I64)
+                    outStart.writeI64LE(8, me as I64)
+                    return true
+                }
+            }
+        }
+        linux {
+            // Ensure NUL-terminated copy at limit.
+            if (regexec(preg.address, data.address + (s as Usize), 1 as Usize, pmatch.address, 0) == 0) {
+                let ms = s + matchStartOffset(pmatch)
+                let me = s + matchEndOffset(pmatch)
+                if (ms == s and me <= limit) {
+                    outStart.writeI64LE(0, ms as I64)
+                    outStart.writeI64LE(8, me as I64)
+                    return true
+                }
+            }
+        }
+        s = s - 1
+    }
+    return false
+}
+
+fn tacRegex(data: Buffer, preg: Buffer, before: Bool, inout out: Buffer) -> Bool {
+    if (data.length == 0) { return true }
+    let mut pastEnd = data.length
+    let mut searchLim = data.length
+    let mut firstTime = true
+    let mut span = Buffer.new(16)
+    let mut copy = Buffer.withCapacity(data.length + 1)
+    copy.append(data)
+    copy.push(0 as U8)
+
+    while (searchLim > 0) {
+        if (findLastRegexMatch(preg, copy, searchLim, span)) {
+            let ms = span.readI64LE(0) as Int
+            let me = span.readI64LE(8) as Int
+            if (before == false) {
+                if (firstTime == false or me != pastEnd) {
+                    if (appendRange(out, data, me, pastEnd) == false) { return false }
+                }
+                pastEnd = me
+                firstTime = false
+            } else {
+                if (appendRange(out, data, ms, pastEnd) == false) { return false }
+                pastEnd = ms
+            }
+            if (ms < searchLim) {
+                searchLim = ms
+            } else {
+                searchLim = searchLim - 1
+            }
+        } else {
+            break
+        }
+    }
+    return appendRange(out, data, 0, pastEnd)
+}
 
 fn main() -> Int {
-    let mut text = ""
-    if (process.args.count > 1 and process.args[1] != "-") { text = readFile(process.args[1]) }
-    else { text = readAll() }
-    let mut lines = text.lines()
-    lines.reverse()
-    for line in lines { println(line) }
-    return 0
+    initializeLocale()
+    let args = process.args
+    let mut before = false
+    let mut useRegex = false
+    let mut sepStr = "\n"
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("before")
+    longOpts.push("regex")
+    longOpts.push("separator")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("tac", "Jay Lepreau and David MacKenzie")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                before = true
+            } else if (matched == 1) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                useRegex = true
+            } else if (matched == 2) {
+                if (hasEq) {
+                    sepStr = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sepStr = args[i].clone()
+                }
+            }
+            i = i + 1
+            continue
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 98) {
+                before = true
+                j = j + 1
+            } else if (ch == 114) {
+                useRegex = true
+                j = j + 1
+            } else if (ch == 115) {
+                if (j + 1 < arg.length) {
+                    sepStr = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("s")
+                        return 1
+                    }
+                    i = i + 1
+                    sepStr = args[i].clone()
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    let mut preg = Buffer.new(128)
+    let mut sepBuf = Buffer.withCapacity(sepStr.length + 1)
+    if (useRegex) {
+        if (sepStr.length == 0) {
+            emitError(translate("separator cannot be empty"))
+            return 1
+        }
+        let rc = regcomp(preg.address, sepStr.clone(), 0)
+        if (rc != 0) {
+            let errBuf = Buffer.new(256)
+            let _ = regerror(rc, preg.address, errBuf.address, 256 as Usize)
+            let mut end = 0
+            while (end < 256 and errBuf.readU8(end) != (0 as U8)) { end = end + 1 }
+            emitError(errBuf.slice(0, end).toString())
+            return 1
+        }
+    } else {
+        if (sepStr.length == 0) {
+            sepBuf.push(0 as U8)
+        } else {
+            let mut k = 0
+            while (k < sepStr.length) {
+                sepBuf.push(sepStr.byteAt(k) as U8)
+                k = k + 1
+            }
+        }
+    }
+
+    if (files.length == 0) {
+        files.push("-")
+    }
+
+    let mut out = Buffer.withCapacity(65536)
+    let mut ok = true
+    let mut fi = 0
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut fd = 0
+        let mut display = path.clone()
+        if (isStdin) {
+            display = translate("standard input")
+        } else {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("failed to open %s for reading"), quoteArg(path)), currentErrno())
+                ok = false
+                continue
+            }
+        }
+        let mut data = Buffer.withCapacity(65536)
+        if (readAllFd(fd, display.clone(), data) == false) {
+            ok = false
+        } else {
+            if (useRegex) {
+                if (tacRegex(data, preg, before, out) == false) {
+                    if (isStdin == false) { close(fd) }
+                    regfree(preg.address)
+                    return 1
+                }
+            } else {
+                if (tacLiteral(data, sepBuf, before, out) == false) {
+                    if (isStdin == false) { close(fd) }
+                    return 1
+                }
+            }
+        }
+        if (isStdin == false) {
+            setErrno(0)
+            if (close(fd) != 0) {
+                emitErrnoError(formatOne(translate("%s: read error"), quotefArg(display)), currentErrno())
+                ok = false
+            }
+        }
+    }
+
+    if (useRegex) {
+        regfree(preg.address)
+    }
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return 1
+    }
+    if (ok) { return 0 }
+    return 1
 }

@@ -1,16 +1,169 @@
+// GNU coreutils printenv behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.mem
 import std.process
+import std.string
+import std.sys
 
-fn main() -> Int {
-    if (process.args.count == 1) {
-        print(process.allEnv())
-        return 0
+macos {
+    private extern fn _NSGetEnviron() -> Ptr
+    fn environTable() -> Usize {
+        let holder = addressOf(_NSGetEnviron())
+        if (holder == 0) { return 0 }
+        return loadU64(holder) as Usize
     }
-    let mut failed = 0
-    let mut i = 1
-    while (i < process.args.count) {
-        if let value = process.env(process.args[i]) { println(value) } else { failed = 1 }
+}
+linux {
+    private extern let environ: Ptr
+    fn environTable() -> Usize {
+        return addressOf(environ)
+    }
+}
+
+fn readCStringAt(addr: Usize) -> String {
+    let mut out = Buffer.withCapacity(64)
+    let mut i: Usize = 0
+    loop {
+        let b = loadU8(addr + i)
+        if (b == (0 as U8)) { break }
+        out.push(b)
         i = i + 1
     }
-    return failed
+    return out.toString()
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION] [VARIABLE]...\n"), programName())
+        .concat(translate("Print the values of the specified environment VARIABLE(s).\nIf no VARIABLE is specified, print name and value pairs for them all.\n\n"))
+        .concat(translate("  -0, --null\n         end each output line with NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(builtinWarning("printenv"))
+        .concat(ancillaryInfo("printenv"))
+    return writeMessage(message, 2)
+}
+
+fn appendBytes(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn formatEnvPart(text: String, useNuls: Bool) -> String {
+    return formatOutputName(text, useNuls)
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut useNuls = false
+    let candidates: Vec<String> = ["null", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // printenv uses getopt_long with leading '+': stop at the first variable name.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 2 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 2
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 2
+            }
+            if (matched == 0) { useNuls = true }
+            else if (matched == 1) { return usage() }
+            else if (matched == 2) { return emitVersionWithStatus("printenv", "David MacKenzie and Richard Mlynarik", 2) }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "0") { useNuls = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 2
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        parseOptions = false
+        operands.push(arg.concat(""))
+        i = i + 1
+    }
+
+    let mut term: U8 = 10 as U8
+    if (useNuls) { term = 0 as U8 }
+    let mut out = Buffer.withCapacity(1024)
+
+    if (operands.length == 0) {
+        let table = environTable()
+        if (table != 0) {
+            let mut idx: Usize = 0
+            loop {
+                let entryAddr = loadU64(table + idx * 8) as Usize
+                if (entryAddr == 0) { break }
+                let entry = readCStringAt(entryAddr)
+                let eq = entry.indexOf("=")
+                if (eq >= 0 and useNuls == false and isStdoutTty()) {
+                    let key = entry.substring(0, eq)
+                    let val = entry.substring(eq + 1, entry.length - eq - 1)
+                    appendBytes(out, formatEnvPart(key, false))
+                    out.push(61 as U8)
+                    appendBytes(out, formatEnvPart(val, false))
+                } else {
+                    appendBytes(out, entry)
+                }
+                out.push(term)
+                idx = idx + 1
+            }
+        }
+        if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+            return reportWriteError(2)
+        }
+        return 0
+    }
+
+    let mut matches = 0
+    let mut k = 0
+    while (k < operands.length) {
+        let name = operands[k]
+        // 'printenv a=b' is silent even if 'a=b=c' is in environ.
+        if (name.contains("=")) {
+            k = k + 1
+            continue
+        }
+        if let value = process.env(name) {
+            appendBytes(out, formatEnvPart(value, useNuls))
+            out.push(term)
+            matches = matches + 1
+        }
+        k = k + 1
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        return reportWriteError(2)
+    }
+    if (matches == operands.length) { return 0 }
+    return 1
 }

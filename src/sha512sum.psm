@@ -1,0 +1,6 @@
+// GNU coreutils sha512sum behavior. GPL-3.0-or-later.
+import core.digest
+
+fn main() -> Int {
+    return runDigestTool(5, "sha512sum")
+}

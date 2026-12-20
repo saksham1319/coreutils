@@ -1,17 +1,627 @@
-import std.io
+// GNU coreutils kill behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
+import std.sys
 
-extern fn kill(pid: Int, signal: Int) -> Int
+private extern fn kill(pid: Int, sig: Int) -> Int
+private extern fn strsignal(sig: Int) -> Ptr
+
+fn readCStringAt(addr: Usize) -> String {
+    if (addr == (0 as Usize)) { return "?" }
+    let mut out = Buffer.withCapacity(64)
+    let mut i: Usize = 0 as Usize
+    while (i < (256 as Usize)) {
+        let b = loadU8(addr + i)
+        if (b == (0 as U8)) { break }
+        out.push(b)
+        i = i + (1 as Usize)
+    }
+    if (out.length == 0) { return "?" }
+    return out.toString()
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [-s SIGNAL | -SIGNAL] PID...\n  or:  %s -l [SIGNAL]...\n  or:  %s -t [SIGNAL]...\n"),
+        prog, prog, prog
+    )
+        .concat(translate("Send signals to processes, or list signals.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -s, --signal=SIGNAL, -SIGNAL\n         specify the name or number of the signal to be sent\n"))
+        .concat(translate("  -l, --list\n         list signal names, or convert signal names to/from numbers\n"))
+        .concat(translate("  -t, --table\n         print a table of signal information\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nSIGNAL may be a signal name like 'HUP', or a signal number like '1',\nor the exit status of a process terminated by a signal.\nPID is an integer; if negative it identifies a process group.\n"))
+        .concat(builtinWarning("kill"))
+        .concat(ancillaryInfo("kill"))
+    return writeMessage(message, 1)
+}
+
+macos {
+    fn signumBound() -> Int { return 31 }
+
+    fn sigToName(sig: Int) -> String {
+        if (sig == 0) { return "EXIT" }
+        if (sig == 1) { return "HUP" }
+        if (sig == 2) { return "INT" }
+        if (sig == 3) { return "QUIT" }
+        if (sig == 4) { return "ILL" }
+        if (sig == 5) { return "TRAP" }
+        if (sig == 6) { return "ABRT" }
+        if (sig == 7) { return "EMT" }
+        if (sig == 8) { return "FPE" }
+        if (sig == 9) { return "KILL" }
+        if (sig == 10) { return "BUS" }
+        if (sig == 11) { return "SEGV" }
+        if (sig == 12) { return "SYS" }
+        if (sig == 13) { return "PIPE" }
+        if (sig == 14) { return "ALRM" }
+        if (sig == 15) { return "TERM" }
+        if (sig == 16) { return "URG" }
+        if (sig == 17) { return "STOP" }
+        if (sig == 18) { return "TSTP" }
+        if (sig == 19) { return "CONT" }
+        if (sig == 20) { return "CHLD" }
+        if (sig == 21) { return "TTIN" }
+        if (sig == 22) { return "TTOU" }
+        if (sig == 23) { return "IO" }
+        if (sig == 24) { return "XCPU" }
+        if (sig == 25) { return "XFSZ" }
+        if (sig == 26) { return "VTALRM" }
+        if (sig == 27) { return "PROF" }
+        if (sig == 28) { return "WINCH" }
+        if (sig == 29) { return "INFO" }
+        if (sig == 30) { return "USR1" }
+        if (sig == 31) { return "USR2" }
+        return ""
+    }
+
+    fn nameToSig(name: String) -> Int {
+        let up = name.toUpper()
+        if (up == "EXIT") { return 0 }
+        if (up == "HUP") { return 1 }
+        if (up == "INT") { return 2 }
+        if (up == "QUIT") { return 3 }
+        if (up == "ILL") { return 4 }
+        if (up == "TRAP") { return 5 }
+        if (up == "ABRT" or up == "IOT") { return 6 }
+        if (up == "EMT") { return 7 }
+        if (up == "FPE") { return 8 }
+        if (up == "KILL") { return 9 }
+        if (up == "BUS") { return 10 }
+        if (up == "SEGV") { return 11 }
+        if (up == "SYS") { return 12 }
+        if (up == "PIPE") { return 13 }
+        if (up == "ALRM") { return 14 }
+        if (up == "TERM") { return 15 }
+        if (up == "URG") { return 16 }
+        if (up == "STOP") { return 17 }
+        if (up == "TSTP") { return 18 }
+        if (up == "CONT") { return 19 }
+        if (up == "CHLD") { return 20 }
+        if (up == "TTIN") { return 21 }
+        if (up == "TTOU") { return 22 }
+        if (up == "IO") { return 23 }
+        if (up == "XCPU") { return 24 }
+        if (up == "XFSZ") { return 25 }
+        if (up == "VTALRM") { return 26 }
+        if (up == "PROF") { return 27 }
+        if (up == "WINCH") { return 28 }
+        if (up == "INFO") { return 29 }
+        if (up == "USR1") { return 30 }
+        if (up == "USR2") { return 31 }
+        return -1
+    }
+}
+
+linux {
+    fn signumBound() -> Int { return 64 }
+
+    fn sigToName(sig: Int) -> String {
+        if (sig == 0) { return "EXIT" }
+        if (sig == 1) { return "HUP" }
+        if (sig == 2) { return "INT" }
+        if (sig == 3) { return "QUIT" }
+        if (sig == 4) { return "ILL" }
+        if (sig == 5) { return "TRAP" }
+        if (sig == 6) { return "ABRT" }
+        if (sig == 7) { return "BUS" }
+        if (sig == 8) { return "FPE" }
+        if (sig == 9) { return "KILL" }
+        if (sig == 10) { return "USR1" }
+        if (sig == 11) { return "SEGV" }
+        if (sig == 12) { return "USR2" }
+        if (sig == 13) { return "PIPE" }
+        if (sig == 14) { return "ALRM" }
+        if (sig == 15) { return "TERM" }
+        if (sig == 16) { return "STKFLT" }
+        if (sig == 17) { return "CHLD" }
+        if (sig == 18) { return "CONT" }
+        if (sig == 19) { return "STOP" }
+        if (sig == 20) { return "TSTP" }
+        if (sig == 21) { return "TTIN" }
+        if (sig == 22) { return "TTOU" }
+        if (sig == 23) { return "URG" }
+        if (sig == 24) { return "XCPU" }
+        if (sig == 25) { return "XFSZ" }
+        if (sig == 26) { return "VTALRM" }
+        if (sig == 27) { return "PROF" }
+        if (sig == 28) { return "WINCH" }
+        if (sig == 29) { return "IO" }
+        if (sig == 30) { return "PWR" }
+        if (sig == 31) { return "SYS" }
+        if (sig == 34) { return "RTMIN" }
+        if (sig > 34 and sig < 49) { return "RTMIN+".concat((sig - 34).toString()) }
+        if (sig >= 49 and sig < 64) { return "RTMAX-".concat((64 - sig).toString()) }
+        if (sig == 64) { return "RTMAX" }
+        return ""
+    }
+
+    fn nameToSig(name: String) -> Int {
+        let up = name.toUpper()
+        if (up == "EXIT") { return 0 }
+        if (up == "HUP") { return 1 }
+        if (up == "INT") { return 2 }
+        if (up == "QUIT") { return 3 }
+        if (up == "ILL") { return 4 }
+        if (up == "TRAP") { return 5 }
+        if (up == "ABRT" or up == "IOT") { return 6 }
+        if (up == "BUS") { return 7 }
+        if (up == "FPE") { return 8 }
+        if (up == "KILL") { return 9 }
+        if (up == "USR1") { return 10 }
+        if (up == "SEGV") { return 11 }
+        if (up == "USR2") { return 12 }
+        if (up == "PIPE") { return 13 }
+        if (up == "ALRM") { return 14 }
+        if (up == "TERM") { return 15 }
+        if (up == "STKFLT") { return 16 }
+        if (up == "CHLD" or up == "CLD") { return 17 }
+        if (up == "CONT") { return 18 }
+        if (up == "STOP") { return 19 }
+        if (up == "TSTP") { return 20 }
+        if (up == "TTIN") { return 21 }
+        if (up == "TTOU") { return 22 }
+        if (up == "URG") { return 23 }
+        if (up == "XCPU") { return 24 }
+        if (up == "XFSZ") { return 25 }
+        if (up == "VTALRM") { return 26 }
+        if (up == "PROF") { return 27 }
+        if (up == "WINCH") { return 28 }
+        if (up == "IO" or up == "POLL") { return 29 }
+        if (up == "PWR") { return 30 }
+        if (up == "SYS") { return 31 }
+        if (up == "RTMIN") { return 34 }
+        if (up == "RTMAX") { return 64 }
+        return -1
+    }
+}
+
+fn parseNonNegInt(text: String) -> Int? {
+    if (text.length == 0) { return none }
+    let mut val = 0
+    let mut i = 0
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let d = ch - 48
+        if (val > (2147483647 - d) / 10) { return none }
+        val = val * 10 + d
+        i = i + 1
+    }
+    return val
+}
+
+fn parsePid(text: String) -> Int? {
+    if (text.length == 0) { return none }
+    let mut i = 0
+    let mut neg = false
+    let first = text.byteAt(0)
+    if (first == 45) {
+        neg = true
+        i = 1
+    } else if (first == 43) {
+        i = 1
+    }
+    if (i >= text.length) { return none }
+    let mut val: I64 = 0 as I64
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let d = (ch - 48) as I64
+        if (val > ((2147483648 as I64) - d) / (10 as I64)) { return none }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    if (neg) {
+        let nv = (0 as I64) - val
+        if (nv < (-2147483648 as I64)) { return none }
+        return nv as Int
+    }
+    if (val > (2147483647 as I64)) { return none }
+    return val as Int
+}
+
+fn operand2sig(operand: String) -> Int {
+    if (operand.length == 0) {
+        emitError(formatOne(translate("%s: invalid signal"), quoteArg(operand)))
+        return -1
+    }
+    let first = operand.byteAt(0)
+    if (first >= 48 and first <= 57) {
+        if let n = parseNonNegInt(operand.clone()) {
+            let mut sig = n
+            if (sig >= 128) {
+                sig = sig - 128
+            }
+            if (sig <= signumBound()) {
+                return sig
+            }
+        }
+        emitError(formatOne(translate("%s: invalid signal"), quoteArg(operand)))
+        return -1
+    }
+    let mut name = operand.toUpper()
+    if (name.startsWith("SIG")) {
+        name = name.substring(3, name.length - 3)
+    }
+    let sig = nameToSig(name)
+    if (sig >= 0) { return sig }
+    emitError(formatOne(translate("%s: invalid signal"), quoteArg(operand)))
+    return -1
+}
+
+fn padLeft(text: String, width: Int) -> String {
+    let mut out = ""
+    let mut i = text.length
+    while (i < width) {
+        out = out.concat(" ")
+        i = i + 1
+    }
+    return out.concat(text)
+}
+
+fn padRight(text: String, width: Int) -> String {
+    let mut out = text
+    let mut i = out.length
+    while (i < width) {
+        out = out.concat(" ")
+        i = i + 1
+    }
+    return out
+}
+
+fn printTableRow(numWidth: Int, sig: Int, nameWidth: Int, signame: String) -> Bool {
+    let desc = readCStringAt(addressOf(strsignal(sig)))
+    let line = padLeft(sig.toString(), numWidth)
+        .concat(" ", padRight(signame, nameWidth), " ", desc, "\n")
+    return writeStdout(line)
+}
+
+fn listSignals(table: Bool, operands: Vec<String>) -> Int {
+    let mut status = 0
+    let bound = signumBound()
+    if (table) {
+        let mut numWidth = 1
+        let mut t = 1
+        while (t <= bound / 10) {
+            numWidth = numWidth + 1
+            t = t * 10
+        }
+        let mut nameWidth = 0
+        let mut s = 0
+        while (s <= bound) {
+            let nm = sigToName(s)
+            if (nm.length > nameWidth) { nameWidth = nm.length }
+            s = s + 1
+        }
+        if (operands.length > 0) {
+            let mut i = 0
+            while (i < operands.length) {
+                let sig = operand2sig(operands[i].clone())
+                if (sig < 0) {
+                    status = 1
+                } else {
+                    let mut nm = sigToName(sig)
+                    if (nm == "") { nm = "SIG".concat(sig.toString()) }
+                    if (printTableRow(numWidth, sig, nameWidth, nm) == false) {
+                        reportWriteError(1)
+                        return 1
+                    }
+                }
+                i = i + 1
+            }
+        } else {
+            let mut s2 = 0
+            while (s2 <= bound) {
+                let nm = sigToName(s2)
+                if (nm != "") {
+                    if (printTableRow(numWidth, s2, nameWidth, nm) == false) {
+                        reportWriteError(1)
+                        return 1
+                    }
+                }
+                s2 = s2 + 1
+            }
+        }
+        return status
+    }
+
+    if (operands.length > 0) {
+        let mut i = 0
+        while (i < operands.length) {
+            let op = operands[i].clone()
+            let sig = operand2sig(op.clone())
+            if (sig < 0) {
+                status = 1
+            } else {
+                let ch = op.byteAt(0)
+                if (ch >= 48 and ch <= 57) {
+                    let nm = sigToName(sig)
+                    if (nm != "") {
+                        if (writeStdout(nm.concat("\n")) == false) {
+                            reportWriteError(1)
+                            return 1
+                        }
+                    } else {
+                        if (writeStdout(sig.toString().concat("\n")) == false) {
+                            reportWriteError(1)
+                            return 1
+                        }
+                    }
+                } else {
+                    if (writeStdout(sig.toString().concat("\n")) == false) {
+                        reportWriteError(1)
+                        return 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    } else {
+        let mut s = 0
+        while (s <= bound) {
+            let nm = sigToName(s)
+            if (nm != "") {
+                if (writeStdout(nm.concat("\n")) == false) {
+                    reportWriteError(1)
+                    return 1
+                }
+            }
+            s = s + 1
+        }
+    }
+    return status
+}
+
+fn sendSignals(signum: Int, operands: Vec<String>) -> Int {
+    let mut status = 0
+    let mut i = 0
+    while (i < operands.length) {
+        let arg = operands[i].clone()
+        if let pid = parsePid(arg.clone()) {
+            setErrno(0)
+            if (kill(pid, signum) != 0) {
+                let err = currentErrno()
+                if (err == 22) {
+                    emitErrnoError(signum.toString(), err)
+                } else {
+                    emitErrnoError(quoteArg(arg), err)
+                }
+                status = 1
+            }
+        } else {
+            emitError(formatOne(translate("%s: invalid process id"), quoteArg(arg)))
+            status = 1
+        }
+        i = i + 1
+    }
+    return status
+}
+
+fn isUpperOrDigit(ch: Int) -> Bool {
+    return (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 90)
+}
 
 fn main() -> Int {
-    if (process.args.count != 2) {
-        eprintln("kill: usage: kill PID")
+    initializeLocale()
+    let args = process.args
+    let mut list = false
+    let mut table = false
+    let mut signum = -1
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("list")
+    longOpts.push("signal")
+    longOpts.push("table")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            operands.push(arg)
+            i = i + 1
+            while (i < args.count) {
+                operands.push(args[i].clone())
+                i = i + 1
+            }
+            break
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("kill", "Paul Eggert")
+            }
+            if (matched == 0 or matched == 2) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                if (matched == 2) { table = true }
+                if (list) {
+                    emitError(translate("multiple -l or -t options specified"))
+                    tryHelp()
+                    return 1
+                }
+                list = true
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                let mut sigArg = ""
+                if (hasEq) {
+                    sigArg = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sigArg = args[i].clone()
+                }
+                if (signum >= 0) {
+                    emitError(formatOne(translate("%s: multiple signals specified"), quoteArg(sigArg)))
+                    tryHelp()
+                    return 1
+                }
+                signum = operand2sig(sigArg)
+                if (signum < 0) {
+                    tryHelp()
+                    return 1
+                }
+                i = i + 1
+                continue
+            }
+        }
+
+        let first = arg.byteAt(1)
+        if (first >= 48 and first <= 57 and i != 1) {
+            // Negative PID after another option.
+            operands.push(arg)
+            i = i + 1
+            while (i < args.count) {
+                operands.push(args[i].clone())
+                i = i + 1
+            }
+            break
+        }
+        if (isUpperOrDigit(first) and first != 76) {
+            let sigArg = arg.substring(1, arg.length - 1)
+            if (signum >= 0) {
+                emitError(formatOne(translate("%s: multiple signals specified"), quoteArg(sigArg)))
+                tryHelp()
+                return 1
+            }
+            signum = operand2sig(sigArg)
+            if (signum < 0) {
+                tryHelp()
+                return 1
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 76 or ch == 116) {
+                table = true
+                if (list) {
+                    emitError(translate("multiple -l or -t options specified"))
+                    tryHelp()
+                    return 1
+                }
+                list = true
+                j = j + 1
+            } else if (ch == 108) {
+                if (list) {
+                    emitError(translate("multiple -l or -t options specified"))
+                    tryHelp()
+                    return 1
+                }
+                list = true
+                j = j + 1
+            } else if (ch == 110 or ch == 115) {
+                let mut sigArg = ""
+                if (j + 1 < arg.length) {
+                    sigArg = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sigArg = args[i].clone()
+                }
+                if (signum >= 0) {
+                    emitError(formatOne(translate("%s: multiple signals specified"), quoteArg(sigArg)))
+                    tryHelp()
+                    return 1
+                }
+                signum = operand2sig(sigArg)
+                if (signum < 0) {
+                    tryHelp()
+                    return 1
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
+        i = i + 1
+    }
+
+    if (signum < 0) {
+        signum = 15
+    } else if (list) {
+        emitError(translate("cannot combine signal with -l or -t"))
+        tryHelp()
         return 1
     }
-    let pid = process.args[1].parseInt()
-    if (pid == none or kill(expect(pid), 15) != 0) {
-        eprintln("kill: failed")
+
+    if (list == false and operands.length == 0) {
+        emitError(translate("no process ID specified"))
+        tryHelp()
         return 1
     }
-    return 0
+
+    if (list) {
+        return listSignals(table, operands)
+    }
+    return sendSignals(signum, operands)
 }

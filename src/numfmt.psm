@@ -1,0 +1,263 @@
+// GNU coreutils numfmt behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn strtod(s: Usize, endptr: Usize) -> F64
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [NUMBER]...\n"), prog)
+        .concat(translate("Reformat NUMBER(s), or the numbers from standard input if none are specified.\n\n"))
+        .concat(translate("      --from=UNIT     auto-scale input numbers to UNITs; see UNIT below\n"))
+        .concat(translate("      --to=UNIT       auto-scale output numbers to UNITs; see UNIT below\n"))
+        .concat(translate("      --format=FORMAT use printf style floating-point FORMAT\n"))
+        .concat(translate("      --padding=N     pad the output to N characters\n"))
+        .concat(translate("      --round=METHOD  use METHOD for rounding (up, down, from-zero, towards-zero, nearest)\n"))
+        .concat(translate("      --suffix=SUFFIX add SUFFIX to output numbers\n"))
+        .concat(translate("      --help          display this help and exit\n"))
+        .concat(translate("      --version       output version information and exit\n"))
+        .concat(ancillaryInfo("numfmt"))
+    return writeMessage(message, 1)
+}
+
+fn suffixScale(ch: Int, unitBase: F64) -> F64 {
+    if (ch == 75 or ch == 107) { return unitBase }
+    if (ch == 77) { return unitBase * unitBase }
+    if (ch == 71) { return unitBase * unitBase * unitBase }
+    if (ch == 84) { return unitBase * unitBase * unitBase * unitBase }
+    if (ch == 80) { return unitBase * unitBase * unitBase * unitBase * unitBase }
+    return 0.0
+}
+
+fn parseNumWithUnit(raw: String, fromMode: Int) -> F64? {
+    // fromMode: 0=none, 1=si(1000), 2=iec(1024), 3=auto
+    let s = raw.trim()
+    if (s.length == 0) { return none }
+    let mut b = Buffer.withCapacity(s.length + 1)
+    let mut i = 0
+    while (i < s.length) {
+        b.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    let endBuf = Buffer.new(8)
+    setErrno(0)
+    let val = strtod(b.address, endBuf.address)
+    if (currentErrno() != 0) { return none }
+    let endPtr = endBuf.readU64LE(0) as Usize
+    if (endPtr == b.address) { return none }
+    let used = (endPtr - b.address) as Int
+    if (used == s.length) { return val }
+    let suf = s.substring(used, s.length - used)
+    if (fromMode == 0) { return none }
+    let base = if (fromMode == 2 or suf.endsWith("i")) { 1024.0 } else { 1000.0 }
+    let scale = suffixScale(suf.byteAt(0), base)
+    if (scale == 0.0) { return none }
+    if (suf.length > 2) { return none }
+    if (suf.length == 2 and suf.byteAt(1) != 105) { return none }
+    return val * scale
+}
+
+fn formatValue(val: F64, toMode: Int, suffix: String, padding: Int) -> String {
+    let mut s = ""
+    if (toMode == 0) {
+        let buf = Buffer.new(64)
+        let _ = snprintf(buf.address, 63 as Usize, "%.0f", val)
+        let mut out = Buffer.withCapacity(32)
+        let mut k = 0
+        while (k < 63 and buf.readU8(k) != (0 as U8)) {
+            out.push(buf.readU8(k))
+            k = k + 1
+        }
+        s = out.toString()
+    } else {
+        let base = if (toMode == 2 or toMode == 3) { 1024.0 } else { 1000.0 }
+        let units = if (toMode == 3) { ["", "Ki", "Mi", "Gi", "Ti", "Pi"] } else if (toMode == 1) { ["", "k", "M", "G", "T", "P"] } else { ["", "K", "M", "G", "T", "P"] }
+        let mut mag = val
+        let mut neg = false
+        if (mag < 0.0) {
+            neg = true
+            mag = -mag
+        }
+        let mut u = 0
+        while (mag >= base and u < 5) {
+            mag = mag / base
+            u = u + 1
+        }
+        if (neg) { mag = -mag }
+        let buf = Buffer.new(64)
+        let fmt = if (u > 0 and mag < 9.95 and mag > -9.95) { "%.1f" } else { "%.0f" }
+        let _ = snprintf(buf.address, 63 as Usize, fmt, mag)
+        let mut out = Buffer.withCapacity(32)
+        let mut k = 0
+        while (k < 63 and buf.readU8(k) != (0 as U8)) {
+            out.push(buf.readU8(k))
+            k = k + 1
+        }
+        s = out.toString().concat(units[u])
+    }
+    if (suffix.length > 0) { s = s.concat(suffix) }
+    if (padding > 0 and s.length < padding) {
+        let mut p = padding - s.length
+        let mut pad = ""
+        while (p > 0) {
+            pad = pad.concat(" ")
+            p = p - 1
+        }
+        return pad.concat(s)
+    }
+    if (padding < 0 and s.length < -padding) {
+        let mut p = (-padding) - s.length
+        let mut out = s
+        while (p > 0) {
+            out = out.concat(" ")
+            p = p - 1
+        }
+        return out
+    }
+    return s
+}
+
+fn parseUnitMode(s: String) -> Int {
+    if (s == "none") { return 0 }
+    if (s == "si") { return 1 }
+    if (s == "iec") { return 2 }
+    if (s == "iec-i") { return 3 }
+    if (s == "auto") { return 4 }
+    return -1
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut fromMode = 0
+    let mut toMode = 0
+    let mut suffix = ""
+    let mut padding = 0
+
+    let mut longNames: Vec<String> = []
+    longNames.push("from")
+    longNames.push("to")
+    longNames.push("suffix")
+    longNames.push("padding")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut posArgs: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 4) { return usage() }
+            if (idx == 5) {
+                return emitVersionWithStatus("numfmt", "Assaf Gordon", 1)
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (idx == 0) {
+                let m = parseUnitMode(val)
+                if (m < 0) {
+                    emitError(formatOne(translate("invalid unit size: %s"), quoteArg(val)))
+                    return 1
+                }
+                fromMode = m
+            } else if (idx == 1) {
+                let m = parseUnitMode(val)
+                if (m < 0 or m == 4) {
+                    emitError(formatOne(translate("invalid unit size: %s"), quoteArg(val)))
+                    return 1
+                }
+                toMode = m
+            } else if (idx == 2) { suffix = val }
+            else if (idx == 3) {
+                let p = val.parseInt()
+                if (p == none) {
+                    emitError(formatOne(translate("invalid padding value %s"), quoteArg(val)))
+                    return 1
+                }
+                padding = expect(p)
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    let mut status = 0
+    if (posArgs.length > 0) {
+        let mut pi = 0
+        while (pi < posArgs.length) {
+            let raw = posArgs[pi].clone()
+            let v = parseNumWithUnit(raw.clone(), fromMode)
+            if let num = v {
+                let _ = writeStdout(formatValue(num, toMode, suffix.clone(), padding).concat("\n"))
+            } else {
+                emitError(formatOne(translate("invalid number: %s"), quoteArg(raw)))
+                status = 2
+            }
+            pi = pi + 1
+        }
+        return status
+    }
+
+    let mut buf = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(4096)
+    loop {
+        let n = read(0, chunk.address, 4096 as Usize)
+        if (n <= (0 as I64)) { break }
+        let mut k = 0
+        while (k < (n as Int)) {
+            buf.push(chunk.readU8(k))
+            k = k + 1
+        }
+    }
+    let data = buf.toString()
+    let mut pos = 0
+    while (pos < data.length) {
+        let nl = data.indexOf("\n", pos)
+        let line = if (nl < 0) { data.substring(pos, data.length - pos) } else { data.substring(pos, nl - pos) }
+        pos = if (nl < 0) { data.length } else { nl + 1 }
+        let v = parseNumWithUnit(line.clone(), fromMode)
+        if let num = v {
+            let _ = writeStdout(formatValue(num, toMode, suffix.clone(), padding).concat("\n"))
+        } else {
+            emitError(formatOne(translate("invalid number: %s"), quoteArg(line)))
+            status = 2
+        }
+    }
+    return status
+}

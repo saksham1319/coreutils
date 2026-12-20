@@ -1,0 +1,452 @@
+// GNU coreutils truncate behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.platform
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn fstat(fd: Int, statBuffer: Usize) -> Int
+private extern fn stat(path: String borrow, statBuffer: Usize) -> Int
+private extern fn ftruncate(fd: Int, length: I64) -> Int
+private extern fn lseek(fd: Int, offset: I64, origin: Int) -> I64
+
+macos {
+    fn openCreateFlags(noCreate: Bool) -> Int {
+        let base = 1 | 4 // O_WRONLY | O_NONBLOCK
+        if (noCreate) { return base }
+        return base | 512 // O_CREAT
+    }
+    fn openReadFlags() -> Int { return 4 } // O_RDONLY | O_NONBLOCK
+    fn isUsableSize(st: Buffer) -> Bool {
+        let t = (st.readU16LE(4) as Int) & 61440
+        return t == 32768 or t == 40960
+    }
+    fn statSize(st: Buffer) -> I64 { return st.readI64LE(96) }
+    fn statBlkSize(st: Buffer) -> I64 { return st.readI32LE(112) as I64 }
+}
+linux {
+    fn openCreateFlags(noCreate: Bool) -> Int {
+        let base = 1 | 2048 // O_WRONLY | O_NONBLOCK
+        if (noCreate) { return base }
+        return base | 64 // O_CREAT
+    }
+    fn openReadFlags() -> Int { return 2048 } // O_RDONLY | O_NONBLOCK
+    fn isUsableSize(st: Buffer) -> Bool {
+        let mut off = 16
+        if (platform.architecture == Architecture.X86_64) { off = 24 }
+        let t = (st.readU32LE(off) as Int) & 61440
+        return t == 32768 or t == 40960
+    }
+    fn statSize(st: Buffer) -> I64 { return st.readI64LE(48) }
+    fn statBlkSize(st: Buffer) -> I64 {
+        if (platform.architecture == Architecture.X86_64) { return st.readI64LE(56) }
+        return st.readI32LE(56) as I64
+    }
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s OPTION... FILE...\n"), programName())
+        .concat(translate("Shrink or extend the size of each FILE to the specified size\n\nA FILE argument that does not exist is created.\n\nIf a FILE is larger than the specified size, the extra data is lost.\nIf a FILE is shorter, it is extended and the sparse extended part (hole)\nreads as zero bytes.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -c, --no-create        do not create any files\n"))
+        .concat(translate("  -o, --io-blocks        treat SIZE as number of IO blocks instead of bytes\n"))
+        .concat(translate("  -r, --reference=RFILE  base size on RFILE\n"))
+        .concat(translate("  -s, --size=SIZE        set or adjust the file size by SIZE bytes\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nThe SIZE argument is an integer and optional unit (example: 10K is 10*1024).\nUnits are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n"))
+        .concat(translate("\nSIZE may also be prefixed by one of the following modifying characters:\n'+' extend by, '-' reduce by, '<' at most, '>' at least,\n'/' round down to multiple of, '%' round up to multiple of.\n"))
+        .concat(ancillaryInfo("truncate"))
+    return writeMessage(message, 1)
+}
+
+fn skipWs(s: String, start: Int) -> Int {
+    let mut i = start
+    while (i < s.length) {
+        let ch = s.byteAt(i)
+        if (ch != 32 and ch != 9 and ch != 10 and ch != 11 and ch != 12 and ch != 13) { break }
+        i = i + 1
+    }
+    return i
+}
+
+fn unitBase(ch: Int, binary: Bool) -> I64 {
+    let mut k: I64 = 1000
+    if (binary) { k = 1024 }
+    if (ch == 75 or ch == 107) { return k } // K, k
+    if (ch == 77 or ch == 109) { return k * k } // M, m
+    if (ch == 71 or ch == 103) { return k * k * k } // G, g
+    if (ch == 84 or ch == 116) { return k * k * k * k } // T, t
+    if (ch == 80) { return k * k * k * k * k } // P
+    if (ch == 69) { return k * k * k * k * k * k } // E
+    return -1 as I64
+}
+
+struct ParsedSize {
+    valid: Bool,
+    overflow: Bool,
+    value: I64,
+}
+
+fn parseSizeValue(raw: String, start: Int) -> ParsedSize {
+    let maxVal: I64 = 9223372036854775807
+    let mut i = skipWs(raw, start)
+    let mut neg = false
+    if (i < raw.length) {
+        if (raw.byteAt(i) == 45) { neg = true i = i + 1 }
+        else if (raw.byteAt(i) == 43) { i = i + 1 }
+    }
+    let digitStart = i
+    let mut val: I64 = 0
+    while (i < raw.length) {
+        let ch = raw.byteAt(i)
+        if (ch < 48 or ch > 57) { break }
+        let d = (ch - 48) as I64
+        if (val > (maxVal - d) / (10 as I64)) {
+            return ParsedSize { valid: false, overflow: true, value: 0 as I64 }
+        }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    if (i == digitStart) {
+        return ParsedSize { valid: false, overflow: false, value: 0 as I64 }
+    }
+    if (i < raw.length) {
+        let suffix = raw.substring(i, raw.length - i)
+        let u = suffix.byteAt(0)
+        let mut mult: I64 = 1
+        if (suffix.length == 1) {
+            mult = unitBase(u, true)
+        } else if (suffix.length == 2) {
+            let s1 = suffix.byteAt(1)
+            if (s1 == 66) { mult = unitBase(u, false) }         // KB, MB, ...
+            else if (s1 == 105) { mult = unitBase(u, true) }     // Ki, Mi, ...
+            else { mult = -1 as I64 }
+        } else if (suffix.length == 3 and suffix.byteAt(1) == 105 and suffix.byteAt(2) == 66) {
+            mult = unitBase(u, true)                             // KiB, MiB, ...
+        } else {
+            mult = -1 as I64
+        }
+        if (mult < (0 as I64)) {
+            return ParsedSize { valid: false, overflow: false, value: 0 as I64 }
+        }
+        if (val > maxVal / mult) {
+            return ParsedSize { valid: false, overflow: true, value: 0 as I64 }
+        }
+        val = val * mult
+    }
+    if (neg) { val = (0 as I64) - val }
+    return ParsedSize { valid: true, overflow: false, value: val }
+}
+
+// relMode: 0=abs, 1=rel(+/-), 2=min(>), 3=max(<), 4=rdn(/), 5=rup(%)
+fn doFtruncate(fd: Int, fname: String, rawSize: I64, rsize: I64, relMode: Int, blockMode: Bool) -> Bool {
+    let st = Buffer.new(256)
+    let mut size = rawSize
+    if (blockMode or (relMode != 0 and rsize < (0 as I64))) {
+        setErrno(0)
+        if (fstat(fd, st.address) != 0) {
+            emitErrnoError(formatOne(translate("cannot fstat %s"), quoteArg(fname)), currentErrno())
+            return false
+        }
+    }
+    if (blockMode) {
+        let blk = statBlkSize(st)
+        let maxVal: I64 = 9223372036854775807
+        if (blk > (0 as I64) and (size > maxVal / blk or size < ((0 as I64) - maxVal) / blk)) {
+            emitError(formatThree(translate("overflow in %s * %s byte blocks for file %s"), size.toString(), blk.toString(), quoteArg(fname)))
+            return false
+        }
+        size = size * blk
+    }
+
+    let mut nsize = size
+    if (relMode != 0) {
+        let mut fsize: I64 = rsize
+        if (rsize < (0 as I64)) {
+            if (isUsableSize(st)) {
+                fsize = statSize(st)
+                if (fsize < (0 as I64)) {
+                    emitError(formatOne(translate("%s has unusable, apparently negative size"), quoteArg(fname)))
+                    return false
+                }
+            } else {
+                setErrno(0)
+                fsize = lseek(fd, 0 as I64, 2)
+                if (fsize < (0 as I64)) {
+                    emitErrnoError(formatOne(translate("cannot get the size of %s"), quoteArg(fname)), currentErrno())
+                    return false
+                }
+            }
+        }
+        if (relMode == 2) {
+            nsize = fsize
+            if (size > nsize) { nsize = size }
+        } else if (relMode == 3) {
+            nsize = fsize
+            if (size < nsize) { nsize = size }
+        } else if (relMode == 4) {
+            nsize = fsize - (fsize % size)
+        } else if (relMode == 5) {
+            let rem = fsize % size
+            let mut add: I64 = 0
+            if (rem != (0 as I64)) { add = size - rem }
+            nsize = fsize + add
+        } else {
+            nsize = fsize + size
+        }
+    }
+    if (nsize < (0 as I64)) { nsize = 0 as I64 }
+
+    setErrno(0)
+    if (ftruncate(fd, nsize) != 0) {
+        emitErrnoError(formatTwo(translate("failed to truncate %s at %s bytes"), quoteArg(fname), nsize.toString()), currentErrno())
+        return false
+    }
+    return true
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut noCreate = false
+    let mut blockMode = false
+    let mut hasRef = false
+    let mut refFile = ""
+    let mut gotSize = false
+    let mut size: I64 = 0
+    let mut relMode = 0
+    let candidates: Vec<String> = ["no-create", "io-blocks", "reference", "size", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 2 or matched == 3) {
+                let mut value = ""
+                if (hasEq) {
+                    value = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong(candidates[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    value = process.args[i]
+                }
+                if (matched == 2) {
+                    refFile = value
+                    hasRef = true
+                } else {
+                    let mut p = skipWs(value, 0)
+                    relMode = 0
+                    if (p < value.length) {
+                        let ch = value.byteAt(p)
+                        if (ch == 60) { relMode = 3 p = p + 1 }      // '<'
+                        else if (ch == 62) { relMode = 2 p = p + 1 } // '>'
+                        else if (ch == 47) { relMode = 4 p = p + 1 } // '/'
+                        else if (ch == 37) { relMode = 5 p = p + 1 } // '%'
+                    }
+                    p = skipWs(value, p)
+                    if (p < value.length and (value.byteAt(p) == 43 or value.byteAt(p) == 45)) {
+                        if (relMode != 0) {
+                            emitError(translate("multiple relative modifiers specified"))
+                            tryHelp()
+                            return 1
+                        }
+                        relMode = 1
+                    }
+                    let parsed = parseSizeValue(value, p)
+                    if (parsed.valid == false) {
+                        if (parsed.overflow) {
+                            emitError(formatOne(translate("Invalid number: %s: Value too large for defined data type"), quoteArg(value)))
+                        } else {
+                            emitError(formatOne(translate("Invalid number: %s"), quoteArg(value)))
+                        }
+                        return 1
+                    }
+                    size = parsed.value
+                    if ((relMode == 4 or relMode == 5) and size == (0 as I64)) {
+                        emitError(translate("division by zero"))
+                        return 1
+                    }
+                    gotSize = true
+                }
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { noCreate = true }
+            else if (matched == 1) { blockMode = true }
+            else if (matched == 4) { return usage() }
+            else if (matched == 5) { return emitVersion("truncate", "Padraig Brady") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "c") { noCreate = true }
+                else if (flag == "o") { blockMode = true }
+                else if (flag == "r" or flag == "s") {
+                    let mut value = ""
+                    if (j + 1 < arg.length) {
+                        value = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        value = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort(flag)
+                        return 1
+                    }
+                    if (flag == "r") {
+                        refFile = value
+                        hasRef = true
+                    } else {
+                        let mut p = skipWs(value, 0)
+                        relMode = 0
+                        if (p < value.length) {
+                            let ch = value.byteAt(p)
+                            if (ch == 60) { relMode = 3 p = p + 1 }
+                            else if (ch == 62) { relMode = 2 p = p + 1 }
+                            else if (ch == 47) { relMode = 4 p = p + 1 }
+                            else if (ch == 37) { relMode = 5 p = p + 1 }
+                        }
+                        p = skipWs(value, p)
+                        if (p < value.length and (value.byteAt(p) == 43 or value.byteAt(p) == 45)) {
+                            if (relMode != 0) {
+                                emitError(translate("multiple relative modifiers specified"))
+                                tryHelp()
+                                return 1
+                            }
+                            relMode = 1
+                        }
+                        let parsed = parseSizeValue(value, p)
+                        if (parsed.valid == false) {
+                            emitError(formatOne(translate("Invalid number: %s"), quoteArg(value)))
+                            return 1
+                        }
+                        size = parsed.value
+                        if ((relMode == 4 or relMode == 5) and size == (0 as I64)) {
+                            emitError(translate("division by zero"))
+                            return 1
+                        }
+                        gotSize = true
+                    }
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (hasRef == false and gotSize == false) {
+        emitError(formatTwo(translate("you must specify either %s or %s"), quoteArg("--size"), quoteArg("--reference")))
+        tryHelp()
+        return 1
+    }
+    if (hasRef and gotSize and relMode == 0) {
+        emitError(formatTwo(translate("you must specify a relative %s with %s"), quoteArg("--size"), quoteArg("--reference")))
+        tryHelp()
+        return 1
+    }
+    if (blockMode and gotSize == false) {
+        emitError(formatTwo(translate("%s was specified but %s was not"), quoteArg("--io-blocks"), quoteArg("--size")))
+        tryHelp()
+        return 1
+    }
+    if (operands.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
+        return 1
+    }
+
+    let mut rsize: I64 = -1
+    if (hasRef) {
+        let st = Buffer.new(256)
+        setErrno(0)
+        if (stat(refFile, st.address) != 0) {
+            emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(refFile)), currentErrno())
+            return 1
+        }
+        let mut fsize: I64 = -1
+        if (isUsableSize(st)) {
+            fsize = statSize(st)
+        } else {
+            let refFd = open(refFile, openReadFlags())
+            if (refFd >= 0) {
+                let endPos = lseek(refFd, 0 as I64, 2)
+                let saved = currentErrno()
+                close(refFd)
+                if (endPos >= (0 as I64)) { fsize = endPos }
+                else { setErrno(saved) }
+            }
+        }
+        if (fsize < (0 as I64)) {
+            emitErrnoError(formatOne(translate("cannot get the size of %s"), quoteArg(refFile)), currentErrno())
+            return 1
+        }
+        if (gotSize == false) { size = fsize }
+        else { rsize = fsize }
+    }
+
+    let flags = openCreateFlags(noCreate)
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        let path = operands[k]
+        setErrno(0)
+        let fd = open(path, flags, 438) // 0666
+        if (fd < 0) {
+            let err = currentErrno()
+            if ((noCreate and err == 2) == false) {
+                emitErrnoError(formatOne(translate("cannot open %s for writing"), quoteArg(path)), err)
+                ok = false
+            }
+        } else {
+            if (doFtruncate(fd, path, size, rsize, relMode, blockMode) == false) {
+                ok = false
+            }
+            setErrno(0)
+            if (close(fd) != 0) {
+                emitErrnoError(formatOne(translate("failed to close %s"), quoteArg(path)), currentErrno())
+                ok = false
+            }
+        }
+        k = k + 1
+    }
+
+    if (ok) { return 0 }
+    return 1
+}

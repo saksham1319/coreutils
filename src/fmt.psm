@@ -1,63 +1,426 @@
+// GNU coreutils fmt behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
 
-fn main() -> Int {
-    let mut width = 75
-    let mut input = ""
-    let mut argument = 1
-    if (process.args.count > 1 and process.args[1].equals("-w")) {
-        if (process.args.count < 3) {
-            eprintln("fmt: option requires an argument -- w")
-            return 1
-        }
-        let parsed = process.args[2].parseInt()
-        if (parsed == none) {
-            eprintln("fmt: invalid width")
-            return 1
-        }
-        width = expect(parsed)
-        argument = 3
-    }
-    if (process.args.count > argument) {
-        if (process.args[argument] == "-") { input = readAll() }
-        else { input = readFile(process.args[argument]) }
-    } else { input = readAll() }
-    if (width < 1) { return 1 }
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
-    let mut paragraph = StringBuilder.new()
-    let mut hasWords = false
-    for line in input.lines() {
-        let trimmed = line.trim()
-        if (trimmed.isEmpty) {
-            if (hasWords) {
-                printWrapped(paragraph.toString(), width)
-                paragraph = StringBuilder.new()
-                hasWords = false
-            }
-            println("")
-        } else {
-            if (hasWords) { paragraph.append(" ") }
-            paragraph.append(trimmed)
-            hasWords = true
-        }
-    }
-    if (hasWords) { printWrapped(paragraph.toString(), width) }
-    return 0
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [-WIDTH] [OPTION]... [FILE]...\n"), prog)
+        .concat(translate("Reformat each paragraph in the FILE(s), writing to standard output.\nThe option -WIDTH is an abbreviated form of --width=DIGITS.\n\n"))
+        .concat(translate("  -c, --crown-margin        preserve indentation of first two lines\n"))
+        .concat(translate("  -p, --prefix=STRING       reformat only lines beginning with STRING\n"))
+        .concat(translate("  -s, --split-only          split long lines, but do not refill\n"))
+        .concat(translate("  -t, --tagged-paragraph    indentation of first line different from second\n"))
+        .concat(translate("  -u, --uniform-spacing     one space between words, two after sentences\n"))
+        .concat(translate("  -w, --width=WIDTH         maximum line width (default of 75 columns)\n"))
+        .concat(translate("  -g, --goal=WIDTH          goal width (default of 93% of width)\n"))
+        .concat(translate("      --help                display this help and exit\n"))
+        .concat(translate("      --version             output version information and exit\n"))
+        .concat(ancillaryInfo("fmt"))
+    return writeMessage(message, 1)
 }
 
-fn printWrapped(text: String, width: Int) {
-    let words = text.split(" ")
-    let mut line = StringBuilder.new()
-    for word in words {
-        if (word.isEmpty) { continue }
-        if (line.length > 0 and line.length + 1 + word.length > width) {
-            println(line.toString())
-            line = StringBuilder.new()
+fn readAllFd(fd: Int) -> String {
+    let mut raw = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            break
         }
-        if (line.length > 0) { line.append(" ") }
-        line.append(word)
+        if (n == (0 as I64)) { break }
+        let mut i = 0
+        while (i < (n as Int)) {
+            raw.push(chunk.readU8(i))
+            i = i + 1
+        }
     }
-    if (line.length > 0) { println(line.toString()) }
+    return raw.toString()
+}
+
+fn isAllDigits(s: String) -> Bool {
+    if (s.length == 0) { return false }
+    let mut i = 0
+    while (i < s.length) {
+        let b = s.byteAt(i)
+        if (b < 48 or b > 57) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn countLeadSpaces(line: String) -> Int {
+    let mut col = 0
+    let mut i = 0
+    while (i < line.length) {
+        let b = line.byteAt(i)
+        if (b == 32) { col = col + 1 }
+        else if (b == 9) { col = ((col / 8) + 1) * 8 }
+        else { break }
+        i = i + 1
+    }
+    return col
+}
+
+fn makeSpaces(n: Int) -> String {
+    let mut b = Buffer.withCapacity(n)
+    let mut i = 0
+    while (i < n) {
+        b.push(32 as U8)
+        i = i + 1
+    }
+    return b.toString()
+}
+
+fn splitWords(text: String) -> Vec<String> {
+    let mut words: Vec<String> = []
+    let mut i = 0
+    let len = text.length
+    while (i < len) {
+        while (i < len and (text.byteAt(i) == 32 or text.byteAt(i) == 9)) { i = i + 1 }
+        if (i >= len) { break }
+        let start = i
+        while (i < len and text.byteAt(i) != 32 and text.byteAt(i) != 9) { i = i + 1 }
+        words.push(text.substring(start, i - start))
+    }
+    return words
+}
+
+fn endsSentence(w: String) -> Bool {
+    if (w.length == 0) { return false }
+    let mut i = w.length - 1
+    while (i > 0 and (w.byteAt(i) == 34 or w.byteAt(i) == 39 or w.byteAt(i) == 41 or w.byteAt(i) == 93)) {
+        i = i - 1
+    }
+    let ch = w.byteAt(i)
+    return ch == 46 or ch == 33 or ch == 63
+}
+
+fn emitWrappedWords(words: Vec<String>, firstIndent: String, otherIndent: String, maxWidth: Int, uniform: Bool) -> String {
+    if (words.length == 0) { return "" }
+    let mut out = ""
+    let mut cur = firstIndent.clone()
+    let mut curLen = firstIndent.length
+    let mut wordsOnLine = 0
+    let mut prevEndSent = false
+    let mut i = 0
+    while (i < words.length) {
+        let w = words[i].clone()
+        let gap = if (wordsOnLine == 0) { 0 } else if (uniform and prevEndSent) { 2 } else { 1 }
+        if (wordsOnLine > 0 and curLen + gap + w.length > maxWidth) {
+            out = out.concat(cur, "\n")
+            cur = otherIndent.clone()
+            curLen = otherIndent.length
+            wordsOnLine = 0
+            cur = cur.concat(w)
+            curLen = curLen + w.length
+        } else {
+            if (gap == 1) {
+                cur = cur.concat(" ")
+                curLen = curLen + 1
+            } else if (gap == 2) {
+                cur = cur.concat("  ")
+                curLen = curLen + 2
+            }
+            cur = cur.concat(w)
+            curLen = curLen + w.length
+        }
+        wordsOnLine = wordsOnLine + 1
+        prevEndSent = endsSentence(w)
+        i = i + 1
+    }
+    if (wordsOnLine > 0) {
+        out = out.concat(cur, "\n")
+    }
+    return out
+}
+
+fn formatText(data: String, maxWidth: Int, crown: Bool, tagged: Bool, splitOnly: Bool, uniform: Bool, prefix: String) -> String {
+    let mut lines: Vec<String> = []
+    let mut pos = 0
+    while (pos < data.length) {
+        let nl = data.indexOf("\n", pos)
+        if (nl < 0) {
+            lines.push(data.substring(pos, data.length - pos))
+            break
+        }
+        lines.push(data.substring(pos, nl - pos))
+        pos = nl + 1
+    }
+
+    let mut out = ""
+    let hasPrefix = prefix.length > 0
+    let mut i = 0
+    while (i < lines.length) {
+        let line = lines[i].clone()
+        let trimmed = line.trim()
+        if (trimmed.length == 0) {
+            out = out.concat("\n")
+            i = i + 1
+            continue
+        }
+        if (hasPrefix) {
+            let lead = countLeadSpaces(line)
+            let afterLead = if (lead < line.length) { line.substring(lead, line.length - lead) } else { "" }
+            if (!afterLead.startsWith(prefix)) {
+                out = out.concat(line, "\n")
+                i = i + 1
+                continue
+            }
+        }
+        if (splitOnly) {
+            let lead = countLeadSpaces(line)
+            let indent = makeSpaces(lead)
+            let content = if (hasPrefix) {
+                let rest = line.substring(lead + prefix.length, line.length - lead - prefix.length)
+                rest
+            } else { trimmed }
+            let pInd = if (hasPrefix) { indent.concat(prefix) } else { indent }
+            let ws = splitWords(content)
+            out = out.concat(emitWrappedWords(ws, pInd, pInd, maxWidth, uniform))
+            i = i + 1
+            continue
+        }
+        // Collect paragraph lines
+        let firstLead = countLeadSpaces(line)
+        let mut pWords: Vec<String> = []
+        let mut secondLead = firstLead
+        let mut paraLines = 0
+        while (i < lines.length) {
+            let cur = lines[i].clone()
+            let curTrim = cur.trim()
+            if (curTrim.length == 0) { break }
+            let curLead = countLeadSpaces(cur)
+            if (hasPrefix) {
+                let after = if (curLead < cur.length) { cur.substring(curLead, cur.length - curLead) } else { "" }
+                if (!after.startsWith(prefix)) { break }
+                let rest = after.substring(prefix.length, after.length - prefix.length)
+                if (rest.trim().length == 0) { break }
+                let ws = splitWords(rest)
+                let mut wi = 0
+                while (wi < ws.length) {
+                    pWords.push(ws[wi].clone())
+                    wi = wi + 1
+                }
+            } else {
+                if (paraLines == 1) { secondLead = curLead }
+                if (paraLines > 0 and !crown and !tagged and curLead != firstLead) { break }
+                if (paraLines > 1 and (crown or tagged) and curLead != secondLead) { break }
+                if (tagged and paraLines == 1 and curLead == firstLead) { break }
+                let ws = splitWords(curTrim)
+                let mut wi = 0
+                while (wi < ws.length) {
+                    pWords.push(ws[wi].clone())
+                    wi = wi + 1
+                }
+            }
+            paraLines = paraLines + 1
+            i = i + 1
+        }
+        let firstInd = if (hasPrefix) { makeSpaces(firstLead).concat(prefix) } else { makeSpaces(firstLead) }
+        let otherInd = if (hasPrefix) { makeSpaces(firstLead).concat(prefix) } else if (crown or tagged) { makeSpaces(secondLead) } else { makeSpaces(firstLead) }
+        out = out.concat(emitWrappedWords(pWords, firstInd, otherInd, maxWidth, uniform))
+    }
+    return out
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut maxWidth = 75
+    let mut hasGoal = false
+    let mut goalWidth = 0
+    let mut crown = false
+    let mut tagged = false
+    let mut splitOnly = false
+    let mut uniform = false
+    let mut prefix = ""
+
+    let mut longNames: Vec<String> = []
+    longNames.push("crown-margin")
+    longNames.push("prefix")
+    longNames.push("split-only")
+    longNames.push("tagged-paragraph")
+    longNames.push("uniform-spacing")
+    longNames.push("width")
+    longNames.push("goal")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 7) { return usage() }
+            if (idx == 8) {
+                return emitVersionWithStatus("fmt", "Ross Paterson", 1)
+            }
+            if (idx == 0) {
+                crown = true
+                i = i + 1
+                continue
+            }
+            if (idx == 2) {
+                splitOnly = true
+                i = i + 1
+                continue
+            }
+            if (idx == 3) {
+                tagged = true
+                i = i + 1
+                continue
+            }
+            if (idx == 4) {
+                uniform = true
+                i = i + 1
+                continue
+            }
+            let mut val = eqVal
+            if (!hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 1
+                }
+                i = i + 1
+                val = process.args[i].clone()
+            }
+            if (idx == 1) { prefix = val }
+            else if (idx == 5) {
+                let p = val.parseInt()
+                if (p == none or expect(p) < 0) {
+                    emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                    return 1
+                }
+                maxWidth = expect(p)
+            } else if (idx == 6) {
+                let p = val.parseInt()
+                if (p == none or expect(p) < 0) {
+                    emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                    return 1
+                }
+                goalWidth = expect(p)
+                hasGoal = true
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let rest = arg.substring(1, arg.length - 1)
+            if (isAllDigits(rest)) {
+                let p = rest.parseInt()
+                if (p == none or expect(p) < 0) {
+                    emitError(formatOne(translate("invalid width: %s"), quoteArg(rest)))
+                    return 1
+                }
+                maxWidth = expect(p)
+                i = i + 1
+                continue
+            }
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 99) { crown = true }
+                else if (ch == 115) { splitOnly = true }
+                else if (ch == 116) { tagged = true }
+                else if (ch == 117) { uniform = true }
+                else if (ch == 112 or ch == 119 or ch == 103) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 112) { prefix = val }
+                    else if (ch == 119) {
+                        let p = val.parseInt()
+                        if (p == none or expect(p) < 0) {
+                            emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        maxWidth = expect(p)
+                    } else {
+                        let p = val.parseInt()
+                        if (p == none or expect(p) < 0) {
+                            emitError(formatOne(translate("invalid width: %s"), quoteArg(val)))
+                            return 1
+                        }
+                        goalWidth = expect(p)
+                        hasGoal = true
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+    let _ = hasGoal
+    let _ = goalWidth
+
+    let mut status = 0
+    if (files.length == 0) {
+        let data = readAllFd(0)
+        let out = formatText(data, maxWidth, crown, tagged, splitOnly, uniform, prefix)
+        if (!writeStdout(out)) { return reportWriteError(1) }
+        return 0
+    }
+    let mut fi = 0
+    while (fi < files.length) {
+        let name = files[fi].clone()
+        if (name == "-") {
+            let data = readAllFd(0)
+            let out = formatText(data, maxWidth, crown, tagged, splitOnly, uniform, prefix)
+            if (!writeStdout(out)) { return reportWriteError(1) }
+        } else {
+            setErrno(0)
+            let fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(name)), currentErrno())
+                status = 1
+            } else {
+                let data = readAllFd(fd)
+                let _ = close(fd)
+                let out = formatText(data, maxWidth, crown, tagged, splitOnly, uniform, prefix)
+                if (!writeStdout(out)) { return reportWriteError(1) }
+            }
+        }
+        fi = fi + 1
+    }
+    return status
 }

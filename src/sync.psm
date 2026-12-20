@@ -1,8 +1,167 @@
+// GNU coreutils sync behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.process
+import std.string
 
-extern fn sync()
+private extern fn sync()
+private extern fn fsync(fd: Int) -> Int
+private extern fn fdatasync(fd: Int) -> Int
+private extern fn open(path: String borrow, flags: Int) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn fcntl(fd: Int, command: Int, ...) -> Int
+
+macos {
+    fn nonblockFlag() -> Int { return 4 }
+    fn hasSyncfs() -> Bool { return false }
+    fn syncfsCall(fd: Int) -> Int { return -1 }
+}
+linux {
+    private extern fn syncfs(fd: Int) -> Int
+    fn nonblockFlag() -> Int { return 2048 }
+    fn hasSyncfs() -> Bool { return true }
+    fn syncfsCall(fd: Int) -> Int { return syncfs(fd) }
+}
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION] [FILE]...\n"), programName())
+        .concat(translate("Synchronize cached writes to persistent storage\n\nIf one or more files are specified, sync only them,\nor their containing file systems.\n\n"))
+        .concat(translate("  -d, --data             sync only file data, no unneeded metadata\n"))
+        .concat(translate("  -f, --file-system      sync the file systems that contain the files\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("sync"))
+    return writeMessage(message, 1)
+}
+
+// mode: 1 = file (fsync), 2 = data (fdatasync), 3 = filesystem (syncfs).
+fn syncArg(mode: Int, path: String) -> Bool {
+    let nonblock = nonblockFlag()
+    let readFlags = nonblock
+    let writeFlags = 1 | nonblock
+    setErrno(0)
+    let mut fd = open(path, readFlags)
+    if (fd < 0) {
+        let rdErrno = currentErrno()
+        fd = open(path, writeFlags)
+        if (fd < 0) {
+            emitErrnoError(formatOne(translate("error opening %s"), quoteArg(path)), rdErrno)
+            return false
+        }
+    }
+
+    let mut ok = true
+    setErrno(0)
+    let fdflags = fcntl(fd, 3, 0) // F_GETFL
+    if (fdflags == -1 or fcntl(fd, 4, fdflags & (0 - 1 - nonblock)) < 0) { // F_SETFL
+        emitErrnoError(formatOne(translate("couldn't reset non-blocking mode %s"), quoteArg(path)), currentErrno())
+        ok = false
+    }
+
+    if (ok) {
+        let mut status = -1
+        setErrno(0)
+        if (mode == 2) { status = fdatasync(fd) }
+        else if (mode == 1) { status = fsync(fd) }
+        else if (mode == 3) { status = syncfsCall(fd) }
+        if (status < 0) {
+            emitErrnoError(formatOne(translate("error syncing %s"), quoteArg(path)), currentErrno())
+            ok = false
+        }
+    }
+
+    setErrno(0)
+    if (close(fd) < 0) {
+        emitErrnoError(formatOne(translate("failed to close %s"), quoteArg(path)), currentErrno())
+        ok = false
+    }
+    return ok
+}
 
 fn main() -> Int {
-    sync()
-    return 0
+    initializeLocale()
+    let mut argData = false
+    let mut argFileSystem = false
+    let candidates: Vec<String> = ["data", "file-system", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { argData = true }
+            else if (matched == 1) { argFileSystem = true }
+            else if (matched == 2) { return usage() }
+            else if (matched == 3) { return emitVersion("sync", "Jim Meyering and Giuseppe Scrivano") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "d") { argData = true }
+                else if (flag == "f") { argFileSystem = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
+    }
+
+    if (argData and argFileSystem) {
+        emitError(translate("cannot specify both --data and --file-system"))
+        return 1
+    }
+    if (operands.length == 0 and argData) {
+        emitError(translate("--data needs at least one argument"))
+        return 1
+    }
+
+    if (operands.length == 0 or (argFileSystem and hasSyncfs() == false)) {
+        sync()
+        return 0
+    }
+
+    let mut mode = 1
+    if (argFileSystem) { mode = 3 }
+    else if (argData) { mode = 2 }
+
+    let mut ok = true
+    let mut k = 0
+    while (k < operands.length) {
+        if (syncArg(mode, operands[k]) == false) {
+            ok = false
+        }
+        k = k + 1
+    }
+    if (ok) { return 0 }
+    return 1
 }

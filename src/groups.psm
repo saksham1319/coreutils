@@ -1,13 +1,106 @@
+// GNU coreutils groups behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.identity
+import std.core.vec
 import std.io
+import std.mem
 import std.process
+import std.string
 
-extern fn proc_groups() -> String produce(free)
+private extern fn getuid() -> U32
+private extern fn getgid() -> U32
+private extern fn getegid() -> U32
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [USERNAME]...\n"), programName())
+        .concat(translate("Print group memberships for each USERNAME or, if no USERNAME is specified, for\nthe current process (which may differ if the groups database has changed).\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("groups"))
+    return writeMessage(message, 1)
+}
 
 fn main() -> Int {
-    if (process.args.count > 1) {
-        eprintln("groups: usage: groups")
-        return 1
+    initializeLocale()
+    let candidates: Vec<String> = ["help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) { return usage() }
+            if (matched == 1) { return emitVersion("groups", "David MacKenzie and James Youngman") }
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 1
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
     }
-    println(proc_groups())
-    return 0
+
+    let mut ok = true
+    if (operands.length == 0) {
+        setErrno(0)
+        let ruid = getuid()
+        setErrno(0)
+        let egid = getegid()
+        setErrno(0)
+        let rgid = getgid()
+        let mut out = Buffer.withCapacity(256)
+        if (formatGroupList(false, "", ruid, rgid, egid, true, 32 as U8, out) == false) {
+            ok = false
+        }
+        out.push(10 as U8)
+        if (writeStdoutBytes(out, out.length) == false) {
+            return reportWriteError(1)
+        }
+    } else {
+        let mut k = 0
+        while (k < operands.length) {
+            let user = operands[k]
+            let pwd = lookupUserByName(user)
+            if (pwd.found == false) {
+                emitError(formatOne(translate("%s: no such user"), quoteArg(user)))
+                ok = false
+                k = k + 1
+                continue
+            }
+            let mut out = Buffer.withCapacity(256)
+            appendBytes(out, user)
+            appendBytes(out, " : ")
+            if (formatGroupList(true, user, pwd.uid, pwd.gid, pwd.gid, true, 32 as U8, out) == false) {
+                ok = false
+            }
+            out.push(10 as U8)
+            if (writeStdoutBytes(out, out.length) == false) {
+                return reportWriteError(1)
+            }
+            k = k + 1
+        }
+    }
+
+    if (ok) { return 0 }
+    return 1
 }

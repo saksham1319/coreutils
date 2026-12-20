@@ -1,33 +1,464 @@
+// GNU coreutils ln behavior. GPL-3.0-or-later.
+import core.canonicalize
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-extern fn link(from: String borrow, to: String borrow) -> Int
+private extern fn linkat(olddirfd: Int, oldpath: String borrow, newdirfd: Int, newpath: String borrow, flags: Int) -> Int
+private extern fn symlink(target: String borrow, linkpath: String borrow) -> Int
+private extern fn unlink(path: String borrow) -> Int
+private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+
+fn promptYesNo(msg: String) -> Bool {
+    eprint(msg)
+    let buf = Buffer.new(128)
+    let mut first = 0
+    let mut gotAny = false
+    loop {
+        let n = read(0, buf.address, 128)
+        if (n <= (0 as I64)) { break }
+        if (gotAny == false) {
+            first = buf.readU8(0) as Int
+            gotAny = true
+        }
+        let mut idx = 0
+        while (idx < (n as Int)) {
+            if (buf.readU8(idx) == (10 as U8)) {
+                return first == 121 or first == 89
+            }
+            idx = idx + 1
+        }
+    }
+    return first == 121 or first == 89
+}
+
+macos {
+    fn atFdcwd() -> Int { return -2 }
+    fn atSymlinkFollow() -> Int { return 64 }
+}
+linux {
+    fn atFdcwd() -> Int { return -100 }
+    fn atSymlinkFollow() -> Int { return 1024 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [OPTION]... [-T] TARGET LINK_NAME\n  or:  %s [OPTION]... TARGET\n  or:  %s [OPTION]... TARGET... DIRECTORY\n"),
+        prog, prog, prog
+    )
+        .concat(formatOne(translate("  or:  %s [OPTION]... -t DIRECTORY TARGET...\n"), prog))
+        .concat(translate("Create hard links by default, symbolic links with --symbolic.\n"))
+        .concat(translate("  -b                           like --backup but does not accept an argument\n"))
+        .concat(translate("  -f, --force                  remove existing destination files\n"))
+        .concat(translate("  -i, --interactive            prompt whether to remove destinations\n"))
+        .concat(translate("  -L, --logical                dereference TARGETs that are symbolic links\n"))
+        .concat(translate("  -n, --no-dereference         treat LINK_NAME as a normal file if\n                                 it is a symbolic link to a directory\n"))
+        .concat(translate("  -P, --physical               make hard links directly to symbolic links\n"))
+        .concat(translate("  -r, --relative               with -s, create links relative to link location\n"))
+        .concat(translate("  -s, --symbolic               make symbolic links instead of hard links\n"))
+        .concat(translate("  -S, --suffix=SUFFIX          override the usual backup suffix\n"))
+        .concat(translate("  -t, --target-directory=DIRECTORY  specify the DIRECTORY in which to create\n                                 the links\n"))
+        .concat(translate("  -T, --no-target-directory    treat LINK_NAME as a normal file always\n"))
+        .concat(translate("  -v, --verbose                print name of each linked file\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("ln"))
+    return writeMessage(message, 1)
+}
+
+fn convertAbsRel(from: String, dest: String) -> String {
+    let targetDir = dirNameSimple(dest)
+    let realDestOpt = canonicalizeFilenameMode(targetDir, CAN_MISSING)
+    let realFromOpt = canonicalizeFilenameMode(from.clone(), CAN_MISSING)
+    if let realDest = realDestOpt {
+        if let realFrom = realFromOpt {
+            return relativePath(realFrom, realDest)
+        }
+    }
+    return from
+}
+
+fn doLink(
+    target: String,
+    dest: String,
+    symbolic: Bool,
+    relative: Bool,
+    logical: Bool,
+    force: Bool,
+    interactive: Bool,
+    backup: Bool,
+    suffix: String,
+    verbose: Bool
+) -> Bool {
+    let mut linkTarget = target.clone()
+    if (symbolic and relative) {
+        linkTarget = convertAbsRel(target.clone(), dest.clone())
+    }
+
+    let mut linkErr = 0
+    if (symbolic) {
+        setErrno(0)
+        if (symlink(linkTarget.clone(), dest.clone()) != 0) {
+            linkErr = currentErrno()
+        }
+    } else {
+        let mut flags = 0
+        if (logical) { flags = atSymlinkFollow() }
+        setErrno(0)
+        if (linkat(atFdcwd(), linkTarget.clone(), atFdcwd(), dest.clone(), flags) != 0) {
+            linkErr = currentErrno()
+        }
+    }
+
+    if (linkErr != 0) {
+        if (symbolic == false) {
+            let tst = if (logical) { statFile(target.clone()) } else { lstatFile(target.clone()) }
+            if (tst.ok == false) {
+                emitErrnoError(formatOne(translate("failed to access %s"), quoteArg(target)), currentErrno())
+                return false
+            }
+            if (isDirMode(tst.mode)) {
+                emitError(formatOne(translate("%s: hard link not allowed for directory"), quoteArg(target)))
+                return false
+            }
+        }
+
+        if (linkErr == 17 and (force or interactive or backup)) {
+            let dst = lstatFile(dest.clone())
+            if (dst.ok and isDirMode(dst.mode)) {
+                emitError(formatOne(translate("%s: cannot overwrite directory"), quoteArg(dest)))
+                return false
+            }
+            if (force and backup == false) {
+                let tst = statFile(linkTarget.clone())
+                if (dst.ok and tst.ok and sameFile(tst, dst)) {
+                    emitError(formatTwo(translate("%s and %s are the same file"), quoteArg(linkTarget), quoteArg(dest)))
+                    return false
+                }
+            }
+            if (interactive) {
+                if (promptYesNo(programName().concat(": replace ", quoteArg(dest.clone()), "? ")) == false) {
+                    return false
+                }
+            }
+            let mut backupName = ""
+            if (backup) {
+                backupName = dest.concat(suffix)
+                setErrno(0)
+                if (rename(dest.clone(), backupName.clone()) != 0) {
+                    emitErrnoError(formatOne(translate("cannot backup %s"), quoteArg(dest)), currentErrno())
+                    return false
+                }
+            } else {
+                setErrno(0)
+                if (unlink(dest.clone()) != 0 and currentErrno() != 2) {
+                    emitErrnoError(formatOne(translate("cannot remove %s"), quoteArg(dest)), currentErrno())
+                    return false
+                }
+            }
+            setErrno(0)
+            if (symbolic) {
+                if (symlink(linkTarget.clone(), dest.clone()) != 0) {
+                    linkErr = currentErrno()
+                } else {
+                    linkErr = 0
+                }
+            } else {
+                let mut flags = 0
+                if (logical) { flags = atSymlinkFollow() }
+                if (linkat(atFdcwd(), linkTarget.clone(), atFdcwd(), dest.clone(), flags) != 0) {
+                    linkErr = currentErrno()
+                } else {
+                    linkErr = 0
+                }
+            }
+            if (linkErr != 0 and backup and backupName != "") {
+                let _ = rename(backupName, dest.clone())
+            }
+        }
+    }
+
+    if (linkErr != 0) {
+        if (symbolic) {
+            emitErrnoError(formatOne(translate("failed to create symbolic link %s"), quoteArg(dest)), linkErr)
+        } else {
+            emitErrnoError(formatTwo(translate("failed to create hard link %s => %s"), quoteArg(dest), quoteArg(linkTarget)), linkErr)
+        }
+        return false
+    }
+
+    if (verbose) {
+        let mut arrow = " => "
+        if (symbolic) { arrow = " -> " }
+        let _ = writeStdout(quoteArg(dest).concat(arrow, quoteArg(linkTarget), "\n"))
+    }
+    return true
+}
 
 fn main() -> Int {
-    if (process.args.count < 3) {
-        eprintln("ln: usage: ln SOURCE DEST")
-        return 1
-    }
+    initializeLocale()
+    let args = process.args
     let mut symbolic = false
-    let mut first = 1
-    if (process.args[1] == "-s" or process.args[1] == "--symbolic") {
-        symbolic = true
-        first = 2
+    let mut relative = false
+    let mut logical = false
+    let mut force = false
+    let mut interactive = false
+    let mut backup = false
+    let mut suffix = "~"
+    let mut noDeref = false
+    let mut noTargetDir = false
+    let mut hasTargetDir = false
+    let mut targetDir = ""
+    let mut verbose = false
+    let mut files: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    if let envSfx = process.env("SIMPLE_BACKUP_SUFFIX") {
+        if (envSfx != "") { suffix = envSfx }
     }
-    if (process.args.count - first != 2) {
-        eprintln("ln: usage: ln [-s] SOURCE DEST")
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("backup")
+    longOpts.push("directory")
+    longOpts.push("no-dereference")
+    longOpts.push("no-target-directory")
+    longOpts.push("force")
+    longOpts.push("interactive")
+    longOpts.push("suffix")
+    longOpts.push("target-directory")
+    longOpts.push("logical")
+    longOpts.push("physical")
+    longOpts.push("relative")
+    longOpts.push("symbolic")
+    longOpts.push("verbose")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length <= 1 or arg.byteAt(0) != 45) {
+            files.push(arg)
+            i = i + 1
+            if (posixlyCorrect()) { endOpts = true }
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 13) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 14) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("ln", "Mike Parker and David MacKenzie")
+            }
+            if (matched == 0) {
+                backup = true
+            } else if (matched == 6 or matched == 7) {
+                let mut sval = ""
+                if (hasEq) {
+                    sval = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (matched == 6) {
+                    suffix = sval
+                } else {
+                    if (hasTargetDir) {
+                        emitError(translate("multiple target directories specified"))
+                        return 1
+                    }
+                    hasTargetDir = true
+                    targetDir = sval
+                }
+            } else {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                if (matched == 1) { /* -F ignored safely */ }
+                else if (matched == 2) { noDeref = true }
+                else if (matched == 3) { noTargetDir = true }
+                else if (matched == 4) {
+                    force = true
+                    interactive = false
+                }
+                else if (matched == 5) {
+                    interactive = true
+                    force = false
+                }
+                else if (matched == 8) { logical = true }
+                else if (matched == 9) { logical = false }
+                else if (matched == 10) { relative = true }
+                else if (matched == 11) { symbolic = true }
+                else if (matched == 12) { verbose = true }
+            }
+            i = i + 1
+            continue
+        }
+
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 98) { backup = true }
+            else if (ch == 70) { /* ignored */ }
+            else if (ch == 102) {
+                force = true
+                interactive = false
+            }
+            else if (ch == 105) {
+                interactive = true
+                force = false
+            }
+            else if (ch == 76) { logical = true }
+            else if (ch == 110) { noDeref = true }
+            else if (ch == 80) { logical = false }
+            else if (ch == 114) { relative = true }
+            else if (ch == 115) { symbolic = true }
+            else if (ch == 84) { noTargetDir = true }
+            else if (ch == 118) { verbose = true }
+            else if (ch == 83 or ch == 116) {
+                let mut sval = ""
+                if (j + 1 < arg.length) {
+                    sval = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    i = i + 1
+                    sval = args[i].clone()
+                }
+                if (ch == 83) {
+                    suffix = sval
+                } else {
+                    if (hasTargetDir) {
+                        emitError(translate("multiple target directories specified"))
+                        return 1
+                    }
+                    hasTargetDir = true
+                    targetDir = sval
+                }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    if (files.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
         return 1
     }
-    let mut ok = false
-    if (symbolic) {
-        ok = createSymbolicLink(process.args[first], process.args[first + 1])
-    } else {
-        ok = link(process.args[first], process.args[first + 1]) == 0
-    }
-    if (!ok) {
-        eprintln("ln: cannot create link")
+    if (relative and symbolic == false) {
+        emitError(translate("cannot do --relative without --symbolic"))
         return 1
     }
-    return 0
+    if (noTargetDir and hasTargetDir) {
+        emitError(translate("cannot combine --target-directory and --no-target-directory"))
+        return 1
+    }
+
+    if (hasTargetDir) {
+        let tst = statFile(targetDir.clone())
+        if (tst.ok == false or isDirMode(tst.mode) == false) {
+            emitError(formatOne(translate("target %s is not a directory"), quoteArg(targetDir)))
+            return 1
+        }
+        let mut ok = true
+        let mut k = 0
+        while (k < files.length) {
+            let t = files[k].clone()
+            let dest = joinPath(targetDir.clone(), baseNameSimple(t.clone()))
+            if (doLink(t, dest, symbolic, relative, logical, force, interactive, backup, suffix.clone(), verbose) == false) {
+                ok = false
+            }
+            k = k + 1
+        }
+        if (ok) { return 0 }
+        return 1
+    }
+
+    if (files.length == 1) {
+        let t = files[0].clone()
+        let dest = baseNameSimple(t.clone())
+        if (doLink(t, dest, symbolic, relative, logical, force, interactive, backup, suffix, verbose)) {
+            return 0
+        }
+        return 1
+    }
+
+    if (noTargetDir) {
+        if (files.length > 2) {
+            emitExtraOperand(files[2].clone())
+            return 1
+        }
+        if (doLink(files[0].clone(), files[1].clone(), symbolic, relative, logical, force, interactive, backup, suffix, verbose)) {
+            return 0
+        }
+        return 1
+    }
+
+    let last = files[files.length - 1].clone()
+    let lastSt = if (noDeref) { lstatFile(last.clone()) } else { statFile(last.clone()) }
+    if (lastSt.ok and isDirMode(lastSt.mode)) {
+        let mut ok = true
+        let mut k = 0
+        while (k < files.length - 1) {
+            let t = files[k].clone()
+            let dest = joinPath(last.clone(), baseNameSimple(t.clone()))
+            if (doLink(t, dest, symbolic, relative, logical, force, interactive, backup, suffix.clone(), verbose) == false) {
+                ok = false
+            }
+            k = k + 1
+        }
+        if (ok) { return 0 }
+        return 1
+    }
+
+    if (files.length > 2) {
+        emitError(formatOne(translate("target %s is not a directory"), quoteArg(last)))
+        return 1
+    }
+
+    if (doLink(files[0].clone(), files[1].clone(), symbolic, relative, logical, force, interactive, backup, suffix, verbose)) {
+        return 0
+    }
+    return 1
 }

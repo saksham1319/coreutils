@@ -1,0 +1,250 @@
+// Shared path canonicalization and symlink reading helpers for readlink and realpath.
+// GPL-3.0-or-later.
+import core.cli
+import std.core.vec
+import std.mem
+import std.platform
+import std.string
+import std.sys
+
+private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+private extern fn lstat(path: String borrow, statBuffer: Usize) -> Int
+private extern fn stat(path: String borrow, statBuffer: Usize) -> Int
+private extern fn getcwd(buffer: Usize, size: Usize) -> Ptr
+
+public const CAN_EXISTING = 0
+public const CAN_ALL_BUT_LAST = 1
+public const CAN_MISSING = 2
+public const CAN_MODE_MASK = 3
+public const CAN_NOLINKS = 4
+
+macos {
+    fn errNoEnt() -> Int { return 2 }
+    fn errNotDir() -> Int { return 20 }
+    fn errLoop() -> Int { return 62 }
+    fn errRange() -> Int { return 34 }
+    fn modeType(st: Buffer) -> Int { return (st.readU16LE(4) as Int) & 61440 }
+}
+linux {
+    fn errNoEnt() -> Int { return 2 }
+    fn errNotDir() -> Int { return 20 }
+    fn errLoop() -> Int { return 40 }
+    fn errRange() -> Int { return 34 }
+    fn modeType(st: Buffer) -> Int {
+        let mut offset = 16
+        if (platform.architecture == Architecture.X86_64) { offset = 24 }
+        return (st.readU32LE(offset) as Int) & 61440
+    }
+}
+
+public fn isDirPath(path: String) -> Bool {
+    let st = Buffer.new(256)
+    setErrno(0)
+    if (stat(path, st.address) != 0) { return false }
+    return modeType(st) == 16384
+}
+
+public fn statSucceeds(path: String) -> Bool {
+    let st = Buffer.new(256)
+    setErrno(0)
+    return stat(path, st.address) == 0
+}
+
+public fn readLinkTarget(path: String) -> String? {
+    let mut size = 256
+    while (size <= 1048576) {
+        let buf = Buffer.new(size)
+        setErrno(0)
+        let n = readlink(path, buf.address, size as Usize)
+        if (n < 0) { return none }
+        if ((n as Int) < size) {
+            return buf.slice(0, n as Int).toString()
+        }
+        size = size * 2
+    }
+    return none
+}
+
+fn currentDir() -> String? {
+    let mut size = 4096
+    while (size <= 1048576) {
+        let buf = Buffer.new(size)
+        setErrno(0)
+        let res = getcwd(buf.address, size as Usize)
+        if (addressOf(res) != 0) { return stringFromCString(res) }
+        if (currentErrno() != errRange()) { return none }
+        size = size * 2
+    }
+    return none
+}
+
+fn popComponent(path: String) -> String {
+    if (path == "/") { return "/" }
+    let slash = path.lastIndexOf("/")
+    if (slash <= 0) { return "/" }
+    return path.substring(0, slash)
+}
+
+fn joinComponent(base: String, comp: String) -> String {
+    if (base == "/") { return "/".concat(comp) }
+    return base.concat("/", comp)
+}
+
+fn hasNonSlash(text: String) -> Bool {
+    let mut i = 0
+    while (i < text.length) {
+        if (text.byteAt(i) != 47) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// GNU-style canonicalize_filename_mode supporting CAN_EXISTING,
+// CAN_ALL_BUT_LAST, CAN_MISSING, and CAN_NOLINKS.
+public fn canonicalizeFilenameMode(input: String, canMode: Int) -> String? {
+    if (input.length == 0) {
+        setErrno(errNoEnt())
+        return none
+    }
+    let mode = canMode & CAN_MODE_MASK
+    let noLinks = (canMode & CAN_NOLINKS) != 0
+    let mut resolved = "/"
+    let mut remaining = input
+    if (input.startsWith("/") == false) {
+        if let cwd = currentDir() {
+            resolved = cwd
+        } else {
+            return none
+        }
+    }
+
+    let st = Buffer.new(256)
+    let mut symlinks = 0
+    let maxSymlinks = 40
+
+    while (remaining.length > 0) {
+        // Skip leading slashes.
+        let mut start = 0
+        while (start < remaining.length and remaining.byteAt(start) == 47) {
+            start = start + 1
+        }
+        if (start >= remaining.length) { break }
+        let mut end = start
+        while (end < remaining.length and remaining.byteAt(end) != 47) {
+            end = end + 1
+        }
+        let comp = remaining.substring(start, end - start)
+        remaining = remaining.substring(end, remaining.length - end)
+        let moreComponents = hasNonSlash(remaining)
+
+        if (comp == ".") { continue }
+        if (comp == "..") {
+            resolved = popComponent(resolved)
+            continue
+        }
+
+        let next = joinComponent(resolved, comp)
+        setErrno(0)
+        let lstatRes = lstat(next, st.address)
+        let lstatErr = currentErrno()
+
+        if (lstatRes == 0) {
+            let ftype = modeType(st)
+            if (ftype == 40960 and noLinks == false) { // symlink
+                symlinks = symlinks + 1
+                if (symlinks > maxSymlinks) {
+                    setErrno(errLoop())
+                    return none
+                }
+                if let target = readLinkTarget(next) {
+                    if (target.length == 0) {
+                        setErrno(errNoEnt())
+                        return none
+                    }
+                    if (target.startsWith("/")) {
+                        resolved = "/"
+                    }
+                    if (remaining.length > 0) {
+                        remaining = target.concat(remaining)
+                    } else {
+                        remaining = target
+                    }
+                    continue
+                } else {
+                    return none
+                }
+            }
+            if (ftype != 16384 and (moreComponents or remaining.startsWith("/"))) {
+                if (mode != CAN_MISSING) {
+                    if (ftype != 40960) {
+                        setErrno(errNotDir())
+                        return none
+                    }
+                }
+            }
+            resolved = next
+        } else {
+            if (lstatErr != errNoEnt() and lstatErr != errNotDir()) {
+                setErrno(lstatErr)
+                return none
+            }
+            if (mode == CAN_EXISTING) {
+                setErrno(lstatErr)
+                return none
+            }
+            if (mode == CAN_ALL_BUT_LAST and moreComponents) {
+                setErrno(lstatErr)
+                return none
+            }
+            resolved = next
+        }
+    }
+
+    return resolved
+}
+
+// Test whether canonical `prefix` is a parent directory of or equal to `path`.
+public fn pathPrefix(prefix: String, path: String) -> Bool {
+    if (prefix == "/") { return path.startsWith("/") }
+    if (path == prefix) { return true }
+    return path.startsWith(prefix.concat("/"))
+}
+
+fn splitAbsComponents(path: String) -> Vec<String> {
+    let mut parts: Vec<String> = []
+    let mut i = 0
+    while (i < path.length) {
+        while (i < path.length and path.byteAt(i) == 47) { i = i + 1 }
+        if (i >= path.length) { break }
+        let mut end = i
+        while (end < path.length and path.byteAt(end) != 47) { end = end + 1 }
+        parts.push(path.substring(i, end - i))
+        i = end
+    }
+    return parts
+}
+
+// Compute canonical `target` relative to canonical directory `base`.
+public fn relativePath(target: String, base: String) -> String {
+    let tParts = splitAbsComponents(target)
+    let bParts = splitAbsComponents(base)
+    let mut common = 0
+    while (common < tParts.length and common < bParts.length and tParts[common] == bParts[common]) {
+        common = common + 1
+    }
+    let mut out = ""
+    let mut i = common
+    while (i < bParts.length) {
+        if (out.length > 0) { out = out.concat("/") }
+        out = out.concat("..")
+        i = i + 1
+    }
+    i = common
+    while (i < tParts.length) {
+        if (out.length > 0) { out = out.concat("/") }
+        out = out.concat(tParts[i])
+        i = i + 1
+    }
+    if (out.length == 0) { return "." }
+    return out
+}

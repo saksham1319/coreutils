@@ -1,7 +1,7 @@
 project {
     name = "coreutils"
     version = "0.1.0"
-    prismio = "0.3.0"
+    prismio = "0.4.0"
 }
 
 build {
@@ -24,6 +24,8 @@ profiles {
 
 targets {
     executable("ls") {entry = "src/ls.psm"}
+    executable("dir") { entry = "src/dir.psm" }
+    executable("vdir") { entry = "src/vdir.psm" }
     executable("pwd") {entry = "src/pwd.psm"}
     executable("echo") {entry = "src/echo.psm"}
     executable("true") {entry = "src/true.psm"}
@@ -50,6 +52,7 @@ targets {
     executable("base64") { entry = "src/base64.psm" }
     executable("od") { entry = "src/od.psm" }
     executable("expr") { entry = "src/expr.psm" }
+    executable("factor") { entry = "src/factor.psm" }
     executable("file") { entry = "src/file.psm" }
     executable("nl") { entry = "src/nl.psm" }
     executable("rev") { entry = "src/rev.psm" }
@@ -63,6 +66,8 @@ targets {
     executable("env") { entry = "src/env.psm" }
     executable("sleep") { entry = "src/sleep.psm" }
     executable("date") { entry = "src/date.psm" }
+    executable("dd") { entry = "src/dd.psm" }
+    executable("numfmt") { entry = "src/numfmt.psm" }
     executable("df") { entry = "src/df.psm" }
     executable("whoami") { entry = "src/whoami.psm" }
     executable("uname") { entry = "src/uname.psm" }
@@ -95,6 +100,40 @@ targets {
     executable("logname") { entry = "src/logname.psm" }
     executable("clear") { entry = "src/clear.psm" }
     executable("test") { entry = "src/test.psm" }
+    executable("arch") { entry = "src/arch.psm" }
+    executable("base32") { entry = "src/base32.psm" }
+    executable("basenc") { entry = "src/basenc.psm" }
+    executable("chgrp") { entry = "src/chgrp.psm" }
+    executable("hostid") { entry = "src/hostid.psm" }
+    executable("md5sum") { entry = "src/md5sum.psm" }
+    executable("sha1sum") { entry = "src/sha1sum.psm" }
+    executable("sha224sum") { entry = "src/sha224sum.psm" }
+    executable("sha256sum") { entry = "src/sha256sum.psm" }
+    executable("sha384sum") { entry = "src/sha384sum.psm" }
+    executable("sha512sum") { entry = "src/sha512sum.psm" }
+    executable("link") { entry = "src/link.psm" }
+    executable("mkfifo") { entry = "src/mkfifo.psm" }
+    executable("mknod") { entry = "src/mknod.psm" }
+    executable("mktemp") { entry = "src/mktemp.psm" }
+    executable("nice") { entry = "src/nice.psm" }
+    executable("nohup") { entry = "src/nohup.psm" }
+    executable("pathchk") { entry = "src/pathchk.psm" }
+    executable("truncate") { entry = "src/truncate.psm" }
+    executable("chroot") { entry = "src/chroot.psm" }
+    executable("shred") { entry = "src/shred.psm" }
+    executable("timeout") { entry = "src/timeout.psm" }
+    executable("csplit") { entry = "src/csplit.psm" }
+    executable("dircolors") { entry = "src/dircolors.psm" }
+    executable("pinky") { entry = "src/pinky.psm" }
+    executable("pr") { entry = "src/pr.psm" }
+    executable("ptx") { entry = "src/ptx.psm" }
+    executable("stdbuf") { entry = "src/stdbuf.psm" }
+    executable("stty") { entry = "src/stty.psm" }
+    executable("tsort") { entry = "src/tsort.psm" }
+    executable("unlink") { entry = "src/unlink.psm" }
+    executable("uptime") { entry = "src/uptime.psm" }
+    executable("users") { entry = "src/users.psm" }
+    executable("who") { entry = "src/who.psm" }
     executable("bracket") {
         entry = "src/bracket.psm"
         // UMS 0.3 rejects `[` as a target name. Install the executable alias

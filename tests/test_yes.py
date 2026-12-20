@@ -14,8 +14,8 @@ from mo_catalog import make_catalog
 YES = str(Path(__file__).resolve().parents[1] / '.prismio/build/release/yes')
 
 
-def output_prefix(args, size):
-    proc = subprocess.Popen([YES, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def output_prefix(args, size, env=None):
+    proc = subprocess.Popen([YES, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
         data = proc.stdout.read(size)
     finally:
@@ -27,11 +27,13 @@ def output_prefix(args, size):
 class YesTests(unittest.TestCase):
     def test_repeated_lines(self):
         for args, line in [([], b'y\n'), (['', 'a', ''], b' a \n'),
-                           (['--', '-n'], b'-n\n'), (['a', '--help'], b'a --help\n'),
+                           (['--', '-n'], b'-n\n'), (['--', '--help'], b'--help\n'),
                            (['x' * 4095], b'x' * 4095 + b'\n'),
                            (['x' * 8192], b'x' * 8192 + b'\n')]:
             with self.subTest(args=args):
                 self.assertEqual(output_prefix(args, len(line) * 2), line * 2)
+        env_posix = dict(os.environ, POSIXLY_CORRECT='1')
+        self.assertEqual(output_prefix(['a', '--help'], len(b'a --help\n') * 2, env=env_posix), b'a --help\n' * 2)
 
     def test_buffer_boundaries(self):
         for size in [1, 1999, 4095, 4096, 8191, 8192, 16383, 16384]:
@@ -55,6 +57,7 @@ class YesTests(unittest.TestCase):
         for arg in ['--help', '--h', '--version', '--ver']:
             with self.subTest(arg=arg):
                 self.assertEqual(subprocess.run([YES, arg], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run([YES, 'a', '--help'], capture_output=True).returncode, 0)
         for arg in ['--bogus', '--help=value', '-n']:
             with self.subTest(arg=arg):
                 result = subprocess.run([YES, arg], capture_output=True)

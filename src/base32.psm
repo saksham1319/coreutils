@@ -1,0 +1,6 @@
+// GNU coreutils base32 behavior. GPL-3.0-or-later.
+import core.base_codec
+
+fn main() -> Int {
+    return runBaseCodec(32, "base32")
+}

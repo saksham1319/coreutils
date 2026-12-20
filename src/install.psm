@@ -1,48 +1,437 @@
+// GNU coreutils install behavior. GPL-3.0-or-later.
+import core.cli
+import core.fsutil
+import core.i18n
+import core.identity
+import core.mode
+import core.timeutil
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
+import std.string
 
-extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
+private extern fn unlink(path: String borrow) -> Int
+private extern fn mkdir(path: String borrow, mode: Int) -> Int
+private extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn chown(path: String borrow, owner: U32, group: U32) -> Int
+private extern fn utimensat(dirfd: Int, path: String borrow, times: Usize, flag: Int) -> Int
+
+macos {
+    fn openWriteFlags() -> Int { return 1 | 512 | 1024 }
+}
+linux {
+    fn openWriteFlags() -> Int { return 1 | 64 | 512 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"), prog, prog, prog)
+        .concat(formatOne(translate("  or:  %s [OPTION]... -d DIRECTORY...\n"), prog))
+        .concat(translate("Copy files and set attributes.\n\n"))
+        .concat(translate("  -C, --compare             compare content of source and destination files\n"))
+        .concat(translate("  -d, --directory           treat all arguments as directory names\n"))
+        .concat(translate("  -D                        create all leading components of DEST except the last\n"))
+        .concat(translate("  -g, --group=GROUP         set group ownership\n"))
+        .concat(translate("  -m, --mode=MODE           set permission mode (as in chmod), instead of rwxr-xr-x\n"))
+        .concat(translate("  -o, --owner=OWNER         set ownership (super-user only)\n"))
+        .concat(translate("  -p, --preserve-timestamps apply access/modification times of SOURCE files\n"))
+        .concat(translate("  -t, --target-directory=DIR  copy all SOURCE arguments into DIR\n"))
+        .concat(translate("  -T, --no-target-directory treat DEST as a normal file\n"))
+        .concat(translate("  -v, --verbose             print the name of each directory as it is created\n"))
+        .concat(translate("      --help                display this help and exit\n"))
+        .concat(translate("      --version             output version information and exit\n"))
+        .concat(ancillaryInfo("install"))
+    return writeMessage(message, 1)
+}
+
+fn mkdirP(path: String, mode: Int, verbose: Bool) -> Bool {
+    if (path.length == 0) { return true }
+    let st = statFull(path)
+    if (st.ok) { return isDirMode(st.mode) }
+    let parent = dirNameSimple(path.clone())
+    if (parent != path and parent != "." and parent != "/") {
+        if (!mkdirP(parent, mode, verbose)) { return false }
+    }
+    setErrno(0)
+    if (mkdir(path, mode) != 0) {
+        if (currentErrno() == 17) {
+            let s2 = statFull(path)
+            return s2.ok and isDirMode(s2.mode)
+        }
+        emitErrnoError(formatOne(translate("cannot create directory %s"), quoteArg(path)), currentErrno())
+        return false
+    }
+    let _ = chmod(path, mode)
+    if (verbose) {
+        let _ = writeStdout(formatTwo(translate("%s: creating directory %s\n"), programName(), quoteArg(path)))
+    }
+    return true
+}
+
+fn filesEqual(a: String, b: String) -> Bool {
+    let sa = statFull(a)
+    let sb = statFull(b)
+    if (!sa.ok or !sb.ok or sa.size != sb.size) { return false }
+    let fa = open(a, 0, 0)
+    if (fa < 0) { return false }
+    let fb = open(b, 0, 0)
+    if (fb < 0) {
+        let _ = close(fa)
+        return false
+    }
+    let ba = Buffer.new(8192)
+    let bb = Buffer.new(8192)
+    let mut same = true
+    loop {
+        let na = read(fa, ba.address, 8192 as Usize)
+        let nb = read(fb, bb.address, 8192 as Usize)
+        if (na != nb) {
+            same = false
+            break
+        }
+        if (na <= (0 as I64)) { break }
+        let mut i = 0
+        while (i < (na as Int)) {
+            if (ba.readU8(i) != bb.readU8(i)) {
+                same = false
+                break
+            }
+            i = i + 1
+        }
+        if (!same) { break }
+    }
+    let _ = close(fa)
+    let _ = close(fb)
+    return same
+}
+
+fn installFile(src: String, dst: String, mode: Int, hasOwner: Bool, owner: U32, hasGroup: Bool, group: U32, preserveTimes: Bool, compare: Bool, createDirs: Bool, verbose: Bool) -> Bool {
+    let sStat = statFull(src)
+    if (!sStat.ok) {
+        emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
+        return false
+    }
+    if (isDirMode(sStat.mode)) {
+        emitError(formatOne(translate("omitting directory %s"), quoteArg(src)))
+        return false
+    }
+    if (createDirs) {
+        let parent = dirNameSimple(dst.clone())
+        if (parent != "." and parent != "/") {
+            if (!mkdirP(parent, 493, verbose)) { return false }
+        }
+    }
+    if (compare and filesEqual(src, dst)) {
+        let ds = statFull(dst)
+        if (ds.ok and (ds.mode & 4095) == (mode & 4095)) {
+            return true
+        }
+    }
+    setErrno(0)
+    let inFd = open(src, 0, 0)
+    if (inFd < 0) {
+        emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(src)), currentErrno())
+        return false
+    }
+    let _ = unlink(dst)
+    setErrno(0)
+    let outFd = open(dst, openWriteFlags(), 384)
+    if (outFd < 0) {
+        emitErrnoError(formatOne(translate("cannot create regular file %s"), quoteArg(dst)), currentErrno())
+        let _ = close(inFd)
+        return false
+    }
+    let buf = Buffer.new(65536)
+    let mut ok = true
+    loop {
+        let n = read(inFd, buf.address, 65536 as Usize)
+        if (n < 0) {
+            if (currentErrno() == 4) { continue }
+            ok = false
+            break
+        }
+        if (n == (0 as I64)) { break }
+        let mut w = 0
+        while (w < (n as Int)) {
+            let nw = write(outFd, buf.address + (w as Usize), ((n as Int) - w) as Usize)
+            if (nw < 0) {
+                if (currentErrno() == 4) { continue }
+                ok = false
+                break
+            }
+            w = w + (nw as Int)
+        }
+        if (!ok) { break }
+    }
+    let _ = close(inFd)
+    let _ = close(outFd)
+    if (!ok) {
+        emitErrnoError(formatOne(translate("error copying %s"), quoteArg(src)), currentErrno())
+        return false
+    }
+    if (hasOwner or hasGroup) {
+        let uid = if (hasOwner) { owner } else { 4294967295 as U32 }
+        let gid = if (hasGroup) { group } else { 4294967295 as U32 }
+        if (chown(dst, uid, gid) != 0) {
+            emitErrnoError(formatOne(translate("cannot change ownership of %s"), quoteArg(dst)), currentErrno())
+            return false
+        }
+    }
+    if (chmod(dst, mode) != 0) {
+        emitErrnoError(formatOne(translate("cannot change permissions of %s"), quoteArg(dst)), currentErrno())
+        return false
+    }
+    if (preserveTimes) {
+        let mut ts = Buffer.new(32)
+        ts.writeI64LE(0, sStat.atimeSec)
+        ts.writeI64LE(8, sStat.atimeNsec)
+        ts.writeI64LE(16, sStat.mtimeSec)
+        ts.writeI64LE(24, sStat.mtimeNsec)
+        let _ = utimensat(atFdcwd(), dst, ts.address, 0)
+    }
+    if (verbose) {
+        let _ = writeStdout(formatTwo("%s -> %s\n", quoteArg(src), quoteArg(dst)))
+    }
+    return true
+}
 
 fn main() -> Int {
-    if (process.args.count < 3) {
-        eprintln("install: usage: install [-m MODE] SOURCE DEST")
-        return 1
-    }
-    let mut mode = 493
-    let mut first = 1
-    if (process.args[1] == "-m") {
-        if (process.args.count < 4) {
-            eprintln("install: missing mode or operand")
-            return 1
+    initializeLocale()
+    let argc = process.args.count
+    let mut mode = 493 // 0755
+    let mut dirMode = false
+    let mut createLeading = false
+    let mut preserveTimes = false
+    let mut compare = false
+    let mut verbose = false
+    let mut noTargetDir = false
+    let mut hasTargetDir = false
+    let mut targetDir = ""
+    let mut hasOwner = false
+    let mut owner: U32 = 0 as U32
+    let mut hasGroup = false
+    let mut group: U32 = 0 as U32
+
+    let mut longNames: Vec<String> = []
+    longNames.push("compare")
+    longNames.push("directory")
+    longNames.push("group")
+    longNames.push("mode")
+    longNames.push("owner")
+    longNames.push("preserve-timestamps")
+    longNames.push("target-directory")
+    longNames.push("no-target-directory")
+    longNames.push("verbose")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut posArgs: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
         }
-        let parsed = process.args[2].parseInt(8)
-        if (parsed == none) {
-            eprintln("install: invalid mode")
-            return 1
-        }
-        mode = expect(parsed)
-        first = 3
-    }
-    if (process.args.count - first != 2) {
-        eprintln("install: usage: install [-m MODE] SOURCE DEST")
-        return 1
-    }
-    let source = process.args[first]
-    let destination = process.args[first + 1]
-    let content = tryReadFile(source)
-    if let data = content {
-            if (!writeFile(destination, data)) {
-                eprintln("install: cannot write ".concat(destination))
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
                 return 1
             }
-        } else {
-            eprintln("install: cannot read ".concat(source))
-            return 1
+            if (idx == -2) { return 1 }
+            if (idx == 9) { return usage() }
+            if (idx == 10) {
+                return emitVersionWithStatus("install", "David MacKenzie", 1)
+            }
+            if (idx == 0) { compare = true }
+            else if (idx == 1) { dirMode = true }
+            else if (idx == 5) { preserveTimes = true }
+            else if (idx == 7) { noTargetDir = true }
+            else if (idx == 8) { verbose = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 3) {
+                    let compiled = compileMode(val)
+                    if (!compiled.valid) {
+                        emitError(formatOne(translate("invalid mode %s"), quoteArg(val)))
+                        return 1
+                    }
+                    mode = adjustMode(0, false, 0, compiled) & 4095
+                } else if (idx == 4) {
+                    let u = lookupUserByName(val)
+                    if (!u.found) {
+                        emitError(formatOne(translate("invalid user %s"), quoteArg(val)))
+                        return 1
+                    }
+                    owner = u.uid
+                    hasOwner = true
+                } else if (idx == 2) {
+                    let g = lookupGroupGidByName(val)
+                    if let gid = g {
+                        group = gid
+                        hasGroup = true
+                    } else {
+                        emitError(formatOne(translate("invalid group %s"), quoteArg(val)))
+                        return 1
+                    }
+                } else if (idx == 6) {
+                    hasTargetDir = true
+                    targetDir = val
+                }
+            }
+            i = i + 1
+            continue
         }
-    if (chmod(destination, mode) != 0) {
-        eprintln("install: cannot set mode on ".concat(destination))
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 67) { compare = true }
+                else if (ch == 100) { dirMode = true }
+                else if (ch == 68) { createLeading = true }
+                else if (ch == 112) { preserveTimes = true }
+                else if (ch == 84) { noTargetDir = true }
+                else if (ch == 118) { verbose = true }
+                else if (ch == 90) { }
+                else if (ch == 109 or ch == 111 or ch == 103 or ch == 116) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 109) {
+                        let compiled = compileMode(val)
+                        if (!compiled.valid) {
+                            emitError(formatOne(translate("invalid mode %s"), quoteArg(val)))
+                            return 1
+                        }
+                        mode = adjustMode(0, false, 0, compiled) & 4095
+                    } else if (ch == 111) {
+                        let u = lookupUserByName(val)
+                        if (!u.found) {
+                            emitError(formatOne(translate("invalid user %s"), quoteArg(val)))
+                            return 1
+                        }
+                        owner = u.uid
+                        hasOwner = true
+                    } else if (ch == 103) {
+                        let g = lookupGroupGidByName(val)
+                        if let gid = g {
+                            group = gid
+                            hasGroup = true
+                        } else {
+                            emitError(formatOne(translate("invalid group %s"), quoteArg(val)))
+                            return 1
+                        }
+                    } else {
+                        hasTargetDir = true
+                        targetDir = val
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    if (posArgs.length == 0) {
+        emitError(translate("missing file operand"))
+        tryHelp()
         return 1
     }
-    return 0
+
+    if (dirMode) {
+        let mut status = 0
+        let mut di = 0
+        while (di < posArgs.length) {
+            if (!mkdirP(posArgs[di].clone(), mode, verbose)) {
+                status = 1
+            }
+            di = di + 1
+        }
+        return status
+    }
+
+    if (hasTargetDir) {
+        let mut status = 0
+        let mut si = 0
+        while (si < posArgs.length) {
+            let src = posArgs[si].clone()
+            let dst = joinPath(targetDir.clone(), baseNameSimple(src.clone()))
+            if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+                status = 1
+            }
+            si = si + 1
+        }
+        return status
+    }
+
+    if (posArgs.length < 2) {
+        emitError(formatOne(translate("missing destination file operand after %s"), quoteArg(posArgs[0].clone())))
+        tryHelp()
+        return 1
+    }
+
+    let dstArg = posArgs[posArgs.length - 1].clone()
+    let dstStat = statFull(dstArg.clone())
+    if (noTargetDir or posArgs.length == 2) {
+        if (posArgs.length > 2) {
+            emitExtraOperand(posArgs[2].clone())
+            return 1
+        }
+        let dst = if (!noTargetDir and dstStat.ok and isDirMode(dstStat.mode)) {
+            joinPath(dstArg, baseNameSimple(posArgs[0].clone()))
+        } else { dstArg }
+        if (installFile(posArgs[0].clone(), dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+            return 0
+        }
+        return 1
+    }
+    if (!dstStat.ok or !isDirMode(dstStat.mode)) {
+        emitError(formatOne(translate("target %s is not a directory"), quoteArg(dstArg)))
+        return 1
+    }
+    let mut status = 0
+    let mut si = 0
+    while (si < posArgs.length - 1) {
+        let src = posArgs[si].clone()
+        let dst = joinPath(dstArg.clone(), baseNameSimple(src.clone()))
+        if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+            status = 1
+        }
+        si = si + 1
+    }
+    return status
 }

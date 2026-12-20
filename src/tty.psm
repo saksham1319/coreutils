@@ -1,12 +1,101 @@
+// GNU coreutils tty behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
+import std.mem
+import std.process
+import std.string
+import std.sys
 
-extern fn isatty(fd: Int) -> Int
+private extern fn ttyname(fd: Int) -> Ptr
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
+        .concat(translate("Print the file name of the terminal connected to standard input.\n\n"))
+        .concat(translate("  -s, --silent, --quiet\n         print nothing, only return an exit status\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("tty"))
+    return writeMessage(message, 3)
+}
 
 fn main() -> Int {
-    if (isatty(0) == 1) {
-        println("/dev/tty")
-        return 0
+    initializeLocale()
+    let mut silent = false
+    let candidates: Vec<String> = ["silent", "quiet", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 2 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 2
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 2
+            }
+            if (matched == 0 or matched == 1) { silent = true }
+            else if (matched == 2) { return usage() }
+            else if (matched == 3) { return emitVersionWithStatus("tty", "David MacKenzie", 3) }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "s") { silent = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 2
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
     }
-    println("not a tty")
+
+    if (operands.length > 0) {
+        emitExtraOperand(operands[0])
+        return 2
+    }
+
+    if (silent) {
+        if (isStdinTty()) { return 0 }
+        return 1
+    }
+
+    setErrno(0)
+    let raw = ttyname(0)
+    if (addressOf(raw) != 0) {
+        let name = stringFromCString(raw)
+        return writeMessage(name.concat("\n"), 3)
+    }
+    let err = currentErrno()
+    if (isStdinTty()) {
+        emitErrnoError(translate("ttyname error"), err)
+        return 4
+    }
+    if (writeMessage(translate("not a tty").concat("\n"), 3) != 0) {
+        return 3
+    }
     return 1
 }

@@ -1,43 +1,187 @@
+// GNU coreutils basename behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
 import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
 
-fn main() -> Int {
-    if (process.args.count < 2) {
-        eprintln("basename: expected path [suffix]")
-        return 1
+fn usage() -> Int {
+    let name = programName()
+    let message = formatTwo(translate("Usage: %s NAME [SUFFIX]\n  or:  %s OPTION... NAME...\n"), name, name)
+        .concat(translate("Print NAME with any leading directory components removed.\nIf specified, also remove a trailing SUFFIX.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -a, --multiple\n         support multiple arguments and treat each as a NAME\n"))
+        .concat(translate("  -s, --suffix=SUFFIX\n         remove a trailing SUFFIX; implies -a\n"))
+        .concat(translate("  -z, --zero\n         end each output line with NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(formatFourExamples(name))
+        .concat(ancillaryInfo("basename"))
+    return writeMessage(message, 1)
+}
+
+fn formatFourExamples(name: String) -> String {
+    let mut text = translate("\nExamples:\n")
+    text = text.concat(formatOne(translate("  %s /usr/bin/sort          -> \"sort\"\n"), name))
+    text = text.concat(formatOne(translate("  %s include/stdio.h .h     -> \"stdio\"\n"), name))
+    text = text.concat(formatOne(translate("  %s -s .h include/stdio.h  -> \"stdio\"\n"), name))
+    text = text.concat(formatOne(translate("  %s -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n"), name))
+    return text
+}
+
+fn baseNameOf(path: String) -> String {
+    if (path.length == 0) { return "" }
+    let mut end = path.length
+    while (end > 0 and path.byteAt(end - 1) == 47) {
+        end = end - 1
     }
-    let mut first = 1
-    let mut multiple = false
-    if (process.args[1].equals("-a")) {
-        multiple = true
-        first = 2
+    if (end == 0) { return "/" }
+    let mut start = end
+    while (start > 0 and path.byteAt(start - 1) != 47) {
+        start = start - 1
     }
-    if (process.args.count <= first) {
-        eprintln("basename: expected path [suffix]")
-        return 1
+    return path.substring(start, end - start)
+}
+
+fn stripSuffix(name: String, suffix: String) -> String {
+    if (suffix.length == 0) { return name }
+    // Keep filesystem root intact and do not reduce a name entirely matching suffix.
+    if (name.startsWith("/")) { return name }
+    if (name.length <= suffix.length) { return name }
+    if (name.endsWith(suffix)) {
+        return name.substring(0, name.length - suffix.length)
     }
-    let mut last = process.args.count
-    let mut suffix = ""
-    if (multiple == false and process.args.count == first + 2) {
-        suffix = process.args[first + 1]
-        last = first + 1
-    }
-    if (multiple == false and process.args.count > first + 2) {
-        eprintln("basename: too many operands")
-        return 1
-    }
-    let mut i = first
-    while (i < last) {
-        let path = process.args[i]
-        let slash = path.lastIndexOf("/")
-        let mut name = path.substring(slash + 1, path.length - slash - 1)
-        if (suffix.length > 0 and name.endsWith(suffix)) {
-            name = name.substring(0, name.length - suffix.length)
-        }
-        println(name)
+    return name
+}
+
+fn appendString(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
         i = i + 1
+    }
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let mut multiple = false
+    let mut useNuls = false
+    let mut hasSuffix = false
+    let mut suffix = ""
+    let candidates: Vec<String> = ["multiple", "suffix", "zero", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    // basename uses getopt_long with leading '+': stop at the first operand.
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 1) {
+                if (hasEq) {
+                    suffix = optionValuePart(arg)
+                } else {
+                    if (i + 1 >= process.args.count) {
+                        emitOptionRequiresArgLong("suffix")
+                        return 1
+                    }
+                    i = i + 1
+                    suffix = process.args[i]
+                }
+                hasSuffix = true
+                multiple = true
+            } else {
+                if (hasEq) {
+                    emitOptionNoArg(candidates[matched])
+                    return 1
+                }
+                if (matched == 0) { multiple = true }
+                else if (matched == 2) { useNuls = true }
+                else if (matched == 3) { return usage() }
+                else if (matched == 4) { return emitVersion("basename", "David MacKenzie") }
+            }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "a") { multiple = true }
+                else if (flag == "z") { useNuls = true }
+                else if (flag == "s") {
+                    if (j + 1 < arg.length) {
+                        suffix = arg.substring(j + 1, arg.length - j - 1)
+                    } else if (i + 1 < process.args.count) {
+                        i = i + 1
+                        suffix = process.args[i]
+                    } else {
+                        emitOptionRequiresArgShort("s")
+                        return 1
+                    }
+                    hasSuffix = true
+                    multiple = true
+                    break
+                } else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        parseOptions = false
+        operands.push(arg.concat(""))
+        i = i + 1
+    }
+
+    if (operands.length == 0) {
+        emitMissingOperand()
+        return 1
+    }
+
+    let mut count = operands.length
+    if (multiple == false) {
+        if (operands.length == 2) {
+            suffix = operands[1].concat("")
+            hasSuffix = true
+        } else if (operands.length > 2) {
+            emitExtraOperand(operands[2])
+            return 1
+        }
+        count = 1
+    }
+
+    let mut out = Buffer.withCapacity(128)
+    let mut k = 0
+    while (k < count) {
+        let mut name = baseNameOf(operands[k])
+        if (hasSuffix) { name = stripSuffix(name, suffix) }
+        name = formatOutputName(name, useNuls)
+        appendString(out, name)
+        if (useNuls) { out.push(0 as U8) }
+        else { out.push(10 as U8) }
+        k = k + 1
+    }
+
+    if (writeStdoutBytes(out, out.length) == false) {
+        return reportWriteError(1)
     }
     return 0
 }

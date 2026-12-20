@@ -1,21 +1,349 @@
+// GNU coreutils id behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.identity
+import std.core.vec
 import std.io
+import std.mem
+import std.process
 import std.string
 
-extern fn getuid() -> Int
-extern fn getgid() -> Int
-extern fn proc_user_name(uid: Int) -> String produce(free)
+private extern fn getuid() -> U32
+private extern fn geteuid() -> U32
+private extern fn getgid() -> U32
+private extern fn getegid() -> U32
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [USER]...\n"), programName())
+        .concat(translate("Print user and group information for each specified USER,\nor (when USER omitted) for the current process.\n\n"))
+        .concat(translate("  -a\n         ignore, for compatibility with other versions\n"))
+        .concat(translate("  -Z, --context\n         print only the security context of the process\n"))
+        .concat(translate("  -g, --group\n         print only the effective group ID\n"))
+        .concat(translate("  -G, --groups\n         print all group IDs\n"))
+        .concat(translate("  -n, --name\n         print a name instead of a number, for -u, -g, -G\n"))
+        .concat(translate("  -r, --real\n         print the real ID instead of the effective ID, with -u, -g, -G\n"))
+        .concat(translate("  -u, --user\n         print only the effective user ID\n"))
+        .concat(translate("  -z, --zero\n         delimit entries with NUL characters, not whitespace;\n         not permitted in default format\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(translate("\nWithout any OPTION, print some useful set of identified information.\n"))
+        .concat(ancillaryInfo("id"))
+    return writeMessage(message, 1)
+}
+
+fn parseNumericUid(text: String) -> U32? {
+    if (text.length == 0) { return none }
+    let mut i = 0
+    if (text.byteAt(0) == 43) { // '+'
+        if (text.length == 1) { return none }
+        i = 1
+    }
+    let mut value: U64 = 0
+    let maxUid: U64 = 4294967295
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        let digit = (ch - 48) as U64
+        if (value > (maxUid - digit) / (10 as U64)) { return none }
+        value = value * (10 as U64) + digit
+        i = i + 1
+    }
+    return value as U32
+}
+
+fn lookupUserSpec(spec: String) -> UserInfo {
+    if (spec.length == 0) {
+        setErrno(0)
+        return UserInfo { found: false, name: "", uid: 0 as U32, gid: 0 as U32 }
+    }
+    let byName = lookupUserByName(spec)
+    if (byName.found) { return byName }
+    if let uid = parseNumericUid(spec) {
+        return lookupUserByUid(uid)
+    }
+    return UserInfo { found: false, name: "", uid: 0 as U32, gid: 0 as U32 }
+}
+
+fn formatUser(uid: U32, useName: Bool, inout out: Buffer) -> Bool {
+    if (useName) {
+        let pwd = lookupUserByUid(uid)
+        if (pwd.found) {
+            appendBytes(out, pwd.name)
+            return true
+        }
+        emitError(formatOne(translate("cannot find name for user ID %s"), formatU32(uid)))
+        appendBytes(out, formatU32(uid))
+        return false
+    }
+    appendBytes(out, formatU32(uid))
+    return true
+}
+
+fn formatFullInfo(
+    hasUser: Bool,
+    username: String,
+    ruid: U32,
+    euid: U32,
+    rgid: U32,
+    egid: U32,
+    inout out: Buffer
+) -> Bool {
+    let mut ok = true
+    appendBytes(out, translate("uid="))
+    appendBytes(out, formatU32(ruid))
+    let rpwd = lookupUserByUid(ruid)
+    if (rpwd.found) {
+        appendBytes(out, "(")
+        appendBytes(out, rpwd.name)
+        appendBytes(out, ")")
+    }
+
+    appendBytes(out, translate(" gid="))
+    appendBytes(out, formatU32(rgid))
+    if let rgrp = lookupGroupName(rgid) {
+        appendBytes(out, "(")
+        appendBytes(out, rgrp)
+        appendBytes(out, ")")
+    }
+
+    if (euid != ruid) {
+        appendBytes(out, translate(" euid="))
+        appendBytes(out, formatU32(euid))
+        let epwd = lookupUserByUid(euid)
+        if (epwd.found) {
+            appendBytes(out, "(")
+            appendBytes(out, epwd.name)
+            appendBytes(out, ")")
+        }
+    }
+
+    if (egid != rgid) {
+        appendBytes(out, translate(" egid="))
+        appendBytes(out, formatU32(egid))
+        if let egrp = lookupGroupName(egid) {
+            appendBytes(out, "(")
+            appendBytes(out, egrp)
+            appendBytes(out, ")")
+        }
+    }
+
+    let mut baseGid = egid
+    if (hasUser) {
+        if (rpwd.found) { baseGid = rpwd.gid }
+        else { baseGid = 4294967295 as U32 }
+    }
+
+    let mut groupsOpt: Vec<U32>? = none
+    if (hasUser) {
+        groupsOpt = userGroupIds(username, baseGid)
+    } else {
+        groupsOpt = processGroupIds()
+    }
+
+    if let groups = groupsOpt {
+        if (groups.length > 0) {
+            appendBytes(out, translate(" groups="))
+        }
+        let mut i = 0
+        while (i < groups.length) {
+            if (i > 0) { out.push(44 as U8) }
+            let gid = groups[i]
+            appendBytes(out, formatU32(gid))
+            if let gname = lookupGroupName(gid) {
+                appendBytes(out, "(")
+                appendBytes(out, gname)
+                appendBytes(out, ")")
+            }
+            i = i + 1
+        }
+    } else {
+        if (hasUser) {
+            emitErrnoError(formatOne(translate("failed to get groups for user %s"), quoteArg(username)), currentErrno())
+        } else {
+            emitErrnoError(translate("failed to get groups for the current process"), currentErrno())
+        }
+        ok = false
+    }
+    return ok
+}
 
 fn main() -> Int {
-    let uid = getuid()
-    let name = proc_user_name(uid)
-    print("uid=")
-    print(uid)
-    if (name.length > 0) {
-        print("(")
-        print(name)
-        print(")")
+    initializeLocale()
+    let mut justUser = false
+    let mut justGroup = false
+    let mut justGroupList = false
+    let mut justContext = false
+    let mut useName = false
+    let mut useReal = false
+    let mut optZero = false
+    let candidates: Vec<String> = ["context", "group", "groups", "name", "real", "user", "zero", "help", "version"]
+    let mut operands: Vec<String> = []
+    let mut parseOptions = true
+
+    let mut i = 1
+    while (i < process.args.count) {
+        let arg = process.args[i]
+        if (parseOptions and arg == "--") {
+            parseOptions = false
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let matched = resolveLongOption(name, candidates)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (hasEq) {
+                emitOptionNoArg(candidates[matched])
+                return 1
+            }
+            if (matched == 0) {
+                emitError(translate("--context (-Z) works only on an SELinux-enabled kernel"))
+                return 1
+            }
+            else if (matched == 1) { justGroup = true }
+            else if (matched == 2) { justGroupList = true }
+            else if (matched == 3) { useName = true }
+            else if (matched == 4) { useReal = true }
+            else if (matched == 5) { justUser = true }
+            else if (matched == 6) { optZero = true }
+            else if (matched == 7) { return usage() }
+            else if (matched == 8) { return emitVersion("id", "Arnold Robbins and David MacKenzie") }
+            i = i + 1
+            continue
+        }
+        if (parseOptions and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let flag = arg.substring(j, 1)
+                if (flag == "a") { }
+                else if (flag == "Z") {
+                    emitError(translate("--context (-Z) works only on an SELinux-enabled kernel"))
+                    return 1
+                }
+                else if (flag == "g") { justGroup = true }
+                else if (flag == "G") { justGroupList = true }
+                else if (flag == "n") { useName = true }
+                else if (flag == "r") { useReal = true }
+                else if (flag == "u") { justUser = true }
+                else if (flag == "z") { optZero = true }
+                else {
+                    emitInvalidOption(flag)
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        operands.push(arg.concat(""))
+        if (posixlyCorrect()) { parseOptions = false }
+        i = i + 1
     }
-    print(" gid=")
-    println(getgid())
-    return 0
+
+    let mut modeCount = 0
+    if (justUser) { modeCount = modeCount + 1 }
+    if (justGroup) { modeCount = modeCount + 1 }
+    if (justGroupList) { modeCount = modeCount + 1 }
+    if (justContext) { modeCount = modeCount + 1 }
+    if (modeCount > 1) {
+        emitError(translate("cannot print \"only\" of more than one choice"))
+        return 1
+    }
+
+    let defaultFormat = modeCount == 0
+    if (defaultFormat and (useReal or useName)) {
+        emitError(translate("printing only names or real IDs requires -u, -g, or -G"))
+        return 1
+    }
+    if (defaultFormat and optZero) {
+        emitError(translate("option --zero not permitted in default format"))
+        return 1
+    }
+
+    let mut ok = true
+    let mut delim: U8 = 32 as U8
+    if (optZero) { delim = 0 as U8 }
+    let mut term: U8 = 10 as U8
+    if (optZero) { term = 0 as U8 }
+
+    if (operands.length > 0) {
+        let multipleUsers = operands.length > 1
+        let mut k = 0
+        while (k < operands.length) {
+            let spec = operands[k]
+            let pwd = lookupUserSpec(spec)
+            if (pwd.found == false) {
+                let err = currentErrno()
+                let msg = formatOne(translate("%s: no such user"), quoteArg(spec))
+                if (err != 0) { emitErrnoError(msg, err) }
+                else { emitError(msg) }
+                ok = false
+                k = k + 1
+                continue
+            }
+            let mut out = Buffer.withCapacity(256)
+            if (justUser) {
+                if (formatUser(pwd.uid, useName, out) == false) { ok = false }
+            } else if (justGroup) {
+                if (formatGroup(pwd.gid, useName, out) == false) { ok = false }
+            } else if (justGroupList) {
+                if (formatGroupList(true, pwd.name, pwd.uid, pwd.gid, pwd.gid, useName, delim, out) == false) {
+                    ok = false
+                }
+            } else {
+                if (formatFullInfo(true, pwd.name, pwd.uid, pwd.uid, pwd.gid, pwd.gid, out) == false) {
+                    ok = false
+                }
+            }
+            if (optZero and justGroupList and multipleUsers) {
+                out.push(0 as U8)
+                out.push(0 as U8)
+            } else {
+                out.push(term)
+            }
+            if (writeStdoutBytes(out, out.length) == false) {
+                return reportWriteError(1)
+            }
+            k = k + 1
+        }
+    } else {
+        setErrno(0)
+        let ruid = getuid()
+        setErrno(0)
+        let euid = geteuid()
+        setErrno(0)
+        let rgid = getgid()
+        setErrno(0)
+        let egid = getegid()
+        let mut out = Buffer.withCapacity(256)
+        if (justUser) {
+            let mut target = euid
+            if (useReal) { target = ruid }
+            if (formatUser(target, useName, out) == false) { ok = false }
+        } else if (justGroup) {
+            let mut target = egid
+            if (useReal) { target = rgid }
+            if (formatGroup(target, useName, out) == false) { ok = false }
+        } else if (justGroupList) {
+            if (formatGroupList(false, "", ruid, rgid, egid, useName, delim, out) == false) {
+                ok = false
+            }
+        } else {
+            if (formatFullInfo(false, "", ruid, euid, rgid, egid, out) == false) {
+                ok = false
+            }
+        }
+        out.push(term)
+        if (writeStdoutBytes(out, out.length) == false) {
+            return reportWriteError(1)
+        }
+    }
+
+    if (ok) { return 0 }
+    return 1
 }

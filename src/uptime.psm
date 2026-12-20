@@ -1,0 +1,132 @@
+// GNU coreutils uptime behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import core.timeutil
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn getloadavg(loadavg: Usize, nelem: Int) -> Int
+private extern fn setutxent()
+private extern fn getutxent() -> Usize
+private extern fn endutxent()
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+
+macos {
+    fn utTypeOff() -> Usize { return 296 as Usize }
+    fn utTvOff() -> Usize { return 304 as Usize }
+    fn userProcessType() -> Int { return 7 }
+    fn bootTimeType() -> Int { return 2 }
+}
+linux {
+    fn utTypeOff() -> Usize { return 0 as Usize }
+    fn utTvOff() -> Usize { return 340 as Usize }
+    fn userProcessType() -> Int { return 7 }
+    fn bootTimeType() -> Int { return 2 }
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
+        .concat(translate("Print the current time, the length of time the system has been up,\nthe number of users on the system, and the average number of jobs\nin the run queue over the last 1, 5 and 15 minutes.\n\n"))
+        .concat(translate("      --help     display this help and exit\n"))
+        .concat(translate("      --version  output version information and exit\n"))
+        .concat(ancillaryInfo("uptime"))
+    return writeMessage(message, 1)
+}
+
+fn bitsToF64(bits: U64) -> F64 {
+    let neg = (bits >> (63 as U64)) != (0 as U64)
+    let exp = ((bits >> (52 as U64)) & (2047 as U64)) as Int
+    let frac = bits & (4503599627370495 as U64)
+    if (exp == 0 and frac == (0 as U64)) { return 0.0 }
+    let mut val = 1.0 + (frac as F64) / 4503599627370496.0
+    let mut e = exp - 1023
+    while (e > 0) {
+        val = val * 2.0
+        e = e - 1
+    }
+    while (e < 0) {
+        val = val / 2.0
+        e = e + 1
+    }
+    if (neg) { return -val }
+    return val
+}
+
+fn fmtLoad(v: F64) -> String {
+    let buf = Buffer.new(32)
+    let _ = snprintf(buf.address, 31 as Usize, "%.2f", v)
+    let mut out = Buffer.withCapacity(16)
+    let mut i = 0
+    while (i < 31 and buf.readU8(i) != (0 as U8)) {
+        out.push(buf.readU8(i))
+        i = i + 1
+    }
+    return out.toString()
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    if (argc == 2) {
+        if (process.args[1] == "--help") { return usage() }
+        if (process.args[1] == "--version") {
+            return emitVersionWithStatus("uptime", "Joseph Arceneaux, David MacKenzie, Kaveh Ghazi", 1)
+        }
+    }
+    if (argc > 2) {
+        emitExtraOperand(process.args[2].clone())
+        return 1
+    }
+
+    let now = currentTimespec().sec
+    let mut bootSec: I64 = 0 as I64
+    let mut userCount = 0
+    setutxent()
+    loop {
+        let ptr = getutxent()
+        if (ptr == (0 as Usize)) { break }
+        let utType = loadU32(ptr + utTypeOff()) as Int
+        if (utType == bootTimeType()) {
+            bootSec = loadU64(ptr + utTvOff()) as I64
+        } else if (utType == userProcessType()) {
+            userCount = userCount + 1
+        }
+    }
+    endutxent()
+
+    let nowStr = formatEpoch(now, 0 as I64, " %H:%M:%S", false)
+    let mut out = nowStr
+    if (bootSec > (0 as I64) and now >= bootSec) {
+        let up = now - bootSec
+        let days = up / (86400 as I64)
+        let rem = up % (86400 as I64)
+        let hours = rem / (3600 as I64)
+        let mins = (rem % (3600 as I64)) / (60 as I64)
+        let minPad = if (mins < (10 as I64)) { "0".concat(mins.toString()) } else { mins.toString() }
+        if (days > (0 as I64)) {
+            let dayWord = if (days == (1 as I64)) { "day" } else { "days" }
+            out = out.concat("  up ", days.toString(), " ", dayWord, " ", hours.toString(), ":", minPad)
+        } else {
+            out = out.concat("  up ", hours.toString(), ":", minPad)
+        }
+    } else {
+        out = out.concat("  up ???? days ??:??")
+    }
+    let userWord = if (userCount == 1) { "user" } else { "users" }
+    out = out.concat(",  ", userCount.toString(), " ", userWord)
+
+    let loads = Buffer.new(24)
+    let n = getloadavg(loads.address, 3)
+    if (n > 0) {
+        let l0 = bitsToF64(loads.readU64LE(0))
+        let l1 = if (n > 1) { bitsToF64(loads.readU64LE(8)) } else { 0.0 }
+        let l2 = if (n > 2) { bitsToF64(loads.readU64LE(16)) } else { 0.0 }
+        out = out.concat(",  load average: ", fmtLoad(l0), ", ", fmtLoad(l1), ", ", fmtLoad(l2))
+    }
+    out = out.concat("\n")
+    return writeMessage(out, 1)
+}

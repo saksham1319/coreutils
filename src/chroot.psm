@@ -1,0 +1,125 @@
+// GNU coreutils chroot behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn chroot(path: String borrow) -> Int
+private extern fn chdir(path: String borrow) -> Int
+private extern fn execvp(file: String borrow, argv: Usize) -> Int
+private extern fn _exit(status: Int)
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(translate("Usage: %s [OPTION] NEWROOT [COMMAND [ARG]...]\n  or:  %s OPTION\n"), prog, prog)
+        .concat(translate("Run COMMAND with root directory set to NEWROOT.\n\n"))
+        .concat(translate("      --skip-chdir      do not change working directory to '/'\n"))
+        .concat(translate("      --help            display this help and exit\n"))
+        .concat(translate("      --version         output version information and exit\n"))
+        .concat(ancillaryInfo("chroot"))
+    return writeMessage(message, 125)
+}
+
+fn makeCStr(s: String) -> Buffer {
+    let mut b = Buffer.withCapacity(s.length + 1)
+    let mut i = 0
+    while (i < s.length) {
+        b.push(s.byteAt(i) as U8)
+        i = i + 1
+    }
+    b.push(0 as U8)
+    return b
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut skipChdir = false
+
+    let mut longNames: Vec<String> = []
+    longNames.push("skip-chdir")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (arg == "--") {
+            i = i + 1
+            break
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 125
+            }
+            if (idx == -2) { return 125 }
+            if (idx == 1) { return usage() }
+            if (idx == 2) {
+                return emitVersionWithStatus("chroot", "Roland McGrath", 125)
+            }
+            if (idx == 0) { skipChdir = true }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("-") and arg.length > 1) {
+            emitInvalidOption(arg.substring(1, 1))
+            return 125
+        }
+        break
+    }
+
+    if (i >= argc) {
+        emitMissingOperand()
+        return 125
+    }
+    let newroot = process.args[i].clone()
+    i = i + 1
+
+    setErrno(0)
+    if (chroot(newroot) != 0) {
+        emitErrnoError(formatOne(translate("cannot change root directory to %s"), quoteArg(newroot)), currentErrno())
+        return 125
+    }
+    if (!skipChdir and chdir("/") != 0) {
+        emitErrnoError(translate("cannot chdir to root directory"), currentErrno())
+        return 125
+    }
+
+    let mut cmdArgs: Vec<Buffer> = []
+    let mut argvBuf: Buffer = Buffer.new(16)
+    let mut cmd = "/bin/sh"
+    if (i >= argc) {
+        let b0 = makeCStr("/bin/sh")
+        let b1 = makeCStr("-i")
+        argvBuf = Buffer.new(24)
+        argvBuf.writeU64LE(0, b0.address as U64)
+        argvBuf.writeU64LE(8, b1.address as U64)
+        argvBuf.writeU64LE(16, 0 as U64)
+        cmdArgs.push(b0)
+        cmdArgs.push(b1)
+    } else {
+        cmd = process.args[i].clone()
+        argvBuf = Buffer.new((argc - i + 1) * 8)
+        let mut ai = 0
+        while (i + ai < argc) {
+            let cb = makeCStr(process.args[i + ai].clone())
+            argvBuf.writeU64LE(ai * 8, cb.address as U64)
+            cmdArgs.push(cb)
+            ai = ai + 1
+        }
+        argvBuf.writeU64LE(ai * 8, 0 as U64)
+    }
+
+    setErrno(0)
+    let _ = execvp(cmd, argvBuf.address)
+    let err = currentErrno()
+    emitErrnoError(formatOne(translate("failed to run command %s"), quoteArg(cmd)), err)
+    if (err == 2) { return 127 }
+    return 126
+}

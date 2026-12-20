@@ -1,33 +1,6 @@
-import std.io
-import std.process
-
-extern fn chown(path: String borrow, uid: Int, gid: Int) -> Int
+// GNU coreutils chown behavior. GPL-3.0-or-later.
+import core.chown_core
 
 fn main() -> Int {
-    if (process.args.count < 3) {
-        eprintln("chown: usage: chown UID:GID FILE...")
-        return 1
-    }
-    let owner = process.args[1]
-    let separator = owner.indexOf(":")
-    if (separator < 1) {
-        eprintln("chown: expected UID:GID")
-        return 1
-    }
-    let uid = owner.substring(0, separator).parseInt()
-    let gid = owner.substring(separator + 1, owner.length - separator - 1).parseInt()
-    if (uid == none or gid == none) {
-        eprintln("chown: invalid owner")
-        return 1
-    }
-    let mut failed = 0
-    let mut i = 2
-    while (i < process.args.count) {
-        if (chown(process.args[i], expect(uid), expect(gid)) != 0) {
-            eprintln("chown: cannot change ".concat(process.args[i]))
-            failed = 1
-        }
-        i = i + 1
-    }
-    return failed
+    return runChownOrChgrp(false)
 }

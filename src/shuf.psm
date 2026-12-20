@@ -1,49 +1,602 @@
+// GNU coreutils shuf behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
 import std.core.vec
-import std.io
-import std.fs
+import std.mem
 import std.process
 import std.string
-import std.time
 
-fn main() -> Int {
-    let mut limit = -1
-    let mut fileIndex = 1
-    if (process.args.count > 2 and process.args[1].equals("-n")) {
-        let parsed = process.args[2].parseInt()
-        if (parsed == none) {
-            eprintln("shuf: invalid line count")
-            return 1
-        }
-        limit = expect(parsed)
-        fileIndex = 3
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [OPTION]... [FILE]\n  or:  %s -e [OPTION]... [ARG]...\n  or:  %s -i LO-HI [OPTION]...\n"),
+        prog, prog, prog
+    )
+        .concat(translate("Write a random permutation of the input lines to standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -e, --echo                treat each ARG as an input line\n"))
+        .concat(translate("  -i, --input-range=LO-HI   treat each number LO through HI as an input line\n"))
+        .concat(translate("  -n, --head-count=COUNT    output at most COUNT lines\n"))
+        .concat(translate("  -o, --output=FILE         write result to FILE instead of standard output\n"))
+        .concat(translate("      --random-source=FILE  get random bytes from FILE\n"))
+        .concat(translate("  -r, --repeat              output lines can be repeated\n"))
+        .concat(translate("  -z, --zero-terminated     line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("shuf"))
+    return writeMessage(message, 1)
+}
+
+fn shufMaxU64() -> U64 { return 18446744073709551615 as U64 }
+
+struct ParseU64Res {
+    ok: Bool
+    overflow: Bool
+    value: U64
+    endIdx: Int
+}
+
+fn parseU64Prefix(text: String, start: Int, stopAtDash: Bool) -> ParseU64Res {
+    let mut i = start
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9)) { i = i + 1 }
+    if (i >= text.length) { return ParseU64Res { ok: false, overflow: false, value: 0 as U64, endIdx: i } }
+    if (text.byteAt(i) == 45) { return ParseU64Res { ok: false, overflow: false, value: 0 as U64, endIdx: i } }
+    if (text.byteAt(i) == 43) { i = i + 1 }
+    if (i >= text.length or text.byteAt(i) < 48 or text.byteAt(i) > 57) {
+        return ParseU64Res { ok: false, overflow: false, value: 0 as U64, endIdx: i }
     }
-    if (process.args.count > fileIndex + 1) {
-        eprintln("shuf: usage: shuf [-n COUNT] [FILE]")
-        return 1
-    }
-    let mut input = ""
-    if (process.args.count == fileIndex + 1) {
-        if (process.args[fileIndex] == "-") { input = readAll() }
-        else { input = readFile(process.args[fileIndex]) }
-    } else { input = readAll() }
-    let mut lines: Vec<String> = input.lines()
-    if (lines.length == 0) { return 0 }
-    let mut seed = unixTime().asSeconds as I64
-    let mut i = lines.length - 1
-    while (i > 0) {
-        seed = seed * 1103515245 + 12345
-        let j = ((seed & 2147483647) % (i + 1) as I64) as Int
-        lines.swap(i, j)
-        i = i - 1
-    }
-    let mut out = StringBuilder.new()
-    i = 0
-    let mut outputCount = lines.length
-    if (limit >= 0 and limit < outputCount) { outputCount = limit }
-    while (i < outputCount) {
-        out.appendLine(lines[i])
+    let mut val: U64 = 0 as U64
+    let mut overflow = false
+    let limit = shufMaxU64()
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (stopAtDash and ch == 45) { break }
+        if (ch < 48 or ch > 57) { return ParseU64Res { ok: false, overflow: false, value: 0 as U64, endIdx: i } }
+        let d = (ch - 48) as U64
+        if (overflow or val > (limit - d) / (10 as U64)) { overflow = true }
+        else { val = val * (10 as U64) + d }
         i = i + 1
     }
-    print(out.toString())
-    return 0
+    if (overflow) { return ParseU64Res { ok: false, overflow: true, value: 0 as U64, endIdx: i } }
+    return ParseU64Res { ok: true, overflow: false, value: val, endIdx: i }
+}
+
+struct RandSrc {
+    fd: Int
+    path: String
+    buf: Buffer
+    pos: Int
+    len: Int
+    ok: Bool
+}
+
+fn randNextU64(inout rs: RandSrc) -> U64 {
+    let mut out: U64 = 0 as U64
+    let mut need = 8
+    while (need > 0) {
+        if (rs.pos >= rs.len) {
+            setErrno(0)
+            let n = read(rs.fd, rs.buf.address, 4096)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(rs.path.clone()), currentErrno())
+                rs.ok = false
+                return 0 as U64
+            }
+            if (n == (0 as I64)) {
+                emitError(formatOne(translate("%s: end of file"), quotefArg(rs.path.clone())))
+                rs.ok = false
+                return 0 as U64
+            }
+            rs.pos = 0
+            rs.len = n as Int
+        }
+        let b = rs.buf.readU8(rs.pos) as U64
+        rs.pos = rs.pos + 1
+        out = (out << 8) | b
+        need = need - 1
+    }
+    return out
+}
+
+fn randChoose(inout rs: RandSrc, choices: U64) -> U64 {
+    if (choices <= (1 as U64)) { return 0 as U64 }
+    let rem = shufMaxU64() % choices
+    let limit = shufMaxU64() - rem
+    loop {
+        let v = randNextU64(rs)
+        if (rs.ok == false) { return 0 as U64 }
+        if (v < limit) { return v % choices }
+    }
+}
+
+fn writeAllOut(fd: Int, buf: Buffer, len: Int) -> Bool {
+    let mut off = 0
+    while (off < len) {
+        setErrno(0)
+        let n = write(fd, buf.address + (off as Usize), (len - off) as Usize)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            return false
+        }
+        off = off + (n as Int)
+    }
+    return true
+}
+
+fn flushShufOut(fd: Int, inout out: Buffer, force: Bool) -> Bool {
+    if (out.length == 0) { return true }
+    if (force or out.length >= 65536) {
+        if (writeAllOut(fd, out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn appendStrShuf(inout out: Buffer, text: String) {
+    let mut i = 0
+    while (i < text.length) {
+        out.push(text.byteAt(i) as U8)
+        i = i + 1
+    }
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let args = process.args
+    let mut echo = false
+    let mut inputRange = false
+    let mut loInput: U64 = 0 as U64
+    let mut hiInput: U64 = 0 as U64
+    let mut hasHeadCount = false
+    let mut headLines: U64 = shufMaxU64()
+    let mut hasOutFile = false
+    let mut outFile = ""
+    let mut hasRandSrc = false
+    let mut randSrcPath = ""
+    let mut repeat = false
+    let mut eol: U8 = 10 as U8
+    let mut operands: Vec<String> = []
+    let mut i = 1
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("echo")
+    longOpts.push("input-range")
+    longOpts.push("head-count")
+    longOpts.push("output")
+    longOpts.push("random-source")
+    longOpts.push("repeat")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            operands.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+
+        let mut optCode = 0
+        let mut optVal = ""
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 7) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 8) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("shuf", "Paul Eggert")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                echo = true
+                i = i + 1
+                continue
+            }
+            if (matched == 5) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                repeat = true
+                i = i + 1
+                continue
+            }
+            if (matched == 6) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                eol = 0 as U8
+                i = i + 1
+                continue
+            }
+            if (hasEq) {
+                optVal = val
+            } else {
+                if (i + 1 >= args.count) {
+                    emitOptionRequiresArgLong(longOpts[matched])
+                    return 1
+                }
+                i = i + 1
+                optVal = args[i].clone()
+            }
+            if (matched == 1) { optCode = 105 }
+            else if (matched == 2) { optCode = 110 }
+            else if (matched == 3) { optCode = 111 }
+            else if (matched == 4) { optCode = 256 }
+        } else {
+            let mut j = 1
+            let mut consumed = false
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 101) {
+                    echo = true
+                    j = j + 1
+                } else if (ch == 114) {
+                    repeat = true
+                    j = j + 1
+                } else if (ch == 122) {
+                    eol = 0 as U8
+                    j = j + 1
+                } else if (ch == 105 or ch == 110 or ch == 111) {
+                    optCode = ch
+                    if (j + 1 < arg.length) {
+                        optVal = arg.substring(j + 1, arg.length - j - 1)
+                    } else {
+                        if (i + 1 >= args.count) {
+                            emitOptionRequiresArgShort(arg.substring(j, 1))
+                            return 1
+                        }
+                        i = i + 1
+                        optVal = args[i].clone()
+                    }
+                    consumed = true
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+            }
+            if (consumed == false) {
+                i = i + 1
+                continue
+            }
+        }
+
+        if (optCode == 105) {
+            if (inputRange) {
+                emitError(translate("multiple -i options specified"))
+                return 1
+            }
+            inputRange = true
+            let lo = parseU64Prefix(optVal.clone(), 0, true)
+            let mut okRange = lo.ok and lo.endIdx < optVal.length and optVal.byteAt(lo.endIdx) == 45
+            let mut over = lo.overflow
+            if (okRange) {
+                let hi = parseU64Prefix(optVal.clone(), lo.endIdx + 1, false)
+                if (hi.ok) {
+                    loInput = lo.value
+                    hiInput = hi.value
+                    if (loInput > hiInput) {
+                        if (loInput - hiInput > (1 as U64)) { okRange = false }
+                    }
+                } else {
+                    okRange = false
+                    if (hi.overflow) { over = true }
+                }
+            }
+            if (okRange == false) {
+                let msg = translate("invalid input range").concat(": ", quoteArg(optVal))
+                if (over) { emitErrnoError(msg, 84) }
+                else { emitError(msg) }
+                return 1
+            }
+        } else if (optCode == 110) {
+            let r = parseU64Prefix(optVal.clone(), 0, false)
+            if (r.ok) {
+                if (hasHeadCount == false or r.value < headLines) {
+                    headLines = r.value
+                }
+                hasHeadCount = true
+            } else if (r.overflow == false) {
+                emitError(formatOne(translate("invalid line count: %s"), quoteArg(optVal)))
+                return 1
+            }
+        } else if (optCode == 111) {
+            if (hasOutFile and outFile != optVal) {
+                emitError(translate("multiple output files specified"))
+                return 1
+            }
+            hasOutFile = true
+            outFile = optVal
+        } else if (optCode == 256) {
+            if (hasRandSrc and randSrcPath != optVal) {
+                emitError(translate("multiple random sources specified"))
+                return 1
+            }
+            hasRandSrc = true
+            randSrcPath = optVal
+        }
+        i = i + 1
+    }
+
+    if (echo and inputRange) {
+        emitError(translate("cannot combine -e and -i options"))
+        tryHelp()
+        return 1
+    }
+    if (inputRange and operands.length > 0) {
+        emitExtraOperand(operands[0].clone())
+        return 1
+    }
+    if (echo == false and inputRange == false and operands.length > 1) {
+        emitExtraOperand(operands[1].clone())
+        return 1
+    }
+
+    let mut data = Buffer.withCapacity(1024)
+    let mut starts: Vec<Int> = []
+    let mut lens: Vec<Int> = []
+    let mut nLines: U64 = 0 as U64
+    let mut emptyRange = false
+
+    if (headLines > (0 as U64)) {
+        if (echo) {
+            let mut k = 0
+            while (k < operands.length) {
+                let s = operands[k].clone()
+                starts.push(data.length)
+                appendStrShuf(data, s.clone())
+                data.push(eol)
+                lens.push(s.length + 1)
+                k = k + 1
+            }
+            nLines = operands.length as U64
+        } else if (inputRange) {
+            if (loInput > hiInput) {
+                emptyRange = true
+                nLines = 0 as U64
+            } else {
+                nLines = (hiInput - loInput) + (1 as U64)
+            }
+        } else {
+            let mut inPath = "-"
+            if (operands.length == 1) { inPath = operands[0].clone() }
+            let mut inFd = 0
+            if (inPath != "-") {
+                setErrno(0)
+                inFd = open(inPath.clone(), 0)
+                if (inFd < 0) {
+                    emitErrnoError(quotefArg(inPath), currentErrno())
+                    return 1
+                }
+            }
+            let chunk = Buffer.new(65536)
+            loop {
+                setErrno(0)
+                let n = read(inFd, chunk.address, 65536)
+                if (n < (0 as I64)) {
+                    if (currentErrno() == 4) { continue }
+                    emitErrnoError(translate("read error"), currentErrno())
+                    if (inFd != 0) { close(inFd) }
+                    return 1
+                }
+                if (n == (0 as I64)) { break }
+                data.append(chunk.slice(0, n as Int))
+            }
+            if (inFd != 0) {
+                setErrno(0)
+                if (close(inFd) != 0) {
+                    emitErrnoError(translate("read error"), currentErrno())
+                    return 1
+                }
+            }
+            if (data.length > 0 and data.readU8(data.length - 1) != eol) {
+                data.push(eol)
+            }
+            let mut p = 0
+            while (p < data.length) {
+                let st = p
+                while (p < data.length and data.readU8(p) != eol) {
+                    p = p + 1
+                }
+                p = p + 1
+                starts.push(st)
+                lens.push(p - st)
+            }
+            nLines = starts.length as U64
+        }
+    }
+
+    let mut ahead = headLines
+    if (repeat == false and nLines < ahead) { ahead = nLines }
+
+    let mut rsPath = "/dev/urandom"
+    if (hasRandSrc) { rsPath = randSrcPath.clone() }
+    setErrno(0)
+    let rsFd = open(rsPath.clone(), 0)
+    if (rsFd < 0) {
+        emitErrnoError(quotefArg(rsPath), currentErrno())
+        return 1
+    }
+    let mut rs = RandSrc {
+        fd: rsFd,
+        path: rsPath.clone(),
+        buf: Buffer.new(4096),
+        pos: 0,
+        len: 0,
+        ok: true
+    }
+
+    let mut outFd = 1
+    if (hasOutFile) {
+        setErrno(0)
+        outFd = open(outFile.clone(), 577, 438)
+        if (outFd < 0) {
+            emitErrnoError(quotefArg(outFile), currentErrno())
+            close(rsFd)
+            return 1
+        }
+    }
+
+    let mut out = Buffer.withCapacity(65536)
+    let mut status = 0
+
+    if (repeat) {
+        if (headLines > (0 as U64)) {
+            if (nLines == (0 as U64) or emptyRange) {
+                emitError(translate("no lines to repeat"))
+                status = 1
+            } else if (inputRange) {
+                let mut c: U64 = 0 as U64
+                while (c < ahead) {
+                    let pick = loInput + randChoose(rs, nLines)
+                    if (rs.ok == false) {
+                    status = 1
+                    break
+                }
+                    appendStrShuf(out, pick.toString())
+                    out.push(eol)
+                    if (flushShufOut(outFd, out, false) == false) {
+                    status = 1
+                    break
+                }
+                    c = c + (1 as U64)
+                }
+            } else {
+                let mut c: U64 = 0 as U64
+                while (c < ahead) {
+                    let idx = randChoose(rs, nLines) as Int
+                    if (rs.ok == false) {
+                    status = 1
+                    break
+                }
+                    let st = starts[idx]
+                    let len = lens[idx]
+                    let mut bi = 0
+                    while (bi < len) {
+                        out.push(data.readU8(st + bi))
+                        bi = bi + 1
+                    }
+                    if (flushShufOut(outFd, out, false) == false) {
+                    status = 1
+                    break
+                }
+                    c = c + (1 as U64)
+                }
+            }
+        }
+    } else if (ahead > (0 as U64)) {
+        // Fisher-Yates partial shuffle up to `ahead` elements.
+        if (inputRange) {
+            let count = nLines as Int
+            let mut perm: Vec<U64> = []
+            let mut k = 0
+            while (k < count) {
+                perm.push(loInput + (k as U64))
+                k = k + 1
+            }
+            let lim = ahead as Int
+            k = 0
+            while (k < lim) {
+                let j = k + (randChoose(rs, (count - k) as U64) as Int)
+                if (rs.ok == false) {
+                    status = 1
+                    break
+                }
+                let tmp = perm[k]
+                perm[k] = perm[j]
+                perm[j] = tmp
+                appendStrShuf(out, perm[k].toString())
+                out.push(eol)
+                if (flushShufOut(outFd, out, false) == false) {
+                    status = 1
+                    break
+                }
+                k = k + 1
+            }
+        } else {
+            let count = starts.length
+            let mut perm: Vec<Int> = []
+            let mut k = 0
+            while (k < count) {
+                perm.push(k)
+                k = k + 1
+            }
+            let lim = ahead as Int
+            k = 0
+            while (k < lim) {
+                let j = k + (randChoose(rs, (count - k) as U64) as Int)
+                if (rs.ok == false) {
+                    status = 1
+                    break
+                }
+                let tmp = perm[k]
+                perm[k] = perm[j]
+                perm[j] = tmp
+                let idx = perm[k]
+                let st = starts[idx]
+                let len = lens[idx]
+                let mut bi = 0
+                while (bi < len) {
+                    out.push(data.readU8(st + bi))
+                    bi = bi + 1
+                }
+                if (flushShufOut(outFd, out, false) == false) {
+                    status = 1
+                    break
+                }
+                k = k + 1
+            }
+        }
+    }
+
+    if (status == 0 and flushShufOut(outFd, out, true) == false) {
+        status = 1
+    }
+    close(rsFd)
+    if (outFd != 1) {
+        setErrno(0)
+        if (close(outFd) != 0 and status == 0) {
+            emitErrnoError(quotefArg(outFile), currentErrno())
+            status = 1
+        }
+    }
+    return status
 }

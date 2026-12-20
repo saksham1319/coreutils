@@ -1,0 +1,6 @@
+// GNU coreutils sha384sum behavior. GPL-3.0-or-later.
+import core.digest
+
+fn main() -> Int {
+    return runDigestTool(4, "sha384sum")
+}

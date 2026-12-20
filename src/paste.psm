@@ -1,34 +1,565 @@
-import std.io
-import std.fs
+// GNU coreutils paste behavior. GPL-3.0-or-later.
+import core.cli
+import core.expand_common
+import core.i18n
+import std.core.vec
+import std.mem
 import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn mbrtowc(out: Usize, bytes: Usize, length: Usize, state: Usize) -> I64
+
+fn usage() -> Int {
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
+        .concat(translate("Write lines consisting of corresponding lines from each file joined by TABs\nto standard output.\n"))
+        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
+        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
+        .concat(translate("  -d, --delimiters=LIST\n         reuse characters from LIST instead of TABs;\n         backslash escapes are supported\n"))
+        .concat(translate("  -s, --serial\n         paste one file at a time instead of in parallel; the newline of\n         every line except the last line in each file is replaced with a TAB\n"))
+        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
+        .concat(translate("      --help\n         display this help and exit\n"))
+        .concat(translate("      --version\n         output version information and exit\n"))
+        .concat(ancillaryInfo("paste"))
+    return writeMessage(message, 1)
+}
+
+struct DelimList {
+    bytes: Buffer
+    offsets: Vec<Int>
+    lengths: Vec<Int>
+    ok: Bool
+}
+
+fn collapseEscapes(raw: String) -> DelimList {
+    let mut bytes = Buffer.withCapacity(raw.length + 1)
+    let mut offsets: Vec<Int> = []
+    let mut lengths: Vec<Int> = []
+    let multi = isMultibyteLocale()
+    let mut mbState = Buffer.new(128)
+    let wide = Buffer.new(4)
+    let mut rawBuf = Buffer.withCapacity(raw.length)
+    let mut ri = 0
+    while (ri < raw.length) {
+        rawBuf.push(raw.byteAt(ri) as U8)
+        ri = ri + 1
+    }
+    let mut trailingSlash = false
+    let mut i = 0
+    while (i < rawBuf.length) {
+        let ch = rawBuf.readU8(i) as Int
+        if (ch == 92) {
+            i = i + 1
+            if (i >= rawBuf.length) {
+                trailingSlash = true
+                break
+            }
+            let esc = rawBuf.readU8(i) as Int
+            if (esc == 48) {
+                offsets.push(bytes.length)
+                lengths.push(0)
+                i = i + 1
+                continue
+            }
+            let mut mapped = -1
+            if (esc == 98) { mapped = 8 }
+            else if (esc == 102) { mapped = 12 }
+            else if (esc == 110) { mapped = 10 }
+            else if (esc == 114) { mapped = 13 }
+            else if (esc == 116) { mapped = 9 }
+            else if (esc == 118) { mapped = 11 }
+            else if (esc == 92) { mapped = 92 }
+            if (mapped >= 0) {
+                offsets.push(bytes.length)
+                lengths.push(1)
+                bytes.push(mapped as U8)
+                i = i + 1
+                continue
+            }
+        }
+        let mc = decodeMbChar(rawBuf, i, true, multi, wide, mbState)
+        offsets.push(bytes.length)
+        lengths.push(mc.len)
+        let mut k = 0
+        while (k < mc.len) {
+            bytes.push(rawBuf.readU8(i + k))
+            k = k + 1
+        }
+        i = i + mc.len
+    }
+
+    if (offsets.length == 0) {
+        offsets.push(0)
+        lengths.push(0)
+    }
+
+    return DelimList {
+        bytes: bytes,
+        offsets: offsets,
+        lengths: lengths,
+        ok: trailingSlash == false
+    }
+}
+
+struct PasteStream {
+    fd: Int
+    path: String
+    isStdin: Bool
+    closed: Bool
+    buf: Buffer
+    pos: Int
+    len: Int
+    eof: Bool
+    err: Int
+}
+
+fn nextByte(inout s: PasteStream, inout stdinState: PasteStream) -> Int {
+    if (s.isStdin) {
+        if (stdinState.pos < stdinState.len) {
+            let b = stdinState.buf.readU8(stdinState.pos) as Int
+            stdinState.pos = stdinState.pos + 1
+            return b
+        }
+        if (stdinState.eof) {
+            s.err = stdinState.err
+            return -1
+        }
+        loop {
+            setErrno(0)
+            let n = read(0, stdinState.buf.address, 65536)
+            if (n < (0 as I64)) {
+                let e = currentErrno()
+                if (e == 4) { continue }
+                stdinState.err = e
+                stdinState.eof = true
+                s.err = e
+                return -1
+            }
+            if (n == (0 as I64)) {
+                stdinState.eof = true
+                return -1
+            }
+            stdinState.pos = 1
+            stdinState.len = n as Int
+            return stdinState.buf.readU8(0) as Int
+        }
+    }
+    // Returns 0..255 byte, or -1 for EOF/error (check s.err)
+    if (s.pos < s.len) {
+        let b = s.buf.readU8(s.pos) as Int
+        s.pos = s.pos + 1
+        return b
+    }
+    if (s.eof) { return -1 }
+    loop {
+        setErrno(0)
+        let n = read(s.fd, s.buf.address, 65536)
+        if (n < (0 as I64)) {
+            let e = currentErrno()
+            if (e == 4) { continue }
+            s.err = e
+            s.eof = true
+            return -1
+        }
+        if (n == (0 as I64)) {
+            s.eof = true
+            return -1
+        }
+        s.pos = 1
+        s.len = n as Int
+        return s.buf.readU8(0) as Int
+    }
+}
+
+fn pushByte(inout out: Buffer, b: U8) -> Bool {
+    out.push(b)
+    if (out.length >= 65536) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
+}
+
+fn pushDelim(inout out: Buffer, dl: DelimList, idx: Int) -> Bool {
+    let off = dl.offsets[idx]
+    let len = dl.lengths[idx]
+    let mut k = 0
+    while (k < len) {
+        if (pushByte(out, dl.bytes.readU8(off + k)) == false) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn pasteSerial(files: Vec<String>, dl: DelimList, lineDelim: Int) -> Int {
+    let mut ok = true
+    let mut out = Buffer.withCapacity(65536)
+    let mut stdinState = PasteStream {
+        fd: 0,
+        path: "-",
+        isStdin: true,
+        closed: false,
+        buf: Buffer.new(65536),
+        pos: 0,
+        len: 0,
+        eof: false,
+        err: 0
+    }
+    let mut fi = 0
+    while (fi < files.length) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        let isStdin = path == "-"
+        let mut fd = 0
+        if (isStdin == false) {
+            setErrno(0)
+            fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                ok = false
+                continue
+            }
+        }
+        let mut st = PasteStream {
+            fd: fd,
+            path: path.clone(),
+            isStdin: isStdin,
+            closed: false,
+            buf: Buffer.new(65536),
+            pos: 0,
+            len: 0,
+            eof: false,
+            err: 0
+        }
+        let mut delimIdx = 0
+        let mut charOld = nextByte(st, stdinState)
+        if (charOld >= 0) {
+            loop {
+                let charNew = nextByte(st, stdinState)
+                if (charNew < 0) { break }
+                if (charOld == lineDelim) {
+                    if (pushDelim(out, dl, delimIdx) == false) { return 1 }
+                    delimIdx = delimIdx + 1
+                    if (delimIdx == dl.offsets.length) { delimIdx = 0 }
+                } else {
+                    if (pushByte(out, charOld as U8) == false) { return 1 }
+                }
+                charOld = charNew
+            }
+            if (pushByte(out, charOld as U8) == false) { return 1 }
+        }
+        if (charOld != lineDelim) {
+            if (pushByte(out, lineDelim as U8) == false) { return 1 }
+        }
+        if (isStdin == false) {
+            setErrno(0)
+            if (close(fd) != 0 and st.err == 0) {
+                st.err = currentErrno()
+            }
+        }
+        if (st.err != 0) {
+            emitErrnoError(quotefArg(path), st.err)
+            ok = false
+        }
+    }
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return 1
+    }
+    if (ok) { return 0 }
+    return 1
+}
+
+fn pasteParallel(files: Vec<String>, dl: DelimList, lineDelim: Int) -> Int {
+    let nfiles = files.length
+    let mut streams: Vec<PasteStream> = []
+    let mut haveReadStdin = false
+    let mut openedStdin = false
+    let mut fi = 0
+    while (fi < nfiles) {
+        let path = files[fi].clone()
+        fi = fi + 1
+        if (path == "-") {
+            haveReadStdin = true
+            streams.push(PasteStream {
+                fd: 0,
+                path: path,
+                isStdin: true,
+                closed: false,
+                buf: Buffer.new(65536),
+                pos: 0,
+                len: 0,
+                eof: false,
+                err: 0
+            })
+        } else {
+            setErrno(0)
+            let fd = open(path.clone(), 0)
+            if (fd < 0) {
+                emitErrnoError(quotefArg(path), currentErrno())
+                return 1
+            }
+            if (fd == 0) { openedStdin = true }
+            streams.push(PasteStream {
+                fd: fd,
+                path: path,
+                isStdin: false,
+                closed: false,
+                buf: Buffer.new(65536),
+                pos: 0,
+                len: 0,
+                eof: false,
+                err: 0
+            })
+        }
+    }
+    if (openedStdin and haveReadStdin) {
+        emitError(translate("standard input is closed"))
+        return 1
+    }
+
+    let mut ok = true
+    let mut filesOpen = nfiles
+    let mut out = Buffer.withCapacity(65536)
+    let mut delbuf = Buffer.withCapacity(nfiles * 4 + 1)
+    let mut stdinState = PasteStream {
+        fd: 0,
+        path: "-",
+        isStdin: true,
+        closed: false,
+        buf: Buffer.new(65536),
+        pos: 0,
+        len: 0,
+        eof: false,
+        err: 0
+    }
+
+    while (filesOpen > 0) {
+        let mut somedone = false
+        let mut delimIdx = 0
+        delbuf.clear()
+
+        let mut i = 0
+        while (i < nfiles and filesOpen > 0) {
+            let mut chr = -1
+            let mut sometodo = false
+            if (streams[i].closed == false) {
+                chr = nextByte(streams[i], stdinState)
+                if (chr >= 0 and delbuf.length > 0) {
+                    let mut dk = 0
+                    while (dk < delbuf.length) {
+                        if (pushByte(out, delbuf.readU8(dk)) == false) { return 1 }
+                        dk = dk + 1
+                    }
+                    delbuf.clear()
+                }
+                while (chr >= 0) {
+                    sometodo = true
+                    if (chr == lineDelim) { break }
+                    if (pushByte(out, chr as U8) == false) { return 1 }
+                    chr = nextByte(streams[i], stdinState)
+                }
+            }
+
+            if (sometodo == false) {
+                if (streams[i].closed == false) {
+                    let mut err = streams[i].err
+                    if (streams[i].isStdin == false) {
+                        setErrno(0)
+                        if (close(streams[i].fd) != 0 and err == 0) {
+                            err = currentErrno()
+                        }
+                    }
+                    if (err != 0) {
+                        emitErrnoError(quotefArg(streams[i].path.clone()), err)
+                        ok = false
+                    }
+                    streams[i].closed = true
+                    filesOpen = filesOpen - 1
+                }
+                if (i + 1 == nfiles) {
+                    if (somedone) {
+                        if (delbuf.length > 0) {
+                            let mut dk = 0
+                            while (dk < delbuf.length) {
+                                if (pushByte(out, delbuf.readU8(dk)) == false) { return 1 }
+                                dk = dk + 1
+                            }
+                            delbuf.clear()
+                        }
+                        if (pushByte(out, lineDelim as U8) == false) { return 1 }
+                    }
+                    i = i + 1
+                    continue
+                } else {
+                    let off = dl.offsets[delimIdx]
+                    let len = dl.lengths[delimIdx]
+                    let mut dk = 0
+                    while (dk < len) {
+                        delbuf.push(dl.bytes.readU8(off + dk))
+                        dk = dk + 1
+                    }
+                    delimIdx = delimIdx + 1
+                    if (delimIdx == dl.offsets.length) { delimIdx = 0 }
+                }
+            } else {
+                somedone = true
+                if (i + 1 != nfiles) {
+                    if (pushDelim(out, dl, delimIdx) == false) { return 1 }
+                    delimIdx = delimIdx + 1
+                    if (delimIdx == dl.offsets.length) { delimIdx = 0 }
+                } else {
+                    if (pushByte(out, lineDelim as U8) == false) { return 1 }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return 1
+    }
+    if (ok) { return 0 }
+    return 1
+}
 
 fn main() -> Int {
-    if (process.args.count < 2) {
-        print(readAll())
-        return 0
-    }
-    let mut columns: Vec<Vec<String>> = []
+    initializeLocale()
+    let args = process.args
+    let mut delimArg = "\t"
+    let mut serial = false
+    let mut lineDelim = 10
+    let mut files: Vec<String> = []
     let mut i = 1
-    while (i < process.args.count) {
-        let text = readFile(process.args[i])
-        columns.push(text.lines())
+    let mut endOpts = false
+
+    let mut longOpts: Vec<String> = []
+    longOpts.push("serial")
+    longOpts.push("delimiters")
+    longOpts.push("zero-terminated")
+    longOpts.push("help")
+    longOpts.push("version")
+
+    while (i < args.count) {
+        let arg = args[i].clone()
+        if (endOpts or arg.length == 0 or arg.byteAt(0) != 45 or arg == "-") {
+            files.push(arg)
+            i = i + 1
+            continue
+        }
+        if (arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let val = optionValuePart(arg.clone())
+            let matched = resolveLongOption(name.clone(), longOpts)
+            if (matched == -2) { return 1 }
+            if (matched == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (matched == 3) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return usage()
+            }
+            if (matched == 4) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                return emitVersion("paste", "David M. Ihnat and David MacKenzie")
+            }
+            if (matched == 0) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                serial = true
+                i = i + 1
+                continue
+            }
+            if (matched == 2) {
+                if (hasEq) {
+                    emitOptionNoArg(longOpts[matched])
+                    return 1
+                }
+                lineDelim = 0
+                i = i + 1
+                continue
+            }
+            if (matched == 1) {
+                let mut dVal = ""
+                if (hasEq) {
+                    dVal = val
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgLong(longOpts[matched])
+                        return 1
+                    }
+                    i = i + 1
+                    dVal = args[i].clone()
+                }
+                if (dVal.length == 0) { delimArg = "\\0" }
+                else { delimArg = dVal }
+                i = i + 1
+                continue
+            }
+        }
+        let mut j = 1
+        while (j < arg.length) {
+            let ch = arg.byteAt(j)
+            if (ch == 115) {
+                serial = true
+                j = j + 1
+            } else if (ch == 122) {
+                lineDelim = 0
+                j = j + 1
+            } else if (ch == 100) {
+                let mut dVal = ""
+                if (j + 1 < arg.length) {
+                    dVal = arg.substring(j + 1, arg.length - j - 1)
+                } else {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("d")
+                        return 1
+                    }
+                    i = i + 1
+                    dVal = args[i].clone()
+                }
+                if (dVal.length == 0) { delimArg = "\\0" }
+                else { delimArg = dVal }
+                break
+            } else {
+                emitInvalidOption(arg.substring(j, 1))
+                return 1
+            }
+        }
         i = i + 1
     }
-    let mut rows = 0
-    for column in columns {
-        if (column.length > rows) { rows = column.length }
+
+    if (files.length == 0) {
+        files.push("-")
     }
-    let mut row = 0
-    while (row < rows) {
-        let mut out = ""
-        let mut col = 0
-        for column in columns {
-            if (col > 0) { out = out.concat("\t") }
-            if (row < column.length) { out = out.concat(column[row]) }
-            col = col + 1
-        }
-        println(out)
-        row = row + 1
+    let dl = collapseEscapes(delimArg.clone())
+    if (dl.ok == false) {
+        emitError(formatOne(translate("delimiter list ends with an unescaped backslash: %s"), delimArg))
+        return 1
     }
-    return 0
+    if (serial) {
+        return pasteSerial(files, dl, lineDelim)
+    }
+    return pasteParallel(files, dl, lineDelim)
 }

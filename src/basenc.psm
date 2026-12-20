@@ -1,0 +1,496 @@
+// GNU coreutils basenc behavior. GPL-3.0-or-later.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
+        .concat(translate("basenc encode or decode FILE, or standard input, to standard output.\n\n"))
+        .concat(translate("      --base64          same as 'base64' program (RFC4648 section 4)\n"))
+        .concat(translate("      --base64url       file- and url-safe base64 (RFC4648 section 5)\n"))
+        .concat(translate("      --base32          same as 'base32' program (RFC4648 section 6)\n"))
+        .concat(translate("      --base32hex       extended hex alphabet base32 (RFC4648 section 7)\n"))
+        .concat(translate("      --base16          hex encoding (RFC4648 section 8)\n"))
+        .concat(translate("      --base2msbf       bit string with most significant bit (msb) first\n"))
+        .concat(translate("      --base2lsbf       bit string with least significant bit (lsb) first\n"))
+        .concat(translate("  -d, --decode          decode data\n"))
+        .concat(translate("  -i, --ignore-garbage  when decoding, ignore non-alphabet characters\n"))
+        .concat(translate("  -w, --wrap=COLS       wrap encoded lines after COLS character (default 76).\n                          Use 0 to disable line wrapping\n"))
+        .concat(translate("      --help            display this help and exit\n"))
+        .concat(translate("      --version         output version information and exit\n"))
+        .concat(ancillaryInfo("basenc"))
+    return writeMessage(message, 1)
+}
+
+fn pushWrapped(inout out: Buffer, ch: U8, wrap: Int, inout col: WrapCol) {
+    out.push(ch)
+    if (wrap > 0) {
+        col.v = col.v + 1
+        if (col.v == wrap) {
+            out.push(10 as U8)
+            col.v = 0
+        }
+    }
+}
+
+struct WrapCol {
+    v: Int
+}
+
+fn encodeBase64(data: Buffer, urlSafe: Bool, wrap: Int) -> Buffer {
+    let alpha = if (urlSafe) {
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    }
+    let mut out = Buffer.withCapacity((data.length * 4) / 3 + 16)
+    let mut col = WrapCol { v: 0 }
+    let mut i = 0
+    while (i < data.length) {
+        let b0 = data.readU8(i) as Int
+        let has1 = i + 1 < data.length
+        let has2 = i + 2 < data.length
+        let b1 = if (has1) { data.readU8(i + 1) as Int } else { 0 }
+        let b2 = if (has2) { data.readU8(i + 2) as Int } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        pushWrapped(out, alpha.byteAt((triple >> 18) & 63) as U8, wrap, col)
+        pushWrapped(out, alpha.byteAt((triple >> 12) & 63) as U8, wrap, col)
+        if (has1) { pushWrapped(out, alpha.byteAt((triple >> 6) & 63) as U8, wrap, col) }
+        else { pushWrapped(out, 61 as U8, wrap, col) }
+        if (has2) { pushWrapped(out, alpha.byteAt(triple & 63) as U8, wrap, col) }
+        else { pushWrapped(out, 61 as U8, wrap, col) }
+        i = i + 3
+    }
+    if (wrap > 0 and col.v > 0) { out.push(10 as U8) }
+    return out
+}
+
+fn b64Val(b: Int, urlSafe: Bool) -> Int {
+    if (b >= 65 and b <= 90) { return b - 65 }
+    if (b >= 97 and b <= 122) { return b - 71 }
+    if (b >= 48 and b <= 57) { return b + 4 }
+    if (urlSafe) {
+        if (b == 45) { return 62 }
+        if (b == 95) { return 63 }
+    } else {
+        if (b == 43) { return 62 }
+        if (b == 47) { return 63 }
+    }
+    return -1
+}
+
+fn decodeBase64(data: Buffer, urlSafe: Bool, ignoreGarbage: Bool, inout bad: WrapCol) -> Buffer {
+    let mut out = Buffer.withCapacity(data.length)
+    let mut q: Vec<Int> = []
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        i = i + 1
+        if (b == 10 or b == 13) { continue }
+        if (b == 61) {
+            q.push(-2)
+        } else {
+            let v = b64Val(b, urlSafe)
+            if (v < 0) {
+                if (ignoreGarbage) { continue }
+                bad.v = 1
+                return out
+            }
+            q.push(v)
+        }
+        if (q.length == 4) {
+            let v0 = q[0]
+            let v1 = q[1]
+            let v2 = q[2]
+            let v3 = q[3]
+            q = []
+            if (v0 < 0 or v1 < 0) {
+                bad.v = 1
+                return out
+            }
+            out.push(((v0 << 2) | (v1 >> 4)) as U8)
+            if (v2 >= 0) {
+                out.push((((v1 & 15) << 4) | (v2 >> 2)) as U8)
+                if (v3 >= 0) {
+                    out.push((((v2 & 3) << 6) | v3) as U8)
+                }
+            }
+        }
+    }
+    if (q.length > 0) {
+        if (q.length == 1 or q[0] < 0 or q[1] < 0) {
+            bad.v = 1
+            return out
+        }
+        out.push(((q[0] << 2) | (q[1] >> 4)) as U8)
+        if (q.length == 3 and q[2] >= 0) {
+            out.push((((q[1] & 15) << 4) | (q[2] >> 2)) as U8)
+        }
+    }
+    return out
+}
+
+fn encodeBase16(data: Buffer, wrap: Int) -> Buffer {
+    let hex = "0123456789ABCDEF"
+    let mut out = Buffer.withCapacity(data.length * 2 + 16)
+    let mut col = WrapCol { v: 0 }
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        pushWrapped(out, hex.byteAt((b >> 4) & 15) as U8, wrap, col)
+        pushWrapped(out, hex.byteAt(b & 15) as U8, wrap, col)
+        i = i + 1
+    }
+    if (wrap > 0 and col.v > 0) { out.push(10 as U8) }
+    return out
+}
+
+fn hexNibble(b: Int) -> Int {
+    if (b >= 48 and b <= 57) { return b - 48 }
+    if (b >= 65 and b <= 70) { return b - 55 }
+    return -1
+}
+
+fn decodeBase16(data: Buffer, ignoreGarbage: Bool, inout bad: WrapCol) -> Buffer {
+    let mut out = Buffer.withCapacity(data.length / 2 + 1)
+    let mut haveHi = false
+    let mut hi = 0
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        i = i + 1
+        if (b == 10 or b == 13) { continue }
+        let v = hexNibble(b)
+        if (v < 0) {
+            if (ignoreGarbage) { continue }
+            bad.v = 1
+            return out
+        }
+        if (!haveHi) {
+            hi = v
+            haveHi = true
+        } else {
+            out.push(((hi << 4) | v) as U8)
+            haveHi = false
+        }
+    }
+    if (haveHi) { bad.v = 1 }
+    return out
+}
+
+fn encodeBase2(data: Buffer, msbf: Bool, wrap: Int) -> Buffer {
+    let mut out = Buffer.withCapacity(data.length * 8 + 16)
+    let mut col = WrapCol { v: 0 }
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        let mut bit = 0
+        while (bit < 8) {
+            let shift = if (msbf) { 7 - bit } else { bit }
+            let d = (b >> shift) & 1
+            pushWrapped(out, (48 + d) as U8, wrap, col)
+            bit = bit + 1
+        }
+        i = i + 1
+    }
+    if (wrap > 0 and col.v > 0) { out.push(10 as U8) }
+    return out
+}
+
+fn decodeBase2(data: Buffer, msbf: Bool, ignoreGarbage: Bool, inout bad: WrapCol) -> Buffer {
+    let mut out = Buffer.withCapacity(data.length / 8 + 1)
+    let mut cur = 0
+    let mut cnt = 0
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        i = i + 1
+        if (b == 10 or b == 13) { continue }
+        if (b != 48 and b != 49) {
+            if (ignoreGarbage) { continue }
+            bad.v = 1
+            return out
+        }
+        let bit = b - 48
+        if (msbf) { cur = (cur << 1) | bit }
+        else { cur = cur | (bit << cnt) }
+        cnt = cnt + 1
+        if (cnt == 8) {
+            out.push(cur as U8)
+            cur = 0
+            cnt = 0
+        }
+    }
+    if (cnt != 0) { bad.v = 1 }
+    return out
+}
+
+fn encodeBase32(data: Buffer, hexAlpha: Bool, wrap: Int) -> Buffer {
+    let alpha = if (hexAlpha) { "0123456789ABCDEFGHIJKLMNOPQRSTUV" } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }
+    let mut out = Buffer.withCapacity((data.length * 8) / 5 + 16)
+    let mut col = WrapCol { v: 0 }
+    let mut i = 0
+    while (i < data.length) {
+        let mut buf: U64 = 0 as U64
+        let mut nbytes = 0
+        while (nbytes < 5 and i + nbytes < data.length) {
+            buf = (buf << (8 as U64)) | (data.readU8(i + nbytes) as U64)
+            nbytes = nbytes + 1
+        }
+        let padBytes = 5 - nbytes
+        buf = buf << ((padBytes * 8) as U64)
+        let emit = if (nbytes == 1) { 2 } else if (nbytes == 2) { 4 } else if (nbytes == 3) { 5 } else if (nbytes == 4) { 7 } else { 8 }
+        let mut k = 0
+        while (k < 8) {
+            if (k < emit) {
+                let idx = ((buf >> ((35 - k * 5) as U64)) & (31 as U64)) as Int
+                pushWrapped(out, alpha.byteAt(idx) as U8, wrap, col)
+            } else {
+                pushWrapped(out, 61 as U8, wrap, col)
+            }
+            k = k + 1
+        }
+        i = i + 5
+    }
+    if (wrap > 0 and col.v > 0) { out.push(10 as U8) }
+    return out
+}
+
+fn b32Val(b: Int, hexAlpha: Bool) -> Int {
+    if (hexAlpha) {
+        if (b >= 48 and b <= 57) { return b - 48 }
+        if (b >= 65 and b <= 86) { return b - 55 }
+        return -1
+    }
+    if (b >= 65 and b <= 90) { return b - 65 }
+    if (b >= 50 and b <= 55) { return b - 24 }
+    return -1
+}
+
+fn decodeBase32(data: Buffer, hexAlpha: Bool, ignoreGarbage: Bool, inout bad: WrapCol) -> Buffer {
+    let mut out = Buffer.withCapacity(data.length)
+    let mut q: Vec<Int> = []
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        i = i + 1
+        if (b == 10 or b == 13) { continue }
+        if (b == 61) {
+            q.push(-2)
+        } else {
+            let v = b32Val(b, hexAlpha)
+            if (v < 0) {
+                if (ignoreGarbage) { continue }
+                bad.v = 1
+                return out
+            }
+            q.push(v)
+        }
+        if (q.length == 8) {
+            let mut bits: U64 = 0 as U64
+            let mut valid = 0
+            let mut k = 0
+            while (k < 8) {
+                if (q[k] >= 0) {
+                    bits = (bits << (5 as U64)) | (q[k] as U64)
+                    valid = valid + 1
+                } else {
+                    bits = bits << (5 as U64)
+                }
+                k = k + 1
+            }
+            q = []
+            let nbytes = (valid * 5) / 8
+            let mut bi = 0
+            while (bi < nbytes) {
+                let byteVal = ((bits >> ((32 - bi * 8) as U64)) & (255 as U64)) as U8
+                out.push(byteVal)
+                bi = bi + 1
+            }
+        }
+    }
+    return out
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut mode = 0 // 1=b64, 2=b64url, 3=b32, 4=b32hex, 5=b16, 6=b2msbf, 7=b2lsbf
+    let mut decode = false
+    let mut ignoreGarbage = false
+    let mut wrap = 76
+
+    let mut longNames: Vec<String> = []
+    longNames.push("base64")
+    longNames.push("base64url")
+    longNames.push("base32")
+    longNames.push("base32hex")
+    longNames.push("base16")
+    longNames.push("base2msbf")
+    longNames.push("base2lsbf")
+    longNames.push("decode")
+    longNames.push("ignore-garbage")
+    longNames.push("wrap")
+    longNames.push("help")
+    longNames.push("version")
+
+    let mut files: Vec<String> = []
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg)
+            let hasEq = hasOptionEquals(arg)
+            let eqVal = optionValuePart(arg)
+            let idx = resolveLongOption(name, longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 10) { return usage() }
+            if (idx == 11) {
+                return emitVersionWithStatus("basenc", "Simon Josefsson, Assaf Gordon", 1)
+            }
+            if (idx >= 0 and idx <= 6) { mode = idx + 1 }
+            else if (idx == 7) { decode = true }
+            else if (idx == 8) { ignoreGarbage = true }
+            else if (idx == 9) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                let p = val.parseInt()
+                if (p == none or expect(p) < 0) {
+                    emitError(formatOne(translate("invalid wrap size: %s"), quoteArg(val)))
+                    return 1
+                }
+                wrap = expect(p)
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 100) { decode = true }
+                else if (ch == 105) { ignoreGarbage = true }
+                else if (ch == 119) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort("w")
+                        return 1
+                    }
+                    let p = val.parseInt()
+                    if (p == none or expect(p) < 0) {
+                        emitError(formatOne(translate("invalid wrap size: %s"), quoteArg(val)))
+                        return 1
+                    }
+                    wrap = expect(p)
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        files.push(arg)
+        i = i + 1
+    }
+
+    if (mode == 0) {
+        emitError(translate("missing encoding type"))
+        tryHelp()
+        return 1
+    }
+    if (files.length > 1) {
+        emitExtraOperand(files[1].clone())
+        return 1
+    }
+    let inName = if (files.length == 1) { files[0].clone() } else { "-" }
+    let mut fd = 0
+    if (inName != "-") {
+        setErrno(0)
+        fd = open(inName, 0, 0)
+        if (fd < 0) {
+            emitErrnoError(inName, currentErrno())
+            return 1
+        }
+    }
+    let mut data = Buffer.withCapacity(4096)
+    let chunk = Buffer.new(8192)
+    loop {
+        let n = read(fd, chunk.address, 8192 as Usize)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(inName, currentErrno())
+            if (inName != "-") { let _ = close(fd) }
+            return 1
+        }
+        if (n == (0 as I64)) { break }
+        let mut k = 0
+        while (k < (n as Int)) {
+            data.push(chunk.readU8(k))
+            k = k + 1
+        }
+    }
+    if (inName != "-") { let _ = close(fd) }
+
+    let mut bad = WrapCol { v: 0 }
+    let out = if (!decode) {
+        if (mode == 1) { encodeBase64(data, false, wrap) }
+        else if (mode == 2) { encodeBase64(data, true, wrap) }
+        else if (mode == 3) { encodeBase32(data, false, wrap) }
+        else if (mode == 4) { encodeBase32(data, true, wrap) }
+        else if (mode == 5) { encodeBase16(data, wrap) }
+        else if (mode == 6) { encodeBase2(data, true, wrap) }
+        else { encodeBase2(data, false, wrap) }
+    } else {
+        if (mode == 1) { decodeBase64(data, false, ignoreGarbage, bad) }
+        else if (mode == 2) { decodeBase64(data, true, ignoreGarbage, bad) }
+        else if (mode == 3) { decodeBase32(data, false, ignoreGarbage, bad) }
+        else if (mode == 4) { decodeBase32(data, true, ignoreGarbage, bad) }
+        else if (mode == 5) { decodeBase16(data, ignoreGarbage, bad) }
+        else if (mode == 6) { decodeBase2(data, true, ignoreGarbage, bad) }
+        else { decodeBase2(data, false, ignoreGarbage, bad) }
+    }
+
+    if (out.length > 0 and !writeStdoutBytes(out, out.length)) {
+        return reportWriteError(1)
+    }
+    if (bad.v != 0) {
+        emitError(translate("invalid input"))
+        return 1
+    }
+    return 0
+}

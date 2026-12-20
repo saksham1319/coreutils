@@ -1,0 +1,320 @@
+// Shared POSIX time, timespec, and date parsing helpers. GPL-3.0-or-later.
+import std.mem
+import std.string
+import std.sys
+
+private extern fn time(tloc: Usize) -> I64
+private extern fn localtime(timer: Usize) -> Usize
+private extern fn gmtime(timer: Usize) -> Usize
+private extern fn mktime(tm: Usize) -> I64
+private extern fn timegm(tm: Usize) -> I64
+private extern fn strftime(buf: Usize, maxsize: Usize, fmt: String borrow, tm: Usize) -> Usize
+private extern fn clock_gettime(clkId: Int, ts: Usize) -> Int
+
+public struct TimeSpec {
+    public ok: Bool
+    public sec: I64
+    public nsec: I64
+}
+
+macos {
+    public fn atFdcwd() -> Int { return -2 }
+    public fn atSymlinkNofollow() -> Int { return 32 }
+    public fn utimeNow() -> I64 { return -1 as I64 }
+    public fn utimeOmit() -> I64 { return -2 as I64 }
+}
+linux {
+    public fn atFdcwd() -> Int { return -100 }
+    public fn atSymlinkNofollow() -> Int { return 256 }
+    public fn utimeNow() -> I64 { return 1073741823 as I64 }
+    public fn utimeOmit() -> I64 { return 1073741822 as I64 }
+}
+
+public fn currentTimespec() -> TimeSpec {
+    let buf = Buffer.new(16)
+    if (clock_gettime(0, buf.address) == 0) {
+        return TimeSpec { ok: true, sec: buf.readI64LE(0), nsec: buf.readI64LE(8) }
+    }
+    return TimeSpec { ok: true, sec: time(0 as Usize), nsec: 0 as I64 }
+}
+
+fn isDig(b: Int) -> Bool { return b >= 48 and b <= 57 }
+
+fn parseTwo(s: String, pos: Int) -> Int {
+    if (pos + 2 > s.length) { return -1 }
+    let a = s.byteAt(pos)
+    let b = s.byteAt(pos + 1)
+    if (!isDig(a) or !isDig(b)) { return -1 }
+    return (a - 48) * 10 + (b - 48)
+}
+
+fn parseFour(s: String, pos: Int) -> Int {
+    let hi = parseTwo(s, pos)
+    let lo = parseTwo(s, pos + 2)
+    if (hi < 0 or lo < 0) { return -1 }
+    return hi * 100 + lo
+}
+
+fn writeTm(inout buf: Buffer, sec: Int, min: Int, hour: Int, mday: Int, mon: Int, year: Int, isdst: Int) {
+    buf.writeI32LE(0, sec)
+    buf.writeI32LE(4, min)
+    buf.writeI32LE(8, hour)
+    buf.writeI32LE(12, mday)
+    buf.writeI32LE(16, mon)
+    buf.writeI32LE(20, year)
+    buf.writeI32LE(32, isdst)
+}
+
+fn parseSignedI64(s: String) -> I64? {
+    if (s.length == 0) { return none }
+    let mut i = 0
+    let mut neg = false
+    if (s.byteAt(0) == 45) {
+        neg = true
+        i = 1
+    } else if (s.byteAt(0) == 43) { i = 1 }
+    if (i >= s.length) { return none }
+    let mut val: I64 = 0 as I64
+    let maxV: I64 = 9223372036854775807 as I64
+    while (i < s.length) {
+        let ch = s.byteAt(i)
+        if (!isDig(ch)) { return none }
+        let d = (ch - 48) as I64
+        if (val > (maxV - d) / (10 as I64)) { return none }
+        val = val * (10 as I64) + d
+        i = i + 1
+    }
+    if (neg) { return -val }
+    return val
+}
+
+// Parse POSIX touch -t [[CC]YY]MMDDhhmm[.ss]
+public fn parsePosixTime(spec: String) -> TimeSpec {
+    let mut mainPart = spec
+    let mut sec = 0
+    let dot = spec.indexOf(".")
+    if (dot >= 0) {
+        let secStr = spec.substring(dot + 1, spec.length - dot - 1)
+        if (secStr.length != 2) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        sec = parseTwo(secStr, 0)
+        if (sec < 0 or sec > 60) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        mainPart = spec.substring(0, dot)
+    }
+    let len = mainPart.length
+    if (len != 8 and len != 10 and len != 12) {
+        return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+    }
+    let mut year = 0
+    let mut off = 0
+    if (len == 12) {
+        year = parseFour(mainPart, 0)
+        if (year < 0) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        off = 4
+    } else if (len == 10) {
+        let yy = parseTwo(mainPart, 0)
+        if (yy < 0) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        if (yy <= 68) { year = 2000 + yy } else { year = 1900 + yy }
+        off = 2
+    } else {
+        let mut nowBuf = Buffer.new(8)
+        nowBuf.writeI64LE(0, time(0 as Usize))
+        let tmPtr = localtime(nowBuf.address)
+        if (tmPtr == (0 as Usize)) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        year = (loadU32(tmPtr + (20 as Usize)) as Int) + 1900
+        off = 0
+    }
+    let mon = parseTwo(mainPart, off)
+    let mday = parseTwo(mainPart, off + 2)
+    let hour = parseTwo(mainPart, off + 4)
+    let min = parseTwo(mainPart, off + 6)
+    if (mon < 1 or mon > 12 or mday < 1 or mday > 31 or hour < 0 or hour > 23 or min < 0 or min > 59) {
+        return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+    }
+    let mut tm = Buffer.new(64)
+    writeTm(tm, sec, min, hour, mday, mon - 1, year - 1900, -1)
+    let epoch = mktime(tm.address)
+    if (epoch == (-1 as I64)) {
+        // Double check valid 1969-12-31 23:59:59 UTC
+        if (year < 1969 or year > 1970) {
+            return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+        }
+    }
+    return TimeSpec { ok: true, sec: epoch, nsec: 0 as I64 }
+}
+
+// Parse basic ISO-8601, @EPOCH, now, today, yesterday, tomorrow relative to `base`.
+public fn parseDateBasic(raw: String, base: TimeSpec) -> TimeSpec {
+    let s = raw.trim()
+    if (s.length == 0) {
+        return TimeSpec { ok: true, sec: base.sec, nsec: base.nsec }
+    }
+    if (s == "now") {
+        return base
+    }
+    if (s == "today") {
+        return base
+    }
+    if (s == "yesterday") {
+        return TimeSpec { ok: true, sec: base.sec - (86400 as I64), nsec: base.nsec }
+    }
+    if (s == "tomorrow") {
+        return TimeSpec { ok: true, sec: base.sec + (86400 as I64), nsec: base.nsec }
+    }
+    if (s.byteAt(0) == 64) { // @EPOCH[.ns]
+        let rest = s.substring(1, s.length - 1)
+        let dot = rest.indexOf(".")
+        if (dot < 0) {
+            let v = parseSignedI64(rest)
+            if let sec = v {
+                return TimeSpec { ok: true, sec: sec, nsec: 0 as I64 }
+            }
+            return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+        }
+        let secPart = rest.substring(0, dot)
+        let fracPart = rest.substring(dot + 1, rest.length - dot - 1)
+        let v = parseSignedI64(secPart)
+        if (v == none) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+        let mut nsec: I64 = 0 as I64
+        let mut scale: I64 = 100000000 as I64
+        let mut k = 0
+        while (k < fracPart.length) {
+            let ch = fracPart.byteAt(k)
+            if (!isDig(ch)) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+            if (scale > (0 as I64)) {
+                nsec = nsec + ((ch - 48) as I64) * scale
+                scale = scale / (10 as I64)
+            }
+            k = k + 1
+        }
+        let secVal = expect(v)
+        if (secPart.byteAt(0) == 45 and nsec > (0 as I64)) {
+            return TimeSpec { ok: true, sec: secVal - (1 as I64), nsec: (1000000000 as I64) - nsec }
+        }
+        return TimeSpec { ok: true, sec: secVal, nsec: nsec }
+    }
+    // ISO date YYYY-MM-DD[ T][HH:MM[:SS[.ns]]][Z|±HH[:]MM]
+    if (s.length >= 10 and s.byteAt(4) == 45 and s.byteAt(7) == 45) {
+        let year = parseFour(s, 0)
+        let mon = parseTwo(s, 5)
+        let mday = parseTwo(s, 8)
+        if (year < 0 or mon < 1 or mon > 12 or mday < 1 or mday > 31) {
+            return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+        }
+        let mut pos = 10
+        let mut hour = 0
+        let mut min = 0
+        let mut sec = 0
+        let mut nsec: I64 = 0 as I64
+        let mut isUtc = false
+        let mut tzOff: I64 = 0 as I64
+        let mut hasTz = false
+        if (pos < s.length and (s.byteAt(pos) == 32 or s.byteAt(pos) == 84 or s.byteAt(pos) == 116)) {
+            pos = pos + 1
+            hour = parseTwo(s, pos)
+            if (hour < 0 or hour > 23 or pos + 2 >= s.length or s.byteAt(pos + 2) != 58) {
+                return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+            }
+            pos = pos + 3
+            min = parseTwo(s, pos)
+            if (min < 0 or min > 59) {
+                return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+            }
+            pos = pos + 2
+            if (pos < s.length and s.byteAt(pos) == 58) {
+                pos = pos + 1
+                sec = parseTwo(s, pos)
+                if (sec < 0 or sec > 60) {
+                    return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+                }
+                pos = pos + 2
+                if (pos < s.length and s.byteAt(pos) == 46) {
+                    pos = pos + 1
+                    let mut scale: I64 = 100000000 as I64
+                    while (pos < s.length and isDig(s.byteAt(pos))) {
+                        if (scale > (0 as I64)) {
+                            nsec = nsec + ((s.byteAt(pos) - 48) as I64) * scale
+                            scale = scale / (10 as I64)
+                        }
+                        pos = pos + 1
+                    }
+                }
+            }
+        }
+        while (pos < s.length and s.byteAt(pos) == 32) { pos = pos + 1 }
+        if (pos < s.length) {
+            let tc = s.byteAt(pos)
+            if (tc == 90 or tc == 122) {
+                isUtc = true
+                hasTz = true
+                pos = pos + 1
+            } else if (tc == 43 or tc == 45) {
+                let sign: I64 = if (tc == 45) { -1 as I64 } else { 1 as I64 }
+                pos = pos + 1
+                let tzh = parseTwo(s, pos)
+                if (tzh < 0 or tzh > 23) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+                pos = pos + 2
+                let mut tzm = 0
+                if (pos < s.length and s.byteAt(pos) == 58) { pos = pos + 1 }
+                if (pos + 2 <= s.length and isDig(s.byteAt(pos))) {
+                    tzm = parseTwo(s, pos)
+                    if (tzm < 0 or tzm > 59) { return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 } }
+                    pos = pos + 2
+                }
+                tzOff = sign * ((tzh * 3600 + tzm * 60) as I64)
+                hasTz = true
+            }
+        }
+        if (pos != s.length) {
+            return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+        }
+        let mut tm = Buffer.new(64)
+        if (hasTz) {
+            writeTm(tm, sec, min, hour, mday, mon - 1, year - 1900, 0)
+            let ep = timegm(tm.address)
+            if (isUtc) { return TimeSpec { ok: true, sec: ep, nsec: nsec } }
+            return TimeSpec { ok: true, sec: ep - tzOff, nsec: nsec }
+        }
+        writeTm(tm, sec, min, hour, mday, mon - 1, year - 1900, -1)
+        let ep = mktime(tm.address)
+        return TimeSpec { ok: true, sec: ep, nsec: nsec }
+    }
+    return TimeSpec { ok: false, sec: 0 as I64, nsec: 0 as I64 }
+}
+
+// Format epoch seconds using libc strftime with optional UTC flag.
+public fn formatEpoch(sec: I64, nsec: I64, fmt: String, useUtc: Bool) -> String {
+    let mut tBuf = Buffer.new(8)
+    tBuf.writeI64LE(0, sec)
+    let tmPtr = if (useUtc) { gmtime(tBuf.address) } else { localtime(tBuf.address) }
+    if (tmPtr == (0 as Usize)) { return sec.toString() }
+    // Handle %N nanosecond expansion before calling strftime.
+    let mut expanded = Buffer.withCapacity(fmt.length + 16)
+    let mut i = 0
+    while (i < fmt.length) {
+        if (fmt.byteAt(i) == 37 and i + 1 < fmt.length and fmt.byteAt(i + 1) == 78) {
+            let ns = nsec.toString()
+            let mut pad = 9 - ns.length
+            while (pad > 0) {
+                expanded.push(48 as U8)
+                pad = pad - 1
+            }
+            let mut k = 0
+            while (k < ns.length) {
+                expanded.push(ns.byteAt(k) as U8)
+                k = k + 1
+            }
+            i = i + 2
+        } else if (fmt.byteAt(i) == 37 and i + 1 < fmt.length and fmt.byteAt(i + 1) == 37) {
+            expanded.push(37 as U8)
+            expanded.push(37 as U8)
+            i = i + 2
+        } else {
+            expanded.push(fmt.byteAt(i) as U8)
+            i = i + 1
+        }
+    }
+    let out = Buffer.new(256)
+    let n = strftime(out.address, 255 as Usize, expanded.toString(), tmPtr)
+    if (n == (0 as Usize)) { return "" }
+    return out.toString()
+}
