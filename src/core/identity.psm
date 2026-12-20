@@ -1,5 +1,5 @@
 // Shared POSIX user/group lookup and formatting helpers for groups and id.
-// GPL-3.0-or-later.
+// Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

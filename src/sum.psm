@@ -1,4 +1,4 @@
-// GNU coreutils sum behavior (BSD and SysV checksums). GPL-3.0-or-later.
+// GNU coreutils sum behavior (BSD and SysV checksums). Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

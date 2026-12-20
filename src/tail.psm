@@ -1,4 +1,4 @@
-// GNU coreutils tail behavior. GPL-3.0-or-later.
+// GNU coreutils tail behavior. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n

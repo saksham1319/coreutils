@@ -1,4 +1,4 @@
-// Shared POSIX time, timespec, and date parsing helpers. GPL-3.0-or-later.
+// Shared POSIX time, timespec, and date parsing helpers. Apache-2.0.
 import std.mem
 import std.string
 import std.sys

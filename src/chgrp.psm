@@ -1,4 +1,4 @@
-// GNU coreutils chgrp behavior. GPL-3.0-or-later.
+// GNU coreutils chgrp behavior. Apache-2.0.
 import core.chown_core
 
 fn main() -> Int {

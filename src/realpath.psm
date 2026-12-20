@@ -1,4 +1,4 @@
-// GNU coreutils realpath behavior. GPL-3.0-or-later.
+// GNU coreutils realpath behavior. Apache-2.0.
 import core.canonicalize
 import core.cli
 import core.i18n

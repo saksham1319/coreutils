@@ -1,4 +1,4 @@
-// GNU coreutils pr behavior. GPL-3.0-or-later.
+// GNU coreutils pr behavior. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n

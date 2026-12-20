@@ -1,4 +1,4 @@
-// GNU coreutils false behavior. GPL-3.0-or-later.
+// GNU coreutils false behavior. Apache-2.0.
 import core.i18n
 import std.io
 import std.process

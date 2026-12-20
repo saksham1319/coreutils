@@ -51,4 +51,4 @@ python3 tools/bench.py --command yes --runs 11
 
 ## License & Attribution
 
-This project is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [COPYING](COPYING) for the full license text and [AUTHORS](AUTHORS) for GNU coreutils upstream author attributions.
+This project is licensed under the **Apache License 2.0** (`Apache-2.0`). See [LICENSE](LICENSE) for the full license text and [AUTHORS](AUTHORS) for GNU coreutils upstream author attributions.

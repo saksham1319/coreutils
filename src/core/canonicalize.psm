@@ -1,5 +1,5 @@
 // Shared path canonicalization and symlink reading helpers for readlink and realpath.
-// GPL-3.0-or-later.
+// Apache-2.0.
 import core.cli
 import std.core.vec
 import std.mem

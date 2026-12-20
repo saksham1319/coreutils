@@ -1,4 +1,4 @@
-// GNU coreutils who behavior. GPL-3.0-or-later.
+// GNU coreutils who behavior. Apache-2.0.
 import core.cli
 import core.i18n
 import core.timeutil

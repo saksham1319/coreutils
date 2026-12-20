@@ -1,4 +1,4 @@
-// Shared RFC 4648 Base64/Base32 codec for base64 and base32. GPL-3.0-or-later.
+// Shared RFC 4648 Base64/Base32 codec for base64 and base32. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

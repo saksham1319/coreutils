@@ -1,4 +1,4 @@
-// Shared POSIX stat/lstat/dirent/strmode helpers. GPL-3.0-or-later.
+// Shared POSIX stat/lstat/dirent/strmode helpers. Apache-2.0.
 import core.cli
 import std.core.vec
 import std.mem

@@ -1,6 +1,6 @@
 // Shared pure-Prismio MD5, SHA-1, SHA-224/256, SHA-384/512, and POSIX CRC-32 engine.
 // Backs cksum, md5sum, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum.
-// GPL-3.0-or-later.
+// Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

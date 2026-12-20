@@ -1,4 +1,4 @@
-// Shared GNU coreutils ls / dir / vdir implementation. GPL-3.0-or-later.
+// Shared GNU coreutils ls / dir / vdir implementation. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n

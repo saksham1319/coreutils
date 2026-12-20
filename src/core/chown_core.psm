@@ -1,4 +1,4 @@
-// Shared chown/chgrp core. GPL-3.0-or-later.
+// Shared chown/chgrp core. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n

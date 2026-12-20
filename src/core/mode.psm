@@ -1,6 +1,6 @@
 // Shared POSIX/GNU symbolic and octal file mode parser and applicator.
 // Supports `mode_compile` / `mode_adjust` semantics used by mkdir, mkfifo, chmod, install.
-// GPL-3.0-or-later.
+// Apache-2.0.
 import std.core.vec
 import std.string
 

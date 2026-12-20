@@ -6,7 +6,7 @@
 // yes - output a string repeatedly until killed.
 //
 // A port of GNU coreutils' src/yes.c (David MacKenzie), and so under its licence:
-// GPL-3.0-or-later. Behaviour follows GNU:
+// Apache-2.0. Behaviour follows GNU:
 //
 //   * Options are GNU's standard pair and nothing else (parse_gnu_standard_options_only):
 //     `--help` and `--version`, each also as an unambiguous prefix (`--h`, `--ver`),

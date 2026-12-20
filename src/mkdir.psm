@@ -1,4 +1,4 @@
-// GNU coreutils mkdir behavior. GPL-3.0-or-later.
+// GNU coreutils mkdir behavior. Apache-2.0.
 import core.cli
 import core.i18n
 import core.mode

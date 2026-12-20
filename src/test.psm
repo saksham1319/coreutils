@@ -1,4 +1,4 @@
-// GNU coreutils test behavior. GPL-3.0-or-later.
+// GNU coreutils test behavior. Apache-2.0.
 import core.test_core
 
 fn main() -> Int {

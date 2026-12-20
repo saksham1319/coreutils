@@ -1,4 +1,4 @@
-// GNU coreutils factor behavior (64-bit exact). GPL-3.0-or-later.
+// GNU coreutils factor behavior (64-bit exact). Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

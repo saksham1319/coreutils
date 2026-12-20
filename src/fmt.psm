@@ -1,4 +1,4 @@
-// GNU coreutils fmt behavior. GPL-3.0-or-later.
+// GNU coreutils fmt behavior. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

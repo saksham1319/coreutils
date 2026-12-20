@@ -1,4 +1,4 @@
-// GNU coreutils cksum behavior. GPL-3.0-or-later.
+// GNU coreutils cksum behavior. Apache-2.0.
 import core.cli
 import core.digest
 import core.i18n

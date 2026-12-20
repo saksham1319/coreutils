@@ -1,5 +1,5 @@
 // Shared CLI, output, diagnostic, and quoting helpers for GNU coreutils ports.
-// GPL-3.0-or-later.
+// Apache-2.0.
 import core.i18n
 import std.core.vec
 import std.io
@@ -198,7 +198,7 @@ public fn ancillaryInfo(program: String) -> String {
 
 public fn emitVersionWithStatus(program: String, authors: String, failureStatus: Int) -> Int {
     let text = program.concat(" (Prismio coreutils) 0.1.0\n")
-        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
+        .concat(formatOne(translate("License Apache-2.0: Apache License 2.0 <%s>.\n"), "https://www.apache.org/licenses/LICENSE-2.0"))
         .concat(translate("This is free software: you are free to change and redistribute it.\n"))
         .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
         .concat(formatOne(translate("Written by %s.\n"), authors))

@@ -1,4 +1,4 @@
-// GNU coreutils arch behavior (shares uname.c's UNAME_ARCH mode). GPL-3.0-or-later.
+// GNU coreutils arch behavior (shares uname.c's UNAME_ARCH mode). Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

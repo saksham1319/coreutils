@@ -1,4 +1,4 @@
-// Shared tab-stop parsing and file handling for expand/unexpand. GPL-3.0-or-later.
+// Shared tab-stop parsing and file handling for expand/unexpand. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec

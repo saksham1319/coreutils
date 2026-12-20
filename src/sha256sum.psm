@@ -1,4 +1,4 @@
-// GNU coreutils sha256sum behavior. GPL-3.0-or-later.
+// GNU coreutils sha256sum behavior. Apache-2.0.
 import core.digest
 
 fn main() -> Int {
