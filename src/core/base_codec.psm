@@ -74,10 +74,22 @@ fn emitWrapByte(inout out: Buffer, b: U8, wrapCol: I64, inout ws: WrapState) -> 
     return true
 }
 
+fn b64AlphabetTable() -> Buffer {
+    let mut t = Buffer.new(64)
+    let mut i = 0
+    while (i < 64) {
+        t.writeU8(i, b64AlphabetByte(i))
+        i = i + 1
+    }
+    return t
+}
+
 fn encodeBase64Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
+    let lut = b64AlphabetTable()
     let input = Buffer.new(30720)
     let mut carry = Buffer.withCapacity(32768)
-    let mut out = Buffer.withCapacity(65536)
+    let mut out = Buffer.new(65536)
+    let mut outLen = 0
     let mut ws = WrapState { col: 0 as I64 }
     let mut eof = false
 
@@ -98,43 +110,92 @@ fn encodeBase64Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
         }
 
         let mut pos = 0
-        while (pos + 3 <= carry.length) {
+        let clen = carry.length
+        while (pos + 3 <= clen) {
+            if (outLen >= 65520) {
+                if (writeStdoutBytes(out, outLen) == false) {
+                    reportWriteError(1)
+                    return false
+                }
+                outLen = 0
+            }
             let b0 = carry.readU8(pos) as Int
             let b1 = carry.readU8(pos + 1) as Int
             let b2 = carry.readU8(pos + 2) as Int
-            let triple = (b0 * 65536) + (b1 * 256) + b2
-            if (emitWrapByte(out, b64AlphabetByte((triple / 262144) % 64), wrapCol, ws) == false) { return false }
-            if (emitWrapByte(out, b64AlphabetByte((triple / 4096) % 64), wrapCol, ws) == false) { return false }
-            if (emitWrapByte(out, b64AlphabetByte((triple / 64) % 64), wrapCol, ws) == false) { return false }
-            if (emitWrapByte(out, b64AlphabetByte(triple % 64), wrapCol, ws) == false) { return false }
+            let c0 = lut.readU8(b0 >> 2)
+            let c1 = lut.readU8(((b0 & 3) << 4) | (b1 >> 4))
+            let c2 = lut.readU8(((b1 & 15) << 2) | (b2 >> 6))
+            let c3 = lut.readU8(b2 & 63)
+            if (wrapCol <= (0 as I64) or ws.col + (4 as I64) < wrapCol) {
+                out.writeU8(outLen, c0)
+                out.writeU8(outLen + 1, c1)
+                out.writeU8(outLen + 2, c2)
+                out.writeU8(outLen + 3, c3)
+                outLen = outLen + 4
+                if (wrapCol > (0 as I64)) { ws.col = ws.col + (4 as I64) }
+            } else {
+                let mut k = 0
+                while (k < 4) {
+                    let ch = if (k == 0) { c0 } else if (k == 1) { c1 } else if (k == 2) { c2 } else { c3 }
+                    out.writeU8(outLen, ch)
+                    outLen = outLen + 1
+                    ws.col = ws.col + (1 as I64)
+                    if (ws.col == wrapCol) {
+                        out.writeU8(outLen, 10 as U8)
+                        outLen = outLen + 1
+                        ws.col = 0 as I64
+                    }
+                    k = k + 1
+                }
+            }
             pos = pos + 3
         }
 
         if (eof) {
-            let rem = carry.length - pos
-            if (rem == 1) {
+            if (outLen >= 65520) {
+                if (writeStdoutBytes(out, outLen) == false) {
+                    reportWriteError(1)
+                    return false
+                }
+                outLen = 0
+            }
+            let rem = clen - pos
+            if (rem == 1 or rem == 2) {
                 let b0 = carry.readU8(pos) as Int
-                if (emitWrapByte(out, b64AlphabetByte(b0 / 4), wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, b64AlphabetByte((b0 % 4) * 16), wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
-            } else if (rem == 2) {
-                let b0 = carry.readU8(pos) as Int
-                let b1 = carry.readU8(pos + 1) as Int
-                let pair = (b0 * 256) + b1
-                if (emitWrapByte(out, b64AlphabetByte(pair / 1024), wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, b64AlphabetByte((pair / 16) % 64), wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, b64AlphabetByte((pair % 16) * 4), wrapCol, ws) == false) { return false }
-                if (emitWrapByte(out, 61 as U8, wrapCol, ws) == false) { return false }
+                let mut c0 = lut.readU8(b0 >> 2)
+                let mut c1 = lut.readU8((b0 & 3) << 4)
+                let mut c2 = 61 as U8
+                let c3 = 61 as U8
+                if (rem == 2) {
+                    let b1 = carry.readU8(pos + 1) as Int
+                    c1 = lut.readU8(((b0 & 3) << 4) | (b1 >> 4))
+                    c2 = lut.readU8((b1 & 15) << 2)
+                }
+                let mut k = 0
+                while (k < 4) {
+                    let ch = if (k == 0) { c0 } else if (k == 1) { c1 } else if (k == 2) { c2 } else { c3 }
+                    out.writeU8(outLen, ch)
+                    outLen = outLen + 1
+                    if (wrapCol > (0 as I64)) {
+                        ws.col = ws.col + (1 as I64)
+                        if (ws.col == wrapCol) {
+                            out.writeU8(outLen, 10 as U8)
+                            outLen = outLen + 1
+                            ws.col = 0 as I64
+                        }
+                    }
+                    k = k + 1
+                }
             }
             if (wrapCol > (0 as I64) and ws.col > (0 as I64)) {
-                out.push(10 as U8)
+                out.writeU8(outLen, 10 as U8)
+                outLen = outLen + 1
             }
             break
         }
 
         if (pos > 0) {
-            let left = carry.length - pos
+            let left = clen - pos
             if (left > 0) {
                 let tail = carry.slice(pos, left)
                 carry.clear()
@@ -145,7 +206,7 @@ fn encodeBase64Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
         }
     }
 
-    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+    if (outLen > 0 and writeStdoutBytes(out, outLen) == false) {
         reportWriteError(1)
         return false
     }

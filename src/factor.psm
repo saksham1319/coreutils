@@ -41,10 +41,13 @@ fn parseU64Factor(text: String) -> U64? {
     return val
 }
 
-// Overflow-safe (a * b) % m for 64-bit unsigned integers via binary multiplication.
+// Overflow-safe (a * b) % m for 64-bit unsigned integers.
 fn mulMod(aInit: U64, bInit: U64, m: U64) -> U64 {
     let mut a = aInit % m
     let mut b = bInit
+    if (m <= (4294967295 as U64)) {
+        return (a * (b % m)) % m
+    }
     let mut res: U64 = 0 as U64
     while (b > (0 as U64)) {
         if ((b & (1 as U64)) != (0 as U64)) {
@@ -72,6 +75,19 @@ fn powMod(baseInit: U64, expInit: U64, m: U64) -> U64 {
     return res
 }
 
+fn millerRabinWitness(n: U64, d: U64, s: Int, a: U64) -> Bool {
+    if (a >= n) { return true }
+    let mut x = powMod(a, d, n)
+    if (x == (1 as U64) or x == n - (1 as U64)) { return true }
+    let mut r = 1
+    while (r < s) {
+        x = mulMod(x, x, n)
+        if (x == n - (1 as U64)) { return true }
+        r = r + 1
+    }
+    return false
+}
+
 fn isProbablePrime(n: U64) -> Bool {
     if (n < (2 as U64)) { return false }
     if (n == (2 as U64) or n == (3 as U64) or n == (5 as U64) or n == (7 as U64)) { return true }
@@ -82,41 +98,25 @@ fn isProbablePrime(n: U64) -> Bool {
         d = d >> (1 as U64)
         s = s + 1
     }
-    // Deterministic bases for all 64-bit integers.
-    let mut bases: Vec<U64> = []
-    bases.push(2 as U64)
-    bases.push(3 as U64)
-    bases.push(5 as U64)
-    bases.push(7 as U64)
-    bases.push(11 as U64)
-    bases.push(13 as U64)
-    bases.push(17 as U64)
-    bases.push(19 as U64)
-    bases.push(23 as U64)
-    bases.push(29 as U64)
-    bases.push(31 as U64)
-    bases.push(37 as U64)
-
-    let mut bi = 0
-    while (bi < bases.length) {
-        let a = bases[bi]
-        bi = bi + 1
-        if (a >= n) { continue }
-        let mut x = powMod(a, d, n)
-        if (x == (1 as U64) or x == n - (1 as U64)) { continue }
-        let mut composite = true
-        let mut r = 1
-        while (r < s) {
-            x = mulMod(x, x, n)
-            if (x == n - (1 as U64)) {
-                composite = false
-                break
-            }
-            r = r + 1
-        }
-        if (composite) { return false }
+    // Deterministic bases for n < 4,759,123,141 (no heap allocation).
+    if (n < (4759123141 as U64)) {
+        return millerRabinWitness(n, d, s, 2 as U64)
+            and millerRabinWitness(n, d, s, 7 as U64)
+            and millerRabinWitness(n, d, s, 61 as U64)
     }
-    return true
+    // Deterministic bases for all 64-bit integers.
+    return millerRabinWitness(n, d, s, 2 as U64)
+        and millerRabinWitness(n, d, s, 3 as U64)
+        and millerRabinWitness(n, d, s, 5 as U64)
+        and millerRabinWitness(n, d, s, 7 as U64)
+        and millerRabinWitness(n, d, s, 11 as U64)
+        and millerRabinWitness(n, d, s, 13 as U64)
+        and millerRabinWitness(n, d, s, 17 as U64)
+        and millerRabinWitness(n, d, s, 19 as U64)
+        and millerRabinWitness(n, d, s, 23 as U64)
+        and millerRabinWitness(n, d, s, 29 as U64)
+        and millerRabinWitness(n, d, s, 31 as U64)
+        and millerRabinWitness(n, d, s, 37 as U64)
 }
 
 fn gcdU64(aInit: U64, bInit: U64) -> U64 {
@@ -149,7 +149,8 @@ fn pollardRho(n: U64) -> U64 {
     }
 }
 
-fn factorRec(n: U64, inout out: Vec<U64>) {
+fn factorRec(nInit: U64, inout out: Vec<U64>) {
+    let mut n = nInit
     if (n <= (1 as U64)) { return }
     if (isProbablePrime(n)) {
         out.push(n)
@@ -158,6 +159,103 @@ fn factorRec(n: U64, inout out: Vec<U64>) {
     let d = pollardRho(n)
     factorRec(d, out)
     factorRec(n / d, out)
+}
+
+fn appendU64Dec(inout out: Buffer, val: U64, inout scratch: Buffer) {
+    let mut n = val
+    let mut len = 0
+    if (n == (0 as U64)) {
+        scratch.writeU8(0, 48 as U8)
+        len = 1
+    } else {
+        while (n > (0 as U64)) {
+            let q = n / (10 as U64)
+            scratch.writeU8(len, ((n - q * (10 as U64)) as U8) + (48 as U8))
+            len = len + 1
+            n = q
+        }
+    }
+    let mut i = len - 1
+    while (i >= 0) {
+        out.push(scratch.readU8(i))
+        i = i - 1
+    }
+}
+
+fn factorOneFast(n: U64, exponents: Bool, inout out: Buffer, inout scratch: Buffer, inout factors: Vec<U64>, primes: Vec<U64>) -> Bool {
+    factors.clear()
+    let mut rem = n
+    if (rem > (1 as U64)) {
+        while ((rem & (1 as U64)) == (0 as U64)) {
+            factors.push(2 as U64)
+            rem = rem >> (1 as U64)
+        }
+        let mut pi = 1
+        let plen = primes.length
+        while (pi < plen) {
+            let p = primes[pi]
+            if (p * p > rem) { break }
+            while ((rem % p) == (0 as U64)) {
+                factors.push(p)
+                rem = rem / p
+            }
+            pi = pi + 1
+        }
+        if (rem > (1 as U64)) {
+            if (rem < (257 as U64) * (257 as U64)) {
+                factors.push(rem)
+            } else {
+                factorRec(rem, factors)
+            }
+        }
+    }
+    // Insertion sort ascending
+    let mut i = 1
+    while (i < factors.length) {
+        let key = factors[i]
+        let mut j = i - 1
+        while (j >= 0 and factors[j] > key) {
+            factors[j + 1] = factors[j]
+            j = j - 1
+        }
+        factors[j + 1] = key
+        i = i + 1
+    }
+    appendU64Dec(out, n, scratch)
+    out.push(58 as U8)
+    if (exponents) {
+        let mut k = 0
+        while (k < factors.length) {
+            let f = factors[k]
+            let mut e = 1
+            while (k + e < factors.length and factors[k + e] == f) {
+                e = e + 1
+            }
+            out.push(32 as U8)
+            appendU64Dec(out, f, scratch)
+            if (e > 1) {
+                out.push(94 as U8)
+                appendU64Dec(out, e as U64, scratch)
+            }
+            k = k + e
+        }
+    } else {
+        let mut k = 0
+        while (k < factors.length) {
+            out.push(32 as U8)
+            appendU64Dec(out, factors[k], scratch)
+            k = k + 1
+        }
+    }
+    out.push(10 as U8)
+    if (out.length >= 65500) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
+        }
+        out.clear()
+    }
+    return true
 }
 
 fn factorOne(raw: String, exponents: Bool) -> Bool {
@@ -473,11 +571,46 @@ fn main() -> Int {
     }
 
     let mut ok = true
+    let mut out = Buffer.withCapacity(65536)
+    let mut scratch = Buffer.new(32)
+    let mut factors: Vec<U64> = []
+    let mut smallPrimes: Vec<U64> = []
+    smallPrimes.push(2 as U64)
+    let mut cand: U64 = 3 as U64
+    while (cand <= (251 as U64)) {
+        let mut isP = true
+        let mut k2 = 0
+        while (k2 < smallPrimes.length) {
+            let sp = smallPrimes[k2]
+            if (sp * sp > cand) { break }
+            if ((cand % sp) == (0 as U64)) {
+                isP = false
+                break
+            }
+            k2 = k2 + 1
+        }
+        if (isP) { smallPrimes.push(cand) }
+        cand = cand + (2 as U64)
+    }
     if (operands.length > 0) {
         let mut k = 0
         while (k < operands.length) {
-            if (factorOne(operands[k].clone(), exponents) == false) {
-                ok = false
+            let op = operands[k].clone()
+            if let n = parseU64Factor(op.clone()) {
+                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes) == false) {
+                    ok = false
+                }
+            } else {
+                if (out.length > 0) {
+                    if (writeStdoutBytes(out, out.length) == false) {
+                        reportWriteError(1)
+                        return 1
+                    }
+                    out.clear()
+                }
+                if (factorOne(op, exponents) == false) {
+                    ok = false
+                }
             }
             k = k + 1
         }
@@ -505,10 +638,28 @@ fn main() -> Int {
             while (p < data.length and data.readU8(p) != (32 as U8) and data.readU8(p) != (9 as U8) and data.readU8(p) != (10 as U8)) {
                 p = p + 1
             }
-            if (factorOne(data.slice(st, p - st).toString(), exponents) == false) {
-                ok = false
+            let op = data.slice(st, p - st).toString()
+            if let n = parseU64Factor(op.clone()) {
+                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes) == false) {
+                    ok = false
+                }
+            } else {
+                if (out.length > 0) {
+                    if (writeStdoutBytes(out, out.length) == false) {
+                        reportWriteError(1)
+                        return 1
+                    }
+                    out.clear()
+                }
+                if (factorOne(op, exponents) == false) {
+                    ok = false
+                }
             }
         }
+    }
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return 1
     }
     if (ok) { return 0 }
     return 1

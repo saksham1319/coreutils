@@ -533,6 +533,129 @@ fn cmpLinesKeyOnly(a: String, b: String, cfg: SortCfg) -> Int {
     return 0
 }
 
+private extern fn memcmp(a: Usize, b: Usize, n: Usize) -> Int
+private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
+
+fn isPlainLex(cfg: SortCfg) -> Bool {
+    return cfg.keys.length == 0
+        and !cfg.ignoreBlanks
+        and !cfg.dictOrder
+        and !cfg.ignoreCase
+        and !cfg.ignoreNonprint
+        and !cfg.numeric
+        and !cfg.generalNumeric
+        and !cfg.versionSort
+        and !cfg.monthSort
+        and !cfg.humanNumeric
+}
+
+fn cmpBufSlice(raw: Buffer, sa: Int, la: Int, sb: Int, lb: Int) -> Int {
+    let minLen = if (la < lb) { la } else { lb }
+    if (minLen > 0) {
+        let d = memcmp(raw.address + (sa as Usize), raw.address + (sb as Usize), minLen as Usize)
+        if (d != 0) { return d }
+    }
+    if (la < lb) { return -1 }
+    if (la > lb) { return 1 }
+    return 0
+}
+
+fn mergeSortIdx(lines: Vec<String>, inout order: Vec<Int>, inout tmp: Vec<Int>, lo: Int, hi: Int, cfg: SortCfg) {
+    if (hi - lo <= 1) { return }
+    let mid = lo + (hi - lo) / 2
+    mergeSortIdx(lines, order, tmp, lo, mid, cfg)
+    mergeSortIdx(lines, order, tmp, mid, hi, cfg)
+    let mut i = lo
+    let mut j = mid
+    let mut k = lo
+    while (i < mid and j < hi) {
+        let ia = order[i]
+        let ib = order[j]
+        if (cmpLines(lines[ia].clone(), lines[ib].clone(), cfg) <= 0) {
+            tmp[k] = ia
+            i = i + 1
+        } else {
+            tmp[k] = ib
+            j = j + 1
+        }
+        k = k + 1
+    }
+    while (i < mid) {
+        tmp[k] = order[i]
+        i = i + 1
+        k = k + 1
+    }
+    while (j < hi) {
+        tmp[k] = order[j]
+        j = j + 1
+        k = k + 1
+    }
+    let mut p = lo
+    while (p < hi) {
+        order[p] = tmp[p]
+        p = p + 1
+    }
+}
+
+fn mergeSortPlain(raw: Buffer, starts: Vec<Int>, lens: Vec<Int>, inout order: Vec<Int>, inout tmp: Vec<Int>, lo: Int, hi: Int, rev: Bool) {
+    if (hi - lo <= 1) { return }
+    if (hi - lo <= 24) {
+        let mut i = lo + 1
+        while (i < hi) {
+            let key = order[i]
+            let ks = starts[key]
+            let kl = lens[key]
+            let mut j = i - 1
+            while (j >= lo) {
+                let cur = order[j]
+                let mut c = cmpBufSlice(raw, starts[cur], lens[cur], ks, kl)
+                if (rev) { c = -c }
+                if (c <= 0) { break }
+                order[j + 1] = cur
+                j = j - 1
+            }
+            order[j + 1] = key
+            i = i + 1
+        }
+        return
+    }
+    let mid = lo + (hi - lo) / 2
+    mergeSortPlain(raw, starts, lens, order, tmp, lo, mid, rev)
+    mergeSortPlain(raw, starts, lens, order, tmp, mid, hi, rev)
+    let mut i = lo
+    let mut j = mid
+    let mut k = lo
+    while (i < mid and j < hi) {
+        let ia = order[i]
+        let ib = order[j]
+        let mut c = cmpBufSlice(raw, starts[ia], lens[ia], starts[ib], lens[ib])
+        if (rev) { c = -c }
+        if (c <= 0) {
+            tmp[k] = ia
+            i = i + 1
+        } else {
+            tmp[k] = ib
+            j = j + 1
+        }
+        k = k + 1
+    }
+    while (i < mid) {
+        tmp[k] = order[i]
+        i = i + 1
+        k = k + 1
+    }
+    while (j < hi) {
+        tmp[k] = order[j]
+        j = j + 1
+        k = k + 1
+    }
+    let mut p = lo
+    while (p < hi) {
+        order[p] = tmp[p]
+        p = p + 1
+    }
+}
+
 fn mergeSort(inout lines: Vec<String>, inout tmp: Vec<String>, lo: Int, hi: Int, cfg: SortCfg) {
     if (hi - lo <= 1) { return }
     let mid = lo + (hi - lo) / 2
@@ -757,6 +880,107 @@ fn main() -> Int {
     let mut lines: Vec<String> = []
     let mut raw = Buffer.withCapacity(4096)
     let chunk = Buffer.new(8192)
+    if (isPlainLex(cfg) and !cfg.checkOnly and files.length == 1) {
+        let name = files[0].clone()
+        let mut fd = 0
+        if (name != "-") {
+            setErrno(0)
+            fd = open(name, 0, 0)
+            if (fd < 0) {
+                emitErrnoError(formatOne(translate("cannot read: %s"), name), currentErrno())
+                return 2
+            }
+        }
+        let mut fastRaw = Buffer.withCapacity(65536)
+        let fastChunk = Buffer.new(65536)
+        loop {
+            let n = read(fd, fastChunk.address, 65536 as Usize)
+            if (n < 0) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(name, currentErrno())
+                if (name != "-") { let _ = close(fd) }
+                return 2
+            }
+            if (n == (0 as I64)) { break }
+            fastRaw.append(fastChunk.slice(0, n as Int))
+        }
+        if (name != "-") { let _ = close(fd) }
+        let mut starts: Vec<Int> = []
+        let mut lens: Vec<Int> = []
+        let mut order: Vec<Int> = []
+        let mut tmpIdx: Vec<Int> = []
+        let mut start = 0
+        let mut p = 0
+        let rawLen = fastRaw.length
+        while (p < rawLen) {
+            if ((fastRaw.readU8(p) as Int) == cfg.eolByte) {
+                let idx = starts.length
+                starts.push(start)
+                lens.push(p - start)
+                order.push(idx)
+                tmpIdx.push(0)
+                start = p + 1
+            }
+            p = p + 1
+        }
+        if (start < rawLen) {
+            let idx = starts.length
+            starts.push(start)
+            lens.push(rawLen - start)
+            order.push(idx)
+            tmpIdx.push(0)
+        }
+        mergeSortPlain(fastRaw, starts, lens, order, tmpIdx, 0, order.length, cfg.reverse)
+        let mut fastOut = Buffer.new(rawLen + order.length + 1)
+        let mut outLen = 0
+        let mut li = 0
+        let mut hasPrev = false
+        let mut prevIdx = 0
+        while (li < order.length) {
+            let idx = order[li]
+            let s = starts[idx]
+            let l = lens[idx]
+            if (cfg.unique and hasPrev and cmpBufSlice(fastRaw, starts[prevIdx], lens[prevIdx], s, l) == 0) {
+                li = li + 1
+                continue
+            }
+            if (l > 0) {
+                let _ = memcpy(fastOut.address + (outLen as Usize), fastRaw.address + (s as Usize), l as Usize)
+                outLen = outLen + l
+            }
+            fastOut.writeU8(outLen, cfg.eolByte as U8)
+            outLen = outLen + 1
+            prevIdx = idx
+            hasPrev = true
+            li = li + 1
+        }
+        if (cfg.hasOutput) {
+            setErrno(0)
+            let outFd = open(cfg.outputFile.clone(), openOutFlags(), 438)
+            if (outFd < 0) {
+                emitErrnoError(formatOne(translate("open failed: %s"), cfg.outputFile.clone()), currentErrno())
+                return 2
+            }
+            let mut written = 0
+            while (written < outLen) {
+                let w = write(outFd, fastOut.address + (written as Usize), (outLen - written) as Usize)
+                if (w < 0) {
+                    if (currentErrno() == 4) { continue }
+                    emitErrnoError(translate("write failed"), currentErrno())
+                    let _ = close(outFd)
+                    return 2
+                }
+                written = written + (w as Int)
+            }
+            let _ = close(outFd)
+            return 0
+        }
+        if (outLen > 0 and !writeStdoutBytes(fastOut, outLen)) {
+            return reportWriteError(2)
+        }
+        return 0
+    }
+
     let mut fi = 0
     while (fi < files.length) {
         let name = files[fi].clone()
@@ -816,20 +1040,22 @@ fn main() -> Int {
         return 0
     }
 
-    let mut tmp: Vec<String> = []
+    let mut order: Vec<Int> = []
+    let mut tmpIdx: Vec<Int> = []
     let mut ti = 0
     while (ti < lines.length) {
-        tmp.push("")
+        order.push(ti)
+        tmpIdx.push(0)
         ti = ti + 1
     }
-    mergeSort(lines, tmp, 0, lines.length, cfg)
+    mergeSortIdx(lines, order, tmpIdx, 0, lines.length, cfg)
 
     let mut out = Buffer.withCapacity(4096)
     let mut li = 0
     let mut hasPrev = false
     let mut prev = ""
     while (li < lines.length) {
-        let cur = lines[li].clone()
+        let cur = lines[order[li]].clone()
         if (cfg.unique and hasPrev and cmpLinesKeyOnly(prev, cur, cfg) == 0) {
             li = li + 1
             continue

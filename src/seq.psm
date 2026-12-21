@@ -244,6 +244,33 @@ fn appendStrSeq(inout out: Buffer, text: String) {
     }
 }
 
+fn appendI64Fast(inout out: Buffer, val: I64, padWidth: Int, inout scratch: Buffer) {
+    let mut n = val
+    let mut len = 0
+    if (n == (0 as I64)) {
+        scratch.writeU8(0, 48 as U8)
+        len = 1
+    } else {
+        while (n > (0 as I64)) {
+            let q = n / (10 as I64)
+            let d = (n - q * (10 as I64)) as U8
+            scratch.writeU8(len, d + (48 as U8))
+            len = len + 1
+            n = q
+        }
+    }
+    let mut p = padWidth - len
+    while (p > 0) {
+        out.push(48 as U8)
+        p = p - 1
+    }
+    let mut i = len - 1
+    while (i >= 0) {
+        out.push(scratch.readU8(i))
+        i = i - 1
+    }
+}
+
 fn flushSeqOut(inout out: Buffer, force: Bool) -> Bool {
     if (out.length == 0) { return true }
     if (force or out.length >= 65536) {
@@ -461,19 +488,19 @@ fn main() -> Int {
         if (sv > (0 as I64) and fv <= lv) {
             let mut cur = fv
             let mut printed = false
+            let mut scratch = Buffer.new(24)
+            let nlSep = sepStr == "\n"
+            let padW = if (equalWidth) { maxW } else { 0 }
             loop {
-                if (printed) { appendStrSeq(out, sepStr.clone()) }
-                let s = cur.toString()
-                if (equalWidth and s.length < maxW) {
-                    let mut p = maxW - s.length
-                    while (p > 0) {
-                        out.push(48 as U8)
-                        p = p - 1
-                    }
+                if (printed) {
+                    if (nlSep) { out.push(10 as U8) }
+                    else { appendStrSeq(out, sepStr.clone()) }
                 }
-                appendStrSeq(out, s)
+                appendI64Fast(out, cur, padW, scratch)
                 printed = true
-                if (flushSeqOut(out, false) == false) { return 1 }
+                if (out.length >= 65500) {
+                    if (flushSeqOut(out, true) == false) { return 1 }
+                }
                 if (cur > lv - sv) { break }
                 cur = cur + sv
             }

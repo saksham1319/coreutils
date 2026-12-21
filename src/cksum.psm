@@ -33,10 +33,42 @@ struct CrcResult {
 }
 
 fn computePosixCrc32(fd: Int, path: String) -> CrcResult {
-    let mut table: Vec<U32> = []
+    let mut t0: Vec<U32> = []
+    let mut t1: Vec<U32> = []
+    let mut t2: Vec<U32> = []
+    let mut t3: Vec<U32> = []
+    let mut t4: Vec<U32> = []
+    let mut t5: Vec<U32> = []
+    let mut t6: Vec<U32> = []
+    let mut t7: Vec<U32> = []
     let mut ti = 0
     while (ti < 256) {
-        table.push(crc32TableByte(ti))
+        t0.push(crc32TableByte(ti))
+        t1.push(0 as U32)
+        t2.push(0 as U32)
+        t3.push(0 as U32)
+        t4.push(0 as U32)
+        t5.push(0 as U32)
+        t6.push(0 as U32)
+        t7.push(0 as U32)
+        ti = ti + 1
+    }
+    ti = 0
+    while (ti < 256) {
+        let c1 = (t0[ti] << (8 as U32)) ^ t0[(t0[ti] >> (24 as U32)) as Int]
+        let c2 = (c1 << (8 as U32)) ^ t0[(c1 >> (24 as U32)) as Int]
+        let c3 = (c2 << (8 as U32)) ^ t0[(c2 >> (24 as U32)) as Int]
+        let c4 = (c3 << (8 as U32)) ^ t0[(c3 >> (24 as U32)) as Int]
+        let c5 = (c4 << (8 as U32)) ^ t0[(c4 >> (24 as U32)) as Int]
+        let c6 = (c5 << (8 as U32)) ^ t0[(c5 >> (24 as U32)) as Int]
+        let c7 = (c6 << (8 as U32)) ^ t0[(c6 >> (24 as U32)) as Int]
+        t1[ti] = c1
+        t2[ti] = c2
+        t3[ti] = c3
+        t4[ti] = c4
+        t5[ti] = c5
+        t6[ti] = c6
+        t7[ti] = c7
         ti = ti + 1
     }
     let mut crc: U32 = 0 as U32
@@ -54,10 +86,21 @@ fn computePosixCrc32(fd: Int, path: String) -> CrcResult {
         total = total + (n as U64)
         let count = n as Int
         let mut i = 0
+        // Slicing-by-8 fast path: processes 8 bytes per iteration.
+        while (i + 8 <= count) {
+            let b0 = ((crc >> (24 as U32)) ^ (buf.readU8(i) as U32)) & (255 as U32)
+            let b1 = ((crc >> (16 as U32)) ^ (buf.readU8(i + 1) as U32)) & (255 as U32)
+            let b2 = ((crc >> (8 as U32)) ^ (buf.readU8(i + 2) as U32)) & (255 as U32)
+            let b3 = (crc ^ (buf.readU8(i + 3) as U32)) & (255 as U32)
+            crc = t7[b0 as Int] ^ t6[b1 as Int] ^ t5[b2 as Int] ^ t4[b3 as Int]
+                ^ t3[buf.readU8(i + 4) as Int] ^ t2[buf.readU8(i + 5) as Int]
+                ^ t1[buf.readU8(i + 6) as Int] ^ t0[buf.readU8(i + 7) as Int]
+            i = i + 8
+        }
         while (i < count) {
             let b = buf.readU8(i) as U32
             let idx = ((crc >> (24 as U32)) ^ b) & (255 as U32)
-            crc = (crc << (8 as U32)) ^ table[idx as Int]
+            crc = (crc << (8 as U32)) ^ t0[idx as Int]
             i = i + 1
         }
     }
@@ -65,7 +108,7 @@ fn computePosixCrc32(fd: Int, path: String) -> CrcResult {
     while (rem != (0 as U64)) {
         let b = (rem & (255 as U64)) as U32
         let idx = ((crc >> (24 as U32)) ^ b) & (255 as U32)
-        crc = (crc << (8 as U32)) ^ table[idx as Int]
+        crc = (crc << (8 as U32)) ^ t0[idx as Int]
         rem = rem >> (8 as U64)
     }
     crc = crc ^ (4294967295 as U32)

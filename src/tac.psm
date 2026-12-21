@@ -9,6 +9,7 @@ import std.string
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
 private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
 private extern fn regexec(preg: Usize, text: Usize, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
 private extern fn regerror(errcode: Int, preg: Usize, errbuf: Usize, errbufSize: Usize) -> Usize
@@ -41,17 +42,28 @@ fn usage() -> Int {
 }
 
 fn appendRange(inout out: Buffer, data: Buffer, start: Int, end: Int) -> Bool {
-    let mut i = start
-    while (i < end) {
-        out.push(data.readU8(i))
-        i = i + 1
-        if (out.length >= 65536) {
-            if (writeStdoutBytes(out, out.length) == false) {
-                reportWriteError(1)
-                return false
-            }
-            out.clear()
+    let rem = end - start
+    if (rem <= 0) { return true }
+    if (out.length + rem <= 65536) {
+        out.append(data.slice(start, rem))
+        return true
+    }
+    if (out.length > 0) {
+        if (writeStdoutBytes(out, out.length) == false) {
+            reportWriteError(1)
+            return false
         }
+        out.clear()
+    }
+    let mut pos = start
+    while (pos < end) {
+        let mut chunk = end - pos
+        if (chunk > 65536) { chunk = 65536 }
+        if (writeStdoutBytes(data.slice(pos, chunk), chunk) == false) {
+            reportWriteError(1)
+            return false
+        }
+        pos = pos + chunk
     }
     return true
 }
@@ -78,6 +90,76 @@ fn tacLiteral(data: Buffer, sep: Buffer, before: Bool, inout out: Buffer) -> Boo
     let mut pastEnd = data.length
     let mut firstTime = true
     let mut pos = data.length - slen
+
+    if (slen == 1) {
+        let sb = sep.readU8(0)
+        let mut sb64: U64 = sb as U64
+        sb64 = sb64 | (sb64 << (8 as U64))
+        sb64 = sb64 | (sb64 << (16 as U64))
+        sb64 = sb64 | (sb64 << (32 as U64))
+        let loMask: U64 = 0x0101010101010101 as U64
+        let hiMask: U64 = 0x8080808080808080 as U64
+        let mut buf = Buffer.new(65536)
+        let mut bufLen = 0
+        while (pos >= 0) {
+            if (pos >= 7) {
+                let w = data.readU64LE(pos - 7) ^ sb64
+                if (((w - loMask) & (w ^ (0xffffffffffffffff as U64)) & hiMask) == (0 as U64)) {
+                    pos = pos - 8
+                    continue
+                }
+            }
+            if (data.readU8(pos) == sb) {
+                let mut rStart = 0
+                let mut rEnd = 0
+                let mut doEmit = false
+                if (before == false) {
+                    let matchEnd = pos + 1
+                    if (firstTime == false or matchEnd != pastEnd) {
+                        rStart = matchEnd
+                        rEnd = pastEnd
+                        doEmit = true
+                    }
+                    pastEnd = matchEnd
+                    firstTime = false
+                } else {
+                    rStart = pos
+                    rEnd = pastEnd
+                    doEmit = true
+                    pastEnd = pos
+                }
+                if (doEmit) {
+                    let mut p2 = rStart
+                    let mut left = rEnd - rStart
+                    while (left > 0) {
+                        let space = 65536 - bufLen
+                        if (space <= 0) {
+                            if (writeStdoutBytes(buf, bufLen) == false) {
+                                reportWriteError(1)
+                                return false
+                            }
+                            bufLen = 0
+                            continue
+                        }
+                        let mut take = left
+                        if (take > space) { take = space }
+                        let _ = memcpy(buf.address + (bufLen as Usize), data.address + (p2 as Usize), take as Usize)
+                        bufLen = bufLen + take
+                        p2 = p2 + take
+                        left = left - take
+                    }
+                }
+            }
+            pos = pos - 1
+        }
+        if (bufLen > 0) {
+            if (writeStdoutBytes(buf, bufLen) == false) {
+                reportWriteError(1)
+                return false
+            }
+        }
+        return appendRange(out, data, 0, pastEnd)
+    }
 
     while (pos >= 0) {
         let mut matched = true

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Each Prismio command is timed against the platform's own (`/bin`, `/usr/bin`) and, when Homebrew's `coreutils` is installed, GNU's `g<cmd>`.
+Each Prismio command is timed against GNU coreutils (Homebrew's `g<cmd>` on macOS, or the system GNU binary on Linux).
 
 ```sh
 prismio bench                       # or: python3 tools/bench.py

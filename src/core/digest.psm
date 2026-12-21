@@ -12,6 +12,17 @@ import std.string
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+macos {
+    private extern fn CC_MD5_Init(ctx: Usize) -> Int
+    private extern fn CC_MD5_Update(ctx: Usize, data: Usize, len: U32) -> Int
+    private extern fn CC_MD5_Final(md: Usize, ctx: Usize) -> Int
+    private extern fn CC_SHA224_Init(ctx: Usize) -> Int
+    private extern fn CC_SHA224_Update(ctx: Usize, data: Usize, len: U32) -> Int
+    private extern fn CC_SHA224_Final(md: Usize, ctx: Usize) -> Int
+    private extern fn CC_SHA256_Init(ctx: Usize) -> Int
+    private extern fn CC_SHA256_Update(ctx: Usize, data: Usize, len: U32) -> Int
+    private extern fn CC_SHA256_Final(md: Usize, ctx: Usize) -> Int
+}
 
 fn mask32() -> U32 { return 4294967295 as U32 }
 
@@ -194,15 +205,14 @@ fn md5S(i: Int) -> Int {
     return 21
 }
 
-fn md5Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
+fn md5Block(inout h: Vec<U32>, blk: Buffer, off: Int, inout m: Vec<U32>, kTable: Vec<U32>, sTable: Vec<Int>) {
     let mut a = h[0]
     let mut b = h[1]
     let mut c = h[2]
     let mut d = h[3]
-    let mut m: Vec<U32> = []
     let mut mi = 0
     while (mi < 16) {
-        m.push(readLE32(blk, off + mi * 4))
+        m[mi] = readLE32(blk, off + mi * 4)
         mi = mi + 1
     }
     let mut i = 0
@@ -214,19 +224,19 @@ fn md5Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
             g = i
         } else if (i < 32) {
             f = (d & b) | ((d ^ mask32()) & c)
-            g = (5 * i + 1) % 16
+            g = (5 * i + 1) & 15
         } else if (i < 48) {
             f = b ^ c ^ d
-            g = (3 * i + 5) % 16
+            g = (3 * i + 5) & 15
         } else {
             f = c ^ (b | (d ^ mask32()))
-            g = (7 * i) % 16
+            g = (7 * i) & 15
         }
         let temp = d
         d = c
         c = b
-        let sum = a + f + md5K(i) + m[g]
-        b = b + rotl32(sum, md5S(i))
+        let sum = a + f + kTable[i] + m[g]
+        b = b + rotl32(sum, sTable[i])
         a = temp
         i = i + 1
     }
@@ -237,11 +247,44 @@ fn md5Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
 }
 
 fn digestMd5Fd(fd: Int, path: String) -> Buffer? {
+    macos {
+        let ctx = Buffer.new(128)
+        let input = Buffer.new(65536)
+        let _ = CC_MD5_Init(ctx.address)
+        loop {
+            setErrno(0)
+            let n = read(fd, input.address, 65536)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(path), currentErrno())
+                return none
+            }
+            if (n == (0 as I64)) { break }
+            let _ = CC_MD5_Update(ctx.address, input.address, n as U32)
+        }
+        let mut out = Buffer.new(16)
+        let _ = CC_MD5_Final(out.address, ctx.address)
+        return out
+    }
     let mut h: Vec<U32> = []
     h.push(0x67452301 as U32)
     h.push(0xefcdab89 as U32)
     h.push(0x98badcfe as U32)
     h.push(0x10325476 as U32)
+    let mut m: Vec<U32> = []
+    let mut kTable: Vec<U32> = []
+    let mut sTable: Vec<Int> = []
+    let mut ti = 0
+    while (ti < 16) {
+        m.push(0 as U32)
+        ti = ti + 1
+    }
+    ti = 0
+    while (ti < 64) {
+        kTable.push(md5K(ti))
+        sTable.push(md5S(ti))
+        ti = ti + 1
+    }
     let input = Buffer.new(65536)
     let mut carry = Buffer.withCapacity(128)
     let mut total: U64 = 0 as U64
@@ -254,11 +297,22 @@ fn digestMd5Fd(fd: Int, path: String) -> Buffer? {
             return none
         }
         if (n == (0 as I64)) { break }
+        let count = n as Int
         total = total + (n as U64)
-        carry.append(input.slice(0, n as Int))
         let mut off = 0
+        if (carry.length == 0) {
+            while (off + 64 <= count) {
+                md5Block(h, input, off, m, kTable, sTable)
+                off = off + 64
+            }
+            if (off < count) {
+                carry.append(input.slice(off, count - off))
+            }
+            continue
+        }
+        carry.append(input.slice(0, count))
         while (off + 64 <= carry.length) {
-            md5Block(h, carry, off)
+            md5Block(h, carry, off, m, kTable, sTable)
             off = off + 64
         }
         if (off > 0) {
@@ -279,7 +333,7 @@ fn digestMd5Fd(fd: Int, path: String) -> Buffer? {
     pushLE64(carry, total * (8 as U64))
     let mut off = 0
     while (off < carry.length) {
-        md5Block(h, carry, off)
+        md5Block(h, carry, off, m, kTable, sTable)
         off = off + 64
     }
     let mut out = Buffer.withCapacity(16)
@@ -474,17 +528,18 @@ fn sha256K(i: Int) -> U32 {
     return 0xc67178f2 as U32
 }
 
-fn sha256Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
-    let mut w: Vec<U32> = []
+fn sha256Block(inout h: Vec<U32>, blk: Buffer, off: Int, inout w: Vec<U32>, kTable: Vec<U32>) {
     let mut i = 0
     while (i < 16) {
-        w.push(readBE32(blk, off + i * 4))
+        w[i] = readBE32(blk, off + i * 4)
         i = i + 1
     }
     while (i < 64) {
-        let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> (3 as U32))
-        let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> (10 as U32))
-        w.push(w[i - 16] + s0 + w[i - 7] + s1)
+        let w15 = w[i - 15]
+        let w2 = w[i - 2]
+        let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> (3 as U32))
+        let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> (10 as U32))
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
         i = i + 1
     }
     let mut a = h[0]
@@ -495,11 +550,12 @@ fn sha256Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
     let mut f = h[5]
     let mut g = h[6]
     let mut hh = h[7]
+    let mask = mask32()
     i = 0
     while (i < 64) {
         let bigS1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
-        let ch = (e & f) ^ ((e ^ mask32()) & g)
-        let temp1 = hh + bigS1 + ch + sha256K(i) + w[i]
+        let ch = (e & f) ^ ((e ^ mask) & g)
+        let temp1 = hh + bigS1 + ch + kTable[i] + w[i]
         let bigS0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
         let maj = (a & b) ^ (a & c) ^ (b & c)
         let temp2 = bigS0 + maj
@@ -524,6 +580,29 @@ fn sha256Block(inout h: Vec<U32>, blk: Buffer, off: Int) {
 }
 
 fn digestSha256Fd(fd: Int, path: String, is224: Bool) -> Buffer? {
+    macos {
+        let ctx = Buffer.new(128)
+        let input = Buffer.new(65536)
+        if (is224) { let _ = CC_SHA224_Init(ctx.address) }
+        else { let _ = CC_SHA256_Init(ctx.address) }
+        loop {
+            setErrno(0)
+            let n = read(fd, input.address, 65536)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(quotefArg(path), currentErrno())
+                return none
+            }
+            if (n == (0 as I64)) { break }
+            if (is224) { let _ = CC_SHA224_Update(ctx.address, input.address, n as U32) }
+            else { let _ = CC_SHA256_Update(ctx.address, input.address, n as U32) }
+        }
+        let outLen = if (is224) { 28 } else { 32 }
+        let mut out = Buffer.new(outLen)
+        if (is224) { let _ = CC_SHA224_Final(out.address, ctx.address) }
+        else { let _ = CC_SHA256_Final(out.address, ctx.address) }
+        return out
+    }
     let mut h: Vec<U32> = []
     if (is224) {
         h.push(0xc1059ed8 as U32)
@@ -544,6 +623,14 @@ fn digestSha256Fd(fd: Int, path: String, is224: Bool) -> Buffer? {
         h.push(0x1f83d9ab as U32)
         h.push(0x5be0cd19 as U32)
     }
+    let mut w: Vec<U32> = []
+    let mut kTable: Vec<U32> = []
+    let mut ti = 0
+    while (ti < 64) {
+        w.push(0 as U32)
+        kTable.push(sha256K(ti))
+        ti = ti + 1
+    }
     let input = Buffer.new(65536)
     let mut carry = Buffer.withCapacity(128)
     let mut total: U64 = 0 as U64
@@ -556,11 +643,22 @@ fn digestSha256Fd(fd: Int, path: String, is224: Bool) -> Buffer? {
             return none
         }
         if (n == (0 as I64)) { break }
+        let count = n as Int
         total = total + (n as U64)
-        carry.append(input.slice(0, n as Int))
         let mut off = 0
+        if (carry.length == 0) {
+            while (off + 64 <= count) {
+                sha256Block(h, input, off, w, kTable)
+                off = off + 64
+            }
+            if (off < count) {
+                carry.append(input.slice(off, count - off))
+            }
+            continue
+        }
+        carry.append(input.slice(0, count))
         while (off + 64 <= carry.length) {
-            sha256Block(h, carry, off)
+            sha256Block(h, carry, off, w, kTable)
             off = off + 64
         }
         if (off > 0) {
@@ -581,7 +679,7 @@ fn digestSha256Fd(fd: Int, path: String, is224: Bool) -> Buffer? {
     pushBE64(carry, total * (8 as U64))
     let mut off = 0
     while (off < carry.length) {
-        sha256Block(h, carry, off)
+        sha256Block(h, carry, off, w, kTable)
         off = off + 64
     }
     let words = if (is224) { 7 } else { 8 }

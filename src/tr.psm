@@ -623,9 +623,11 @@ fn main() -> Int {
         }
     }
 
-    let input = Buffer.new(65536)
+    let mut input = Buffer.new(65536)
     let mut out = Buffer.withCapacity(65536)
     let mut prevOut = -1
+
+    let fastTranslateOnly = translating and deleteMode == false and squeeze == false
 
     loop {
         setErrno(0)
@@ -637,6 +639,18 @@ fn main() -> Int {
         }
         if (n == (0 as I64)) { break }
         let count = n as Int
+        if (fastTranslateOnly) {
+            let mut idx = 0
+            while (idx < count) {
+                input.writeU8(idx, xlate.readU8(input.readU8(idx) as Int))
+                idx = idx + 1
+            }
+            if (writeStdoutBytes(input, count) == false) {
+                reportWriteError(1)
+                return 1
+            }
+            continue
+        }
         let mut idx = 0
         while (idx < count) {
             let mut b = input.readU8(idx) as Int

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark the Prismio commands against the platform's own, and GNU's if present.
+"""Benchmark the Prismio commands against GNU coreutils.
 
     python3 tools/bench.py                  # build, check, time every benchmark
     python3 tools/bench.py --command yes    # one command's benchmarks
@@ -11,9 +11,8 @@ entry there and nothing here. Each implementation of a command is benchmarked
 when it exists:
 
     prismio   .prismio/build/release/<cmd>, from a fresh `prismio build --release`
-    native    the system's own, from /bin, /usr/bin, /sbin or /usr/sbin -- never a
-              shell builtin, which `echo`, `printf`, `test` and `true` all are
-    gnu       Homebrew's g<cmd> (`brew install coreutils`), when it is installed
+    gnu       Homebrew's g<cmd> (`brew install coreutils`), or the system GNU binary
+              on Linux when present
 
 A command is benchmarked only when its target is active in build.ums. A commented
 target keeps the binary an older build left in .prismio/build/release, and timing
@@ -80,17 +79,64 @@ def active_targets():
 
 
 def implementations(command):
-    """(label, path) for each implementation of `command` that exists here."""
+    """(label, path) for Prismio and GNU coreutils implementations that exist here."""
     found = [("prismio", str(RELEASE / command))]
-    for directory in SYSTEM_DIRS:
-        candidate = Path(directory) / command
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            found.append(("native", str(candidate)))
-            break
     gnu = shutil.which("g" + command)
+    if not gnu and sys.platform.startswith("linux"):
+        gnu = shutil.which(command)
     if gnu:
         found.append(("gnu", gnu))
     return found
+
+
+def prepare_fixtures():
+    """Generate deterministic benchmark input files under bench/fixtures/."""
+    import random
+
+    fixtures = BENCH / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(42)
+
+    text_4m = fixtures / "text_4m.txt"
+    if not text_4m.is_file():
+        line = "The quick brown fox jumps over the lazy dog 0123456789 abcdefghijklmnopqrstuvwxyz\n"
+        repeats = (4 * 1024 * 1024) // len(line)
+        text_4m.write_text(line * repeats, encoding="ascii")
+
+    text_32m = fixtures / "text_32m.txt"
+    if not text_32m.is_file():
+        chunk = text_4m.read_bytes()
+        with text_32m.open("wb") as fh:
+            for _ in range(8):
+                fh.write(chunk)
+
+    bin_32m = fixtures / "bin_32m.bin"
+    if not bin_32m.is_file():
+        block = rng.randbytes(1024 * 1024)
+        with bin_32m.open("wb") as fh:
+            for _ in range(32):
+                fh.write(block)
+
+    sort_100k = fixtures / "sort_100k.txt"
+    if not sort_100k.is_file():
+        lines = [f"{rng.randint(0, 99999999):08d} item-{rng.randint(0, 99999):05d} value-{i}\n" for i in range(100_000)]
+        sort_100k.write_text("".join(lines), encoding="ascii")
+
+    uniq_1m = fixtures / "uniq_1m.txt"
+    if not uniq_1m.is_file():
+        parts = []
+        val = 0
+        while val < 1_000_000:
+            run_len = 1 + (val % 5)
+            key = f"record-{val:07d}\n"
+            parts.append(key * run_len)
+            val += run_len
+        uniq_1m.write_text("".join(parts[:1_000_000]), encoding="ascii")
+
+    tsv_200k = fixtures / "tsv_200k.txt"
+    if not tsv_200k.is_file():
+        lines = [f"col{i}\talpha{i % 97}\tbeta{i % 53}\tgamma{i % 29}\t{i * 17}\n" for i in range(200_000)]
+        tsv_200k.write_text("".join(lines), encoding="ascii")
 
 
 def shell_quote(path):
@@ -184,7 +230,7 @@ def format_seconds(seconds):
 
 def report(results):
     """The table, as Markdown (also what the terminal shows)."""
-    labels = ["prismio", "native", "gnu"]
+    labels = ["prismio", "gnu"]
     present = [l for l in labels if any(l in r["implementations"] for r in results)]
     head = ["benchmark"] + present + [f"prismio vs {l}" for l in present if l != "prismio"] + ["prismio throughput", "prismio CPU"]
     rows = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
@@ -211,7 +257,7 @@ def report(results):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Benchmark Prismio coreutils against native and GNU.")
+    parser = argparse.ArgumentParser(description="Benchmark Prismio coreutils against GNU coreutils.")
     parser.add_argument("--prismio", help="compiler to build with (default: as tools/build_and_smoke.sh)")
     parser.add_argument("--runs", type=int, default=7, help="timed rounds per benchmark (default 7)")
     parser.add_argument("--only", action="append", default=[], help="run this benchmark (repeatable)")
@@ -242,6 +288,7 @@ def main():
         if built.returncode != 0:
             return built.returncode
 
+    prepare_fixtures()
     active = active_targets()
     results = []
     problems = []

@@ -262,8 +262,89 @@ fn tailLastBytes(fd: Int, path: String, nBytes: U64) -> Bool {
     return true
 }
 
+fn streamFromOffset(fd: Int, path: String, startOff: I64) -> Bool {
+    if (lseek(fd, startOff, 0) < (0 as I64)) {
+        emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+        return false
+    }
+    let buf = Buffer.new(65536)
+    loop {
+        setErrno(0)
+        let n = read(fd, buf.address, 65536)
+        if (n < (0 as I64)) {
+            if (currentErrno() == 4) { continue }
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        if (n == (0 as I64)) { break }
+        if (writeStdoutBytes(buf, n as Int) == false) {
+            reportWriteError(1)
+            return false
+        }
+    }
+    return true
+}
+
+fn tailLastLinesSeek(fd: Int, path: String, fileSize: I64, nLines: U64, eol: U8) -> Bool {
+    if (fileSize <= (0 as I64)) { return true }
+    let chunkSize: I64 = 65536 as I64
+    let buf = Buffer.new(65536)
+    let mut pos = fileSize
+    let mut rem = nLines
+    let mut firstChunk = true
+
+    while (pos > (0 as I64)) {
+        let mut readLen = chunkSize
+        if (pos < readLen) { readLen = pos }
+        let blockStart = pos - readLen
+        if (lseek(fd, blockStart, 0) < (0 as I64)) {
+            emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+            return false
+        }
+        let mut got: I64 = 0 as I64
+        while (got < readLen) {
+            setErrno(0)
+            let n = read(fd, buf.address + (got as Usize), (readLen - got) as Usize)
+            if (n < (0 as I64)) {
+                if (currentErrno() == 4) { continue }
+                emitErrnoError(formatOne(translate("error reading %s"), quoteArg(path)), currentErrno())
+                return false
+            }
+            if (n == (0 as I64)) { break }
+            got = got + n
+        }
+        let mut idx = (got as Int) - 1
+        if (firstChunk) {
+            firstChunk = false
+            // Skip trailing delimiter so we count lines, not an empty trailing segment.
+            if (idx >= 0 and buf.readU8(idx) == eol) {
+                idx = idx - 1
+            }
+        }
+        while (idx >= 0) {
+            if (buf.readU8(idx) == eol) {
+                rem = rem - (1 as U64)
+                if (rem == (0 as U64)) {
+                    return streamFromOffset(fd, path, blockStart + ((idx + 1) as I64))
+                }
+            }
+            idx = idx - 1
+        }
+        pos = blockStart
+    }
+    return streamFromOffset(fd, path, 0 as I64)
+}
+
 fn tailLastLines(fd: Int, path: String, nLines: U64, eol: U8) -> Bool {
     if (nLines == (0 as U64)) { return true }
+    let curPos = lseek(fd, 0 as I64, 1)
+    if (curPos >= (0 as I64)) {
+        let endPos = lseek(fd, 0 as I64, 2)
+        if (endPos >= curPos) {
+            return tailLastLinesSeek(fd, path, endPos, nLines, eol)
+        }
+        let _ = lseek(fd, curPos, 0)
+    }
     let chunk = Buffer.new(65536)
     let mut data = Buffer.withCapacity(65536)
     loop {

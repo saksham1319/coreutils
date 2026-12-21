@@ -11,6 +11,8 @@ import std.string
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn memchr(buf: Usize, ch: Int, n: Usize) -> Usize
+private extern fn memcmp(a: Usize, b: Usize, n: Usize) -> Int
 private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
@@ -155,6 +157,10 @@ fn findField(line: Buffer, skipFields: I64, skipChars: I64, checkChars: I64, mul
 
 fn fieldsDifferent(a: Buffer, af: FieldRange, b: Buffer, bf: FieldRange, ignoreCase: Bool) -> Bool {
     if (af.len != bf.len) { return true }
+    if (af.len == 0) { return false }
+    if (ignoreCase == false) {
+        return memcmp(a.address + (af.start as Usize), b.address + (bf.start as Usize), af.len as Usize) != 0
+    }
     let mut i = 0
     while (i < af.len) {
         let mut ab = a.readU8(af.start + i) as Int
@@ -187,16 +193,24 @@ fn emitUniqLine(
     if (show == false) { return true }
 
     if (countOcc) {
-        let numStr = (lineCount + (1 as I64)).toString()
-        let mut pad = 7 - numStr.length
+        let mut n = lineCount + (1 as I64)
+        let mut digits = Buffer.new(24)
+        let mut dlen = 0
+        while (n > (0 as I64)) {
+            let q = n / (10 as I64)
+            digits.writeU8(dlen, ((n - q * (10 as I64)) as U8) + (48 as U8))
+            dlen = dlen + 1
+            n = q
+        }
+        let mut pad = 7 - dlen
         while (pad > 0) {
             out.push(32 as U8)
             pad = pad - 1
         }
-        let mut ni = 0
-        while (ni < numStr.length) {
-            out.push(numStr.byteAt(ni) as U8)
-            ni = ni + 1
+        let mut ni = dlen - 1
+        while (ni >= 0) {
+            out.push(digits.readU8(ni))
+            ni = ni - 1
         }
         out.push(32 as U8)
     }
@@ -237,13 +251,17 @@ fn readLine(fd: Int, path: String, inout r: UniqReader, delim: U8, inout line: B
             r.pos = 0
             r.len = n as Int
         }
-        while (r.pos < r.len) {
-            let b = r.buf.readU8(r.pos)
-            r.pos = r.pos + 1
-            gotAny = true
-            line.push(b)
-            if (b == delim) { return 1 }
+        let avail = r.len - r.pos
+        let hit = memchr(r.buf.address + (r.pos as Usize), delim as Int, avail as Usize)
+        if (hit != (0 as Usize)) {
+            let take = ((hit - (r.buf.address + (r.pos as Usize))) as Int) + 1
+            line.append(r.buf.slice(r.pos, take))
+            r.pos = r.pos + take
+            return 1
         }
+        line.append(r.buf.slice(r.pos, avail))
+        r.pos = r.len
+        gotAny = true
     }
 }
 

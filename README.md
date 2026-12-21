@@ -1,15 +1,15 @@
 # Prismio Coreutils
 
-A port of GNU coreutils (`v9.12-73-g9c7cf20c3`) implemented in [Prismio](https://github.com/prismio-lang/prismio) (`0.4.0`), plus a small set of non-GNU POSIX extras.
+A **GNU-compatible** implementation of coreutils (`v9.12-73-g9c7cf20c3` parity) written in [Prismio](https://github.com/prismio-lang/prismio) (`0.4.0`), with custom optimizations and a small set of POSIX extras.
 
 ## Status
 
 `build.ums` defines **114 targets**:
-- **105 cross-platform GNU coreutils targets** (including `[` declared directly as `executable("[")`).
+- **105 cross-platform GNU-compatible targets** (including `[` declared directly as `executable("[")`).
 - **2 Linux-only SELinux targets** inside `linux { ... }`: `chcon`, `runcon` (automatically skipped on macOS/Windows).
-- **7 non-GNU extras**: `clear`, `file`, `find`, `grep`, `rev`, `which`, `xargs`.
+- **7 extras**: `clear`, `file`, `find`, `grep`, `rev`, `which`, `xargs`.
 
-All 105 non-SELinux GNU coreutils utilities are ported and verified against GNU coreutils 9.12 on macOS.
+All 105 non-SELinux utilities pass differential verification against GNU coreutils 9.12 on macOS.
 
 ## Build
 
@@ -52,6 +52,30 @@ Workloads are defined in [bench/benchmarks.json](bench/benchmarks.json). Generat
 prismio bench                       # or: python3 tools/bench.py
 python3 tools/bench.py --command yes --runs 11
 ```
+
+Latest run on macOS arm64 (`prismio bench --skip-build --runs 5`, median wall time against GNU coreutils 9.12; ratios < 1.00× mean Prismio is faster):
+
+| Benchmark | Prismio | GNU 9.12 | vs GNU | Throughput |
+|---|---:|---:|---:|---:|
+| `yes_default` | 1.327 s | 4.858 s | 0.27× | 3.01 GB/s |
+| `yes_words` | 1.504 s | 5.370 s | 0.28× | 2.66 GB/s |
+| `yes_long_line` | 1.584 s | 1.569 s | 1.01× | 2.53 GB/s |
+| `cat_32m` | 13.6 ms | 13.3 ms | 1.03× | 2.46 GB/s |
+| `wc_lwc_32m` | 72.4 ms | 92.9 ms | 0.78× | 0.46 GB/s |
+| `sort_100k` | 58.2 ms | 51.8 ms | 1.12× | — |
+| `uniq_1m` | 115.9 ms | 80.8 ms | 1.43× | — |
+| `cut_tsv_200k` | 31.8 ms | 39.3 ms | 0.81× | — |
+| `tr_lower_32m` | 68.3 ms | 61.6 ms | 1.11× | 0.49 GB/s |
+| `head_100k` | 18.4 ms | 25.7 ms | 0.71× | — |
+| `tail_100k` | 16.8 ms | 26.8 ms | 0.63× | — |
+| `base64_encode_4m` | 17.4 ms | 16.6 ms | 1.05× | 0.24 GB/s |
+| `md5sum_32m` | 84.3 ms | 80.0 ms | 1.05× | 0.40 GB/s |
+| `sha256sum_32m` | 34.7 ms | 36.7 ms | 0.95× | 0.97 GB/s |
+| `cksum_32m` | 39.2 ms | 39.3 ms | 1.00× | 0.86 GB/s |
+| `seq_1m` | 24.8 ms | 23.4 ms | 1.06× | — |
+| `factor_range` | 136.3 ms | 87.3 ms | 1.56× | — |
+| `tac_4m` | 28.2 ms | 15.3 ms | 1.84× | 0.15 GB/s |
+| `nl_200k` | 47.8 ms | 62.1 ms | 0.77× | — |
 
 ## License & Attribution
 

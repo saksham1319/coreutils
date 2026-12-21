@@ -11,6 +11,7 @@ import std.string
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn memchr(buf: Usize, ch: Int, n: Usize) -> Usize
 private extern fn iswblank(value: U32) -> Int
 
 fn usage() -> Int {
@@ -360,6 +361,45 @@ fn matchDelimAt(buf: Buffer, pos: Int, lim: Int, delim: Buffer) -> Bool {
 }
 
 fn processLineFields(line: Buffer, contentLen: Int, eol: U8, ranges: Vec<RangePair>, delim: Buffer, outDelim: Buffer, suppress: Bool, wsMode: Bool, trimOuterWs: Bool, multi: Bool, wide: Buffer, inout mbState: Buffer, inout out: Buffer) -> Bool {
+    if (wsMode == false and delim.length == 1 and outDelim.length == 1) {
+        let dbyte = delim.readU8(0)
+        let odbyte = outDelim.readU8(0)
+        let firstHit = memchr(line.address, dbyte as Int, contentLen as Usize)
+        if (firstHit == (0 as Usize)) {
+            if (suppress == false) {
+                appendBufRange(out, line, 0, contentLen)
+                out.push(eol)
+            }
+            return flushCutOut(out, false)
+        }
+        let mut fStart = 0
+        let mut fieldNum: U64 = 1 as U64
+        let mut printedAny = false
+        let mut nextHit = firstHit
+        loop {
+            let fEnd = (nextHit - line.address) as Int
+            if (isSelected(ranges, fieldNum)) {
+                if (printedAny) { out.push(odbyte) }
+                appendBufRange(out, line, fStart, fEnd - fStart)
+                printedAny = true
+            }
+            fStart = fEnd + 1
+            fieldNum = fieldNum + (1 as U64)
+            if (fStart > contentLen) { break }
+            let rem = contentLen - fStart
+            nextHit = if (rem > 0) { memchr(line.address + (fStart as Usize), dbyte as Int, rem as Usize) } else { 0 as Usize }
+            if (nextHit == (0 as Usize)) {
+                if (isSelected(ranges, fieldNum)) {
+                    if (printedAny) { out.push(odbyte) }
+                    appendBufRange(out, line, fStart, rem)
+                }
+                break
+            }
+        }
+        out.push(eol)
+        return flushCutOut(out, false)
+    }
+
     let mut starts: Vec<Int> = []
     let mut lens: Vec<Int> = []
     let mut foundDelim = false
@@ -783,16 +823,23 @@ fn main() -> Int {
                         pos = 0
                         nread = n as Int
                     }
-                    while (pos < nread) {
-                        let b = input.readU8(pos)
-                        pos = pos + 1
-                        gotAny = true
-                        if (b == eol) {
-                            hasEol = true
-                            break
+                    let avail = nread - pos
+                    let hit = memchr(input.address + (pos as Usize), eol as Int, avail as Usize)
+                    if (hit != (0 as Usize)) {
+                        let span = (hit - (input.address + (pos as Usize))) as Int
+                        if (span > 0) {
+                            line.append(input.slice(pos, span))
                         }
-                        line.push(b)
+                        pos = pos + span + 1
+                        gotAny = true
+                        hasEol = true
+                        break
                     }
+                    if (avail > 0) {
+                        line.append(input.slice(pos, avail))
+                        gotAny = true
+                    }
+                    pos = nread
                     if (hasEol) { break }
                 }
                 if (gotAny == false) { break }
