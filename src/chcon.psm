@@ -1,0 +1,204 @@
+// GNU coreutils chcon behavior (Linux SELinux). Apache-2.0.
+import core.cli
+import core.fsutil
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+linux {
+    private extern fn lsetxattr(path: String borrow, name: String borrow, value: String borrow, size: Usize, flags: Int) -> Int
+    private extern fn setxattr(path: String borrow, name: String borrow, value: String borrow, size: Usize, flags: Int) -> Int
+    private extern fn lgetxattr(path: String borrow, name: String borrow, value: Usize, size: Usize) -> I64
+    private extern fn getxattr(path: String borrow, name: String borrow, value: Usize, size: Usize) -> I64
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatThree(
+        translate("Usage: %s [OPTION]... CONTEXT FILE...\n  or:  %s [OPTION]... [-u USER] [-r ROLE] [-l RANGE] [-t TYPE] FILE...\n  or:  %s [OPTION]... --reference=RFILE FILE...\n"),
+        prog, prog, prog
+    )
+        .concat(translate("Change the SELinux security context of each FILE to CONTEXT.\n\n"))
+        .concat(translate("  -h, --no-dereference   affect symbolic links instead of any referenced file\n"))
+        .concat(translate("      --reference=RFILE  use RFILE's security context rather than specifying a CONTEXT value\n"))
+        .concat(translate("  -R, --recursive        operate on files and directories recursively\n"))
+        .concat(translate("  -v, --verbose          output a diagnostic for every file processed\n"))
+        .concat(translate("  -u, --user=USER        set user USER in the target security context\n"))
+        .concat(translate("  -r, --role=ROLE        set role ROLE in the target security context\n"))
+        .concat(translate("  -t, --type=TYPE        set type TYPE in the target security context\n"))
+        .concat(translate("  -l, --range=RANGE      set range RANGE in the target security context\n"))
+        .concat(translate("      --help             display this help and exit\n"))
+        .concat(translate("      --version          output version information and exit\n"))
+        .concat(ancillaryInfo("chcon"))
+    return writeMessage(message, 1)
+}
+
+fn applyContext(path: String, ctx: String, noDeref: Bool, verbose: Bool) -> Bool {
+    linux {
+        setErrno(0)
+        let rc = if (noDeref) {
+            lsetxattr(path.clone(), "security.selinux", ctx.clone(), (ctx.length + 1) as Usize, 0)
+        } else {
+            setxattr(path.clone(), "security.selinux", ctx.clone(), (ctx.length + 1) as Usize, 0)
+        }
+        if (rc != 0) {
+            emitErrnoError(formatTwo(translate("failed to change context of %s to %s"), quoteArg(path), quoteArg(ctx)), currentErrno())
+            return false
+        }
+        if (verbose) {
+            let _ = writeStdout(formatTwo("changing security context of %s\n", quoteArg(path)))
+        }
+        return true
+    }
+    emitError(translate("SELinux is not supported on this platform"))
+    return false
+}
+
+fn walkChcon(path: String, ctx: String, noDeref: Bool, recursive: Bool, verbose: Bool) -> Bool {
+    let mut ok = applyContext(path.clone(), ctx.clone(), noDeref, verbose)
+    if (recursive) {
+        let st = lstatFile(path.clone())
+        if (st.ok and isDirMode(st.mode)) {
+            if let entries = listDirEntries(path.clone()) {
+                for i in 0..<entries.length {
+                    let child = joinPath(path.clone(), entries[i].clone())
+                    if (!walkChcon(child, ctx.clone(), noDeref, recursive, verbose)) {
+                        ok = false
+                    }
+                }
+            }
+        }
+    }
+    return ok
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let mut noDeref = false
+    let mut recursive = false
+    let mut verbose = false
+    let mut hasRef = false
+    let mut refFile = ""
+    let mut posArgs: Vec<String> = []
+
+    let longNames: Vec<String> = [
+        "no-dereference", "reference", "recursive", "verbose",
+        "user", "role", "type", "range", "help", "version"
+    ]
+
+    let mut endOpts = false
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (!endOpts and arg == "--") {
+            endOpts = true
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let eqVal = optionValuePart(arg.clone())
+            let idx = resolveLongOption(name.clone(), longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 1
+            }
+            if (idx == -2) { return 1 }
+            if (idx == 8) { return usage() }
+            if (idx == 9) { return emitVersion("chcon", "Russell Coker, Jim Meyering") }
+            if (idx == 0) { noDeref = true }
+            else if (idx == 2) { recursive = true }
+            else if (idx == 3) { verbose = true }
+            else {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 1) {
+                    hasRef = true
+                    refFile = val
+                }
+            }
+            i = i + 1
+            continue
+        }
+        if (!endOpts and arg.startsWith("-") and arg.length > 1) {
+            let mut j = 1
+            while (j < arg.length) {
+                let ch = arg.byteAt(j)
+                if (ch == 104) { noDeref = true }
+                else if (ch == 82) { recursive = true }
+                else if (ch == 118) { verbose = true }
+                else if (ch == 117 or ch == 114 or ch == 116 or ch == 108) {
+                    if (j + 1 >= arg.length) {
+                        if (i + 1 >= argc) {
+                            emitOptionRequiresArgShort(arg.substring(j, 1))
+                            return 1
+                        }
+                        i = i + 1
+                    }
+                    break
+                } else {
+                    emitInvalidOption(arg.substring(j, 1))
+                    return 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+            continue
+        }
+        posArgs.push(arg)
+        i = i + 1
+    }
+
+    let mut ctx = ""
+    let mut startIdx = 0
+    if (hasRef) {
+        linux {
+            let buf = Buffer.new(4096)
+            setErrno(0)
+            let n = if (noDeref) {
+                lgetxattr(refFile.clone(), "security.selinux", buf.address, 4095 as Usize)
+            } else {
+                getxattr(refFile.clone(), "security.selinux", buf.address, 4095 as Usize)
+            }
+            if (n < (0 as I64)) {
+                emitErrnoError(formatOne(translate("failed to get security context of %s"), quoteArg(refFile)), currentErrno())
+                return 1
+            }
+            let mut len = n as Int
+            if (len > 0 and buf.readU8(len - 1) == (0 as U8)) { len = len - 1 }
+            ctx = buf.slice(0, len).toString()
+        }
+    } else {
+        if (posArgs.length < 2) {
+            emitMissingOperand()
+            return 1
+        }
+        ctx = posArgs[0].clone()
+        startIdx = 1
+    }
+
+    if (startIdx >= posArgs.length) {
+        emitMissingOperand()
+        return 1
+    }
+    let mut ok = true
+    for fi in startIdx..<posArgs.length {
+        if (!walkChcon(posArgs[fi].clone(), ctx.clone(), noDeref, recursive, verbose)) {
+            ok = false
+        }
+    }
+    if (ok) { return 0 }
+    return 1
+}

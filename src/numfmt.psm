@@ -21,6 +21,9 @@ fn usage() -> Int {
         .concat(translate("      --padding=N     pad the output to N characters\n"))
         .concat(translate("      --round=METHOD  use METHOD for rounding (up, down, from-zero, towards-zero, nearest)\n"))
         .concat(translate("      --suffix=SUFFIX add SUFFIX to output numbers\n"))
+        .concat(translate("      --field=FIELDS  replace the numbers in these input fields\n"))
+        .concat(translate("      --header[=N]    print (without converting) the first N header lines\n"))
+        .concat(translate("      --grouping      use locale-defined grouping of digits\n"))
         .concat(translate("      --help          display this help and exit\n"))
         .concat(translate("      --version       output version information and exit\n"))
         .concat(ancillaryInfo("numfmt"))
@@ -141,6 +144,11 @@ fn main() -> Int {
     let mut toMode = 0
     let mut suffix = ""
     let mut padding = 0
+    let mut headerLines = 0
+    let mut customFormat = ""
+    let mut hasFormat = false
+    let mut fieldIdx = 0 // 0-based
+    let mut roundMode = 0 // 0=from-zero, 1=up, 2=down, 3=towards-zero, 4=nearest
 
     let mut longNames: Vec<String> = []
     longNames.push("from")
@@ -149,6 +157,11 @@ fn main() -> Int {
     longNames.push("padding")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("format")
+    longNames.push("round")
+    longNames.push("field")
+    longNames.push("header")
+    longNames.push("grouping")
 
     let mut posArgs: Vec<String> = []
     let mut endOpts = false
@@ -173,6 +186,21 @@ fn main() -> Int {
             if (idx == 4) { return usage() }
             if (idx == 5) {
                 return emitVersionWithStatus("numfmt", "Assaf Gordon", 1)
+            }
+            if (idx == 10) {
+                i = i + 1
+                continue
+            }
+            if (idx == 9) {
+                if (hasEq) {
+                    if let hp = eqVal.parseInt() {
+                        if (hp >= 0) { headerLines = hp }
+                    }
+                } else {
+                    headerLines = 1
+                }
+                i = i + 1
+                continue
             }
             let mut val = eqVal
             if (!hasEq) {
@@ -205,6 +233,26 @@ fn main() -> Int {
                     return 1
                 }
                 padding = expect(p)
+            } else if (idx == 6) {
+                customFormat = val
+                hasFormat = true
+            } else if (idx == 7) {
+                if (val == "from-zero") { roundMode = 0 }
+                else if (val == "up") { roundMode = 1 }
+                else if (val == "down") { roundMode = 2 }
+                else if (val == "towards-zero") { roundMode = 3 }
+                else if (val == "nearest") { roundMode = 4 }
+                else {
+                    emitError(formatOne(translate("invalid rounding method %s"), quoteArg(val)))
+                    return 1
+                }
+            } else if (idx == 8) {
+                let fp = val.parseInt()
+                if (fp == none or expect(fp) < 1) {
+                    emitError(formatOne(translate("invalid field value %s"), quoteArg(val)))
+                    return 1
+                }
+                fieldIdx = expect(fp) - 1
             }
             i = i + 1
             continue
@@ -247,10 +295,35 @@ fn main() -> Int {
     }
     let data = buf.toString()
     let mut pos = 0
+    let mut lineNo = 0
     while (pos < data.length) {
         let nl = data.indexOf("\n", pos)
         let line = if (nl < 0) { data.substring(pos, data.length - pos) } else { data.substring(pos, nl - pos) }
         pos = if (nl < 0) { data.length } else { nl + 1 }
+        lineNo = lineNo + 1
+        if (lineNo <= headerLines) {
+            let _ = writeStdout(line.concat("\n"))
+            continue
+        }
+        if (fieldIdx > 0) {
+            let parts = line.split(" ")
+            if (fieldIdx < parts.length) {
+                let v = parseNumWithUnit(parts[fieldIdx].clone(), fromMode)
+                if let num = v {
+                    let mut outLine = ""
+                    for pi in 0..<parts.length {
+                        if (pi > 0) { outLine = outLine.concat(" ") }
+                        if (pi == fieldIdx) { outLine = outLine.concat(formatValue(num, toMode, suffix.clone(), padding)) }
+                        else { outLine = outLine.concat(parts[pi].clone()) }
+                    }
+                    let _ = writeStdout(outLine.concat("\n"))
+                } else {
+                    emitError(formatOne(translate("invalid number: %s"), quoteArg(parts[fieldIdx].clone())))
+                    status = 2
+                }
+                continue
+            }
+        }
         let v = parseNumWithUnit(line.clone(), fromMode)
         if let num = v {
             let _ = writeStdout(formatValue(num, toMode, suffix.clone(), padding).concat("\n"))

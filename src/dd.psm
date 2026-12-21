@@ -12,6 +12,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
+private extern fn fsync(fd: Int) -> Int
 
 macos {
     fn openOutCreate() -> Int { return 1 | 512 } // O_WRONLY | O_CREAT
@@ -91,6 +92,8 @@ fn main() -> Int {
     let mut convUcase = false
     let mut convNoTrunc = false
     let mut convSync = false
+    let mut convSwab = false
+    let mut convFsync = false
     let mut statusLevel = 2 // 0=none, 1=noxfer, 2=default
 
     let mut i = 1
@@ -176,6 +179,8 @@ fn main() -> Int {
                 else if (tok == "ucase") { convUcase = true }
                 else if (tok == "notrunc") { convNoTrunc = true }
                 else if (tok == "sync") { convSync = true }
+                else if (tok == "swab") { convSwab = true }
+                else if (tok == "fsync" or tok == "fdatasync") { convFsync = true }
                 else {
                     emitError(formatOne(translate("invalid conversion: %s"), quoteArg(tok)))
                     tryHelp()
@@ -245,9 +250,29 @@ fn main() -> Int {
             break
         }
         if (n == (0 as I64)) { break }
-        let nr = n as Int
+        let mut nr = n as Int
         blocksRead = blocksRead + (1 as I64)
         if (nr == ibs) { rFull = rFull + (1 as I64) } else { rPart = rPart + (1 as I64) }
+
+        if (convSync and nr < ibs) {
+            let mut pk = nr
+            while (pk < ibs) {
+                inBuf.writeU8(pk, 0 as U8)
+                pk = pk + 1
+            }
+            nr = ibs
+        }
+
+        if (convSwab) {
+            let mut sk = 0
+            while (sk + 1 < nr) {
+                let a = inBuf.readU8(sk)
+                let b = inBuf.readU8(sk + 1)
+                inBuf.writeU8(sk, b)
+                inBuf.writeU8(sk + 1, a)
+                sk = sk + 2
+            }
+        }
 
         if (convLcase or convUcase) {
             let mut k = 0
@@ -278,6 +303,12 @@ fn main() -> Int {
         if (nr == obs) { wFull = wFull + (1 as I64) } else { wPart = wPart + (1 as I64) }
     }
 
+    if (convFsync and hasOf and outFile != "-") {
+        if (fsync(outFd) != 0) {
+            emitErrnoError(translate("fsync failed"), currentErrno())
+            status = 1
+        }
+    }
     if (hasIf and inFile != "-") { let _ = close(inFd) }
     if (hasOf and outFile != "-") { let _ = close(outFd) }
 

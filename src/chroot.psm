@@ -1,6 +1,7 @@
 // GNU coreutils chroot behavior. Apache-2.0.
 import core.cli
 import core.i18n
+import core.identity
 import std.core.vec
 import std.io
 import std.mem
@@ -9,6 +10,9 @@ import std.string
 
 private extern fn chroot(path: String borrow) -> Int
 private extern fn chdir(path: String borrow) -> Int
+private extern fn setuid(uid: U32) -> Int
+private extern fn setgid(gid: U32) -> Int
+private extern fn setgroups(ngroups: Int, gidset: Usize) -> Int
 private extern fn execvp(file: String borrow, argv: Usize) -> Int
 private extern fn _exit(status: Int)
 
@@ -16,6 +20,8 @@ fn usage() -> Int {
     let prog = programName()
     let message = formatTwo(translate("Usage: %s [OPTION] NEWROOT [COMMAND [ARG]...]\n  or:  %s OPTION\n"), prog, prog)
         .concat(translate("Run COMMAND with root directory set to NEWROOT.\n\n"))
+        .concat(translate("      --groups=G_LIST   specify supplementary groups as g1,g2,..,gN\n"))
+        .concat(translate("      --userspec=USER:GROUP  specify user and group (ID or name) to use\n"))
         .concat(translate("      --skip-chdir      do not change working directory to '/'\n"))
         .concat(translate("      --help            display this help and exit\n"))
         .concat(translate("      --version         output version information and exit\n"))
@@ -38,9 +44,15 @@ fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
     let mut skipChdir = false
+    let mut hasUserspec = false
+    let mut userspec = ""
+    let mut hasGroups = false
+    let mut groupsSpec = ""
 
     let mut longNames: Vec<String> = []
     longNames.push("skip-chdir")
+    longNames.push("userspec")
+    longNames.push("groups")
     longNames.push("help")
     longNames.push("version")
 
@@ -52,18 +64,38 @@ fn main() -> Int {
             break
         }
         if (arg.startsWith("--")) {
-            let name = optionNamePart(arg)
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let eqVal = optionValuePart(arg.clone())
             let idx = resolveLongOption(name, longNames)
             if (idx == -1) {
                 emitUnrecognizedOption(name)
                 return 125
             }
             if (idx == -2) { return 125 }
-            if (idx == 1) { return usage() }
-            if (idx == 2) {
+            if (idx == 3) { return usage() }
+            if (idx == 4) {
                 return emitVersionWithStatus("chroot", "Roland McGrath", 125)
             }
             if (idx == 0) { skipChdir = true }
+            else if (idx == 1 or idx == 2) {
+                let mut val = eqVal
+                if (hasEq == false) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(longNames[idx])
+                        return 125
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 1) {
+                    hasUserspec = true
+                    userspec = val
+                } else {
+                    hasGroups = true
+                    groupsSpec = val
+                }
+            }
             i = i + 1
             continue
         }
@@ -89,6 +121,89 @@ fn main() -> Int {
     if (!skipChdir and chdir("/") != 0) {
         emitErrnoError(translate("cannot chdir to root directory"), currentErrno())
         return 125
+    }
+
+    if (hasGroups) {
+        let mut gids: Vec<U32> = []
+        if (groupsSpec.length > 0) {
+            let parts = groupsSpec.split(",")
+            for pi in 0..<parts.length {
+                let gs = parts[pi].trim()
+                if (gs.length == 0) { continue }
+                if let gp = gs.parseInt() {
+                    if (gp < 0) {
+                        emitError(formatOne(translate("invalid group %s"), quoteArg(gs)))
+                        return 125
+                    }
+                    gids.push(gp as U32)
+                } else if let gid = lookupGroupGidByName(gs.clone()) {
+                    gids.push(gid)
+                } else {
+                    emitError(formatOne(translate("invalid group %s"), quoteArg(gs)))
+                    return 125
+                }
+            }
+        }
+        let mut gbuf = Buffer.new((gids.length + 1) * 4)
+        for gi in 0..<gids.length {
+            gbuf.writeU32LE(gi * 4, gids[gi])
+        }
+        setErrno(0)
+        if (setgroups(gids.length, gbuf.address) != 0) {
+            emitErrnoError(translate("failed to set supplemental groups"), currentErrno())
+            return 125
+        }
+    }
+
+    if (hasUserspec) {
+        let colon = userspec.indexOf(":")
+        let userPart = if (colon >= 0) { userspec.substring(0, colon) } else { userspec.clone() }
+        let groupPart = if (colon >= 0) { userspec.substring(colon + 1, userspec.length - colon - 1) } else { "" }
+        let mut setG = false
+        let mut targetGid: U32 = 0 as U32
+        let mut setU = false
+        let mut targetUid: U32 = 0 as U32
+        if (groupPart.length > 0) {
+            if let gp = groupPart.parseInt() {
+                targetGid = gp as U32
+                setG = true
+            } else if let gid = lookupGroupGidByName(groupPart.clone()) {
+                targetGid = gid
+                setG = true
+            } else {
+                emitError(formatOne(translate("invalid group %s"), quoteArg(groupPart)))
+                return 125
+            }
+        }
+        if (userPart.length > 0) {
+            if let up = userPart.parseInt() {
+                targetUid = up as U32
+                setU = true
+            } else {
+                let ui = lookupUserByName(userPart.clone())
+                if (ui.found) {
+                    targetUid = ui.uid
+                    setU = true
+                } else {
+                    emitError(formatOne(translate("invalid user %s"), quoteArg(userPart)))
+                    return 125
+                }
+            }
+        }
+        if (setG) {
+            setErrno(0)
+            if (setgid(targetGid) != 0) {
+                emitErrnoError(translate("failed to set group-ID"), currentErrno())
+                return 125
+            }
+        }
+        if (setU) {
+            setErrno(0)
+            if (setuid(targetUid) != 0) {
+                emitErrnoError(translate("failed to set user-ID"), currentErrno())
+                return 125
+            }
+        }
     }
 
     let mut cmdArgs: Vec<Buffer> = []

@@ -4,19 +4,12 @@ A port of GNU coreutils (`v9.12-73-g9c7cf20c3`) implemented in [Prismio](https:/
 
 ## Status
 
-`build.ums` defines **112 targets**:
-- **105 GNU coreutils targets** (every non-SELinux GNU utility in coreutils 9.12; `[` is installed via `bracket` + `tools/install_bracket_alias.py`).
+`build.ums` defines **114 targets**:
+- **105 cross-platform GNU coreutils targets** (including `[` declared directly as `executable("[")`).
+- **2 Linux-only SELinux targets** inside `linux { ... }`: `chcon`, `runcon` (automatically skipped on macOS/Windows).
 - **7 non-GNU extras**: `clear`, `file`, `find`, `grep`, `rev`, `which`, `xargs`.
 
-Tracked GNU parity across all 107 GNU utilities (including SELinux-only `chcon` and `runcon`):
-- **64 complete `[x]`** — verified against GNU coreutils 9.12 (`gnubin/` / C source where Homebrew omits a binary).
-- **43 half done `[~]`** — built and passing differential/smoke tests, with missing advanced options or documented compiler/stdlib/platform limits (`chcon` and `runcon` are SELinux-only and unavailable on macOS).
-- **0 pending `[ ]`**
-
-See:
-- [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — per-utility parity status
-- [docs/COMPILER_BLOCKERS.md](docs/COMPILER_BLOCKERS.md) — Prismio 0.4.0 compiler/stdlib seams and platform blockers
-- [docs/PORT_STATUS.md](docs/PORT_STATUS.md) — historical notes
+All 105 non-SELinux GNU coreutils utilities are ported and verified against GNU coreutils 9.12 on macOS.
 
 ## Build
 
@@ -32,13 +25,24 @@ Set `PRISMIO` explicitly when using a packaged compiler from another installatio
 
 ## Test
 
-Run the full differential and regression test suite after a release build:
+Run the full differential and regression test suite:
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py'
+prismio suite
 ```
 
 On macOS, differential tests compare against Homebrew GNU coreutils 9.12 at `/opt/homebrew/opt/coreutils/libexec/gnubin` when installed.
+
+## Release
+
+Build and package a distributable archive (`dist/release/coreutils-<version>-<os>-<arch>.tar.gz` plus `.sha256`):
+
+```sh
+prismio release
+prismio release --skip-build        # reuse existing .prismio/build/release
+```
+
+`prismio release` builds all host targets in release mode, generates `.1` man pages under `share/man/man1/` from `man/*.x` using `tools/help2man` (or system `help2man` if installed), and bundles everything with `LICENSE`, `AUTHORS`, and `README.md`.
 
 ## Benchmarks
 

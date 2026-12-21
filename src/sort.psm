@@ -60,6 +60,8 @@ struct KeySpec {
     numeric: Bool
     generalNumeric: Bool
     versionSort: Bool
+    monthSort: Bool
+    humanNumeric: Bool
     reverse: Bool
     hasMods: Bool
 }
@@ -72,6 +74,8 @@ struct SortCfg {
     numeric: Bool
     generalNumeric: Bool
     versionSort: Bool
+    monthSort: Bool
+    humanNumeric: Bool
     reverse: Bool
     unique: Bool
     stable: Bool
@@ -108,7 +112,7 @@ fn parseKeySpec(raw: String) -> KeySpec? {
         sField: 0, sChar: 0, hasEnd: false, eField: 0, eChar: 0,
         ignoreBlanksStart: false, ignoreBlanksEnd: false,
         dictOrder: false, ignoreCase: false, ignoreNonprint: false,
-        numeric: false, generalNumeric: false, versionSort: false,
+        numeric: false, generalNumeric: false, versionSort: false, monthSort: false, humanNumeric: false,
         reverse: false, hasMods: false
     }
     let comma = raw.indexOf(",")
@@ -359,6 +363,73 @@ fn cmpVersion(a: String, b: String) -> Int {
     return 0
 }
 
+fn monthRank(raw: String) -> Int {
+    let mut i = 0
+    while (i < raw.length and isBlank(raw.byteAt(i))) { i = i + 1 }
+    if (i + 3 > raw.length) { return 0 }
+    let mut out = Buffer.withCapacity(3)
+    for k in 0..<3 {
+        let ch = raw.byteAt(i + k)
+        if (ch >= 97 and ch <= 122) { out.push((ch - 32) as U8) }
+        else { out.push(ch as U8) }
+    }
+    let m = out.toString()
+    if (m == "JAN") { return 1 }
+    if (m == "FEB") { return 2 }
+    if (m == "MAR") { return 3 }
+    if (m == "APR") { return 4 }
+    if (m == "MAY") { return 5 }
+    if (m == "JUN") { return 6 }
+    if (m == "JUL") { return 7 }
+    if (m == "AUG") { return 8 }
+    if (m == "SEP") { return 9 }
+    if (m == "OCT") { return 10 }
+    if (m == "NOV") { return 11 }
+    if (m == "DEC") { return 12 }
+    return 0
+}
+
+fn cmpMonth(a: String, b: String) -> Int {
+    let ma = monthRank(a)
+    let mb = monthRank(b)
+    if (ma < mb) { return -1 }
+    if (ma > mb) { return 1 }
+    return 0
+}
+
+fn humanSuffixRank(ch: Int) -> Int {
+    if (ch == 75 or ch == 107) { return 1 }
+    if (ch == 77) { return 2 }
+    if (ch == 71) { return 3 }
+    if (ch == 84) { return 4 }
+    if (ch == 80) { return 5 }
+    if (ch == 69) { return 6 }
+    if (ch == 90) { return 7 }
+    if (ch == 89) { return 8 }
+    return 0
+}
+
+fn humanSuffixOf(s: String) -> Int {
+    let mut i = 0
+    while (i < s.length and isBlank(s.byteAt(i))) { i = i + 1 }
+    if (i < s.length and (s.byteAt(i) == 43 or s.byteAt(i) == 45)) { i = i + 1 }
+    let mut hasDigit = false
+    while (i < s.length and ((s.byteAt(i) >= 48 and s.byteAt(i) <= 57) or s.byteAt(i) == 46)) {
+        if (s.byteAt(i) >= 48 and s.byteAt(i) <= 57) { hasDigit = true }
+        i = i + 1
+    }
+    if (!hasDigit or i >= s.length) { return 0 }
+    return humanSuffixRank(s.byteAt(i))
+}
+
+fn cmpHuman(a: String, b: String) -> Int {
+    let ra = humanSuffixOf(a.clone())
+    let rb = humanSuffixOf(b.clone())
+    if (ra < rb) { return -1 }
+    if (ra > rb) { return 1 }
+    return cmpNumeric(a, b)
+}
+
 fn cmpLines(a: String, b: String, cfg: SortCfg) -> Int {
     if (cfg.keys.length > 0) {
         let mut ki = 0
@@ -369,12 +440,16 @@ fn cmpLines(a: String, b: String, cfg: SortCfg) -> Int {
             let useNum = if (k.hasMods) { k.numeric } else { cfg.numeric }
             let useGen = if (k.hasMods) { k.generalNumeric } else { cfg.generalNumeric }
             let useVer = if (k.hasMods) { k.versionSort } else { cfg.versionSort }
+            let useMon = if (k.hasMods) { k.monthSort } else { cfg.monthSort }
+            let useHum = if (k.hasMods) { k.humanNumeric } else { cfg.humanNumeric }
             let useDict = if (k.hasMods) { k.dictOrder } else { cfg.dictOrder }
             let useNp = if (k.hasMods) { k.ignoreNonprint } else { cfg.ignoreNonprint }
             let useIc = if (k.hasMods) { k.ignoreCase } else { cfg.ignoreCase }
             let useRev = if (k.hasMods) { k.reverse } else { cfg.reverse }
             let mut c = 0
-            if (useNum or useGen) { c = cmpNumeric(ka, kb) }
+            if (useHum) { c = cmpHuman(ka, kb) }
+            else if (useMon) { c = cmpMonth(ka, kb) }
+            else if (useNum or useGen) { c = cmpNumeric(ka, kb) }
             else if (useVer) { c = cmpVersion(ka, kb) }
             else { c = cmpText(ka, kb, useDict, useNp, useIc) }
             if (c != 0) {
@@ -399,7 +474,9 @@ fn cmpLines(a: String, b: String, cfg: SortCfg) -> Int {
         sb = b.substring(ib, b.length - ib)
     }
     let mut c = 0
-    if (cfg.numeric or cfg.generalNumeric) { c = cmpNumeric(sa, sb) }
+    if (cfg.humanNumeric) { c = cmpHuman(sa, sb) }
+    else if (cfg.monthSort) { c = cmpMonth(sa, sb) }
+    else if (cfg.numeric or cfg.generalNumeric) { c = cmpNumeric(sa, sb) }
     else if (cfg.versionSort) { c = cmpVersion(sa, sb) }
     else { c = cmpText(sa, sb, cfg.dictOrder, cfg.ignoreNonprint, cfg.ignoreCase) }
     if (c == 0 and !cfg.stable) {
@@ -421,6 +498,8 @@ fn cmpLinesKeyOnly(a: String, b: String, cfg: SortCfg) -> Int {
             while (ib < b.length and isBlank(b.byteAt(ib))) { ib = ib + 1 }
             sb = b.substring(ib, b.length - ib)
         }
+        if (cfg.humanNumeric) { return cmpHuman(sa, sb) }
+        if (cfg.monthSort) { return cmpMonth(sa, sb) }
         if (cfg.numeric or cfg.generalNumeric) { return cmpNumeric(sa, sb) }
         if (cfg.versionSort) { return cmpVersion(sa, sb) }
         return cmpText(sa, sb, cfg.dictOrder, cfg.ignoreNonprint, cfg.ignoreCase)
@@ -433,12 +512,16 @@ fn cmpLinesKeyOnly(a: String, b: String, cfg: SortCfg) -> Int {
         let useNum = if (k.hasMods) { k.numeric } else { cfg.numeric }
         let useGen = if (k.hasMods) { k.generalNumeric } else { cfg.generalNumeric }
         let useVer = if (k.hasMods) { k.versionSort } else { cfg.versionSort }
+        let useMon = if (k.hasMods) { k.monthSort } else { cfg.monthSort }
+        let useHum = if (k.hasMods) { k.humanNumeric } else { cfg.humanNumeric }
         let useDict = if (k.hasMods) { k.dictOrder } else { cfg.dictOrder }
         let useNp = if (k.hasMods) { k.ignoreNonprint } else { cfg.ignoreNonprint }
         let useIc = if (k.hasMods) { k.ignoreCase } else { cfg.ignoreCase }
         let useRev = if (k.hasMods) { k.reverse } else { cfg.reverse }
         let mut c = 0
-        if (useNum or useGen) { c = cmpNumeric(ka, kb) }
+        if (useHum) { c = cmpHuman(ka, kb) }
+        else if (useMon) { c = cmpMonth(ka, kb) }
+        else if (useNum or useGen) { c = cmpNumeric(ka, kb) }
         else if (useVer) { c = cmpVersion(ka, kb) }
         else { c = cmpText(ka, kb, useDict, useNp, useIc) }
         if (c != 0) {
@@ -496,6 +579,8 @@ fn main() -> Int {
         numeric: false,
         generalNumeric: false,
         versionSort: false,
+        monthSort: false,
+        humanNumeric: false,
         reverse: false,
         unique: false,
         stable: false,
@@ -527,6 +612,8 @@ fn main() -> Int {
     longNames.push("zero-terminated")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("month-sort")
+    longNames.push("human-numeric-sort")
 
     let mut files: Vec<String> = []
     let mut endOpts = false
@@ -565,6 +652,8 @@ fn main() -> Int {
             else if (idx == 13) { cfg.unique = true }
             else if (idx == 14) { cfg.versionSort = true }
             else if (idx == 15) { cfg.eolByte = 0 }
+            else if (idx == 18) { cfg.monthSort = true }
+            else if (idx == 19) { cfg.humanNumeric = true }
             else {
                 let mut val = eqVal
                 if (!hasEq) {
@@ -614,6 +703,8 @@ fn main() -> Int {
                 else if (ch == 115) { cfg.stable = true }
                 else if (ch == 117) { cfg.unique = true }
                 else if (ch == 86) { cfg.versionSort = true }
+                else if (ch == 77) { cfg.monthSort = true }
+                else if (ch == 104) { cfg.humanNumeric = true }
                 else if (ch == 122) { cfg.eolByte = 0 }
                 else if (ch == 107 or ch == 111 or ch == 116) {
                     let mut val = ""

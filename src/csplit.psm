@@ -15,6 +15,7 @@ private extern fn unlink(path: String borrow) -> Int
 private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
 private extern fn regexec(preg: Usize, text: String borrow, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
 private extern fn regfree(preg: Usize)
+private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
 
 macos {
     fn openOutFlags() -> Int { return 1 | 512 | 1024 }
@@ -132,11 +133,24 @@ fn findRegexLine(lines: Vec<String>, startIdx: Int, pat: String) -> Int {
     return found
 }
 
+fn formatSuffixCsplit(idx: Int, digits: Int, hasCustomFmt: Bool, customFmt: String) -> String {
+    if (hasCustomFmt) {
+        let buf = Buffer.new(128)
+        let n = snprintf(buf.address, 127 as Usize, customFmt, idx)
+        if (n > 0) {
+            return buf.slice(0, n).toString()
+        }
+    }
+    return formatIndex(idx, digits)
+}
+
 fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
     let mut prefix = "xx"
     let mut digits = 2
+    let mut hasCustomFmt = false
+    let mut customFmt = ""
     let mut silent = false
     let mut keepFiles = false
     let mut elideEmpty = false
@@ -150,6 +164,7 @@ fn main() -> Int {
     longNames.push("elide-empty-files")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("suffix-format")
 
     let mut posArgs: Vec<String> = []
     let mut endOpts = false
@@ -189,6 +204,10 @@ fn main() -> Int {
                     val = process.args[i].clone()
                 }
                 if (idx == 0) { prefix = val }
+                else if (idx == 8) {
+                    hasCustomFmt = true
+                    customFmt = val
+                }
                 else if (idx == 1) {
                     let p = val.parseInt()
                     if (p == none or expect(p) <= 0) {
@@ -208,7 +227,7 @@ fn main() -> Int {
                 if (ch == 115 or ch == 113) { silent = true }
                 else if (ch == 107) { keepFiles = true }
                 else if (ch == 122) { elideEmpty = true }
-                else if (ch == 102 or ch == 110) {
+                else if (ch == 102 or ch == 110 or ch == 98) {
                     let mut val = ""
                     if (j + 1 < arg.length) {
                         val = arg.substring(j + 1, arg.length - j - 1)
@@ -221,6 +240,10 @@ fn main() -> Int {
                         return 1
                     }
                     if (ch == 102) { prefix = val }
+                    else if (ch == 98) {
+                        hasCustomFmt = true
+                        customFmt = val
+                    }
                     else {
                         let p = val.parseInt()
                         if (p == none or expect(p) <= 0) {
@@ -268,58 +291,109 @@ fn main() -> Int {
 
     while (pi < posArgs.length and !failed) {
         let pat = posArgs[pi].clone()
-        let mut target = -1
-        if (pat.startsWith("/") and pat.length >= 2) {
-            let closeSlash = pat.lastIndexOf("/")
-            if (closeSlash <= 0) {
-                emitError(formatOne(translate("%s: closing delimiter '/' missing"), pat))
-                failed = true
-                break
-            }
-            let re = pat.substring(1, closeSlash - 1)
-            let offStr = pat.substring(closeSlash + 1, pat.length - closeSlash - 1)
-            let off = if (offStr.length > 0) {
-                let p = offStr.parseInt()
-                if (p == none) { 0 } else { expect(p) }
-            } else { 0 }
-            let found = findRegexLine(lines, curLine, re)
-            if (found < 0) {
-                emitError(formatOne(translate("%s: no match"), quoteArg(pat)))
-                failed = true
-                break
-            }
-            target = found + off
-        } else {
-            let p = pat.parseInt()
-            if (p == none or expect(p) <= 0) {
-                emitError(formatOne(translate("%s: invalid pattern"), quoteArg(pat)))
-                failed = true
-                break
-            }
-            target = expect(p) - 1
-            if (target > lines.length) {
-                emitError(formatOne(translate("%s: line number out of range"), quoteArg(pat)))
-                failed = true
-                break
+        // Check for optional repeat count {N} or {*} following this pattern.
+        let mut repeatCount = 1
+        let mut repeatForever = false
+        let mut nextPi = pi + 1
+        if (nextPi < posArgs.length) {
+            let rep = posArgs[nextPi].clone()
+            if (rep.startsWith("{") and rep.endsWith("}") and rep.length >= 3) {
+                let inner = rep.substring(1, rep.length - 2)
+                if (inner == "*") {
+                    repeatForever = true
+                    nextPi = nextPi + 1
+                } else if let rv = inner.parseInt() {
+                    if (rv >= 0) {
+                        repeatCount = rv + 1
+                        nextPi = nextPi + 1
+                    }
+                }
             }
         }
-        if (target < curLine) { target = curLine }
-        if (target > lines.length) { target = lines.length }
-        let outName = prefix.clone().concat(formatIndex(fileIdx, digits))
-        if (!writePiece(outName.clone(), lines, curLine, target, silent, elideEmpty)) {
-            failed = true
-            break
+        let mut repDone = 0
+        while ((repeatForever or repDone < repeatCount) and !failed) {
+            let mut skipPiece = false
+            let mut target = -1
+            if (pat.startsWith("/") and pat.length >= 2) {
+                let closeSlash = pat.lastIndexOf("/")
+                if (closeSlash <= 0) {
+                    emitError(formatOne(translate("%s: closing delimiter '/' missing"), pat))
+                    failed = true
+                    break
+                }
+                let re = pat.substring(1, closeSlash - 1)
+                let offStr = pat.substring(closeSlash + 1, pat.length - closeSlash - 1)
+                let off = if (offStr.length > 0) {
+                    let p = offStr.parseInt()
+                    if (p == none) { 0 } else { expect(p) }
+                } else { 0 }
+                let searchFrom = if (repDone > 0) { curLine + 1 } else { curLine }
+                let found = findRegexLine(lines, searchFrom, re)
+                if (found < 0) {
+                    if (repeatForever) { break }
+                    emitError(formatOne(translate("%s: no match"), quoteArg(pat)))
+                    failed = true
+                    break
+                }
+                target = found + off
+            } else if (pat.startsWith("%") and pat.length >= 2) {
+                skipPiece = true
+                let closePct = pat.lastIndexOf("%")
+                if (closePct <= 0) {
+                    emitError(formatOne(translate("%s: closing delimiter '%' missing"), pat))
+                    failed = true
+                    break
+                }
+                let re = pat.substring(1, closePct - 1)
+                let offStr = pat.substring(closePct + 1, pat.length - closePct - 1)
+                let off = if (offStr.length > 0) {
+                    let p = offStr.parseInt()
+                    if (p == none) { 0 } else { expect(p) }
+                } else { 0 }
+                let searchFrom = if (repDone > 0) { curLine + 1 } else { curLine }
+                let found = findRegexLine(lines, searchFrom, re)
+                if (found < 0) {
+                    if (repeatForever) { break }
+                    emitError(formatOne(translate("%s: no match"), quoteArg(pat)))
+                    failed = true
+                    break
+                }
+                target = found + off
+            } else {
+                let p = pat.parseInt()
+                if (p == none or expect(p) <= 0) {
+                    emitError(formatOne(translate("%s: invalid pattern"), quoteArg(pat)))
+                    failed = true
+                    break
+                }
+                target = expect(p) - 1
+                if (target > lines.length) {
+                    emitError(formatOne(translate("%s: line number out of range"), quoteArg(pat)))
+                    failed = true
+                    break
+                }
+            }
+            if (target < curLine) { target = curLine }
+            if (target > lines.length) { target = lines.length }
+            if (!skipPiece) {
+                let outName = prefix.clone().concat(formatSuffixCsplit(fileIdx, digits, hasCustomFmt, customFmt.clone()))
+                if (!writePiece(outName.clone(), lines, curLine, target, silent, elideEmpty)) {
+                    failed = true
+                    break
+                }
+                if (!elideEmpty or target > curLine) {
+                    created.push(outName)
+                    fileIdx = fileIdx + 1
+                }
+            }
+            curLine = target
+            repDone = repDone + 1
         }
-        if (!elideEmpty or target > curLine) {
-            created.push(outName)
-            fileIdx = fileIdx + 1
-        }
-        curLine = target
-        pi = pi + 1
+        pi = nextPi
     }
 
     if (!failed) {
-        let outName = prefix.clone().concat(formatIndex(fileIdx, digits))
+        let outName = prefix.clone().concat(formatSuffixCsplit(fileIdx, digits, hasCustomFmt, customFmt.clone()))
         if (!writePiece(outName.clone(), lines, curLine, lines.length, silent, elideEmpty)) {
             failed = true
         } else {

@@ -14,8 +14,10 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn unlink(path: String borrow) -> Int
+private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn mkdir(path: String borrow, mode: Int) -> Int
 private extern fn chmod(path: String borrow, mode: Int) -> Int
+private extern fn chown(path: String borrow, owner: U32, group: U32) -> Int
 private extern fn symlink(target: String borrow, linkpath: String borrow) -> Int
 private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
 private extern fn link(oldpath: String borrow, newpath: String borrow) -> Int
@@ -61,6 +63,9 @@ struct CpCfg {
     noClobber: Bool
     preserveMode: Bool
     preserveTimes: Bool
+    preserveOwner: Bool
+    backup: Bool
+    suffix: String
     derefMode: Int // 0=auto(follow cli), 1=P(never), 2=L(always), 3=H(cli)
     hardLink: Bool
     symLink: Bool
@@ -134,6 +139,9 @@ fn copyRawFile(src: String, dst: String, mode: Int, cfg: CpCfg) -> Bool {
 }
 
 fn preserveMeta(srcStat: FullStat, dst: String, cfg: CpCfg) {
+    if (cfg.preserveOwner) {
+        let _ = chown(dst, srcStat.uid, srcStat.gid)
+    }
     if (cfg.preserveMode) {
         let _ = chmod(dst, srcStat.mode & 4095)
     }
@@ -275,6 +283,11 @@ fn copyOne(src: String, dst: String, isCmdLine: Bool, inout cfg: CpCfg) -> Bool 
         return true
     }
 
+    if (dStat.ok and cfg.backup) {
+        let bname = dst.concat(cfg.suffix.clone())
+        let _ = rename(dst.clone(), bname)
+    }
+
     if (!copyRawFile(src, dst, sStat.mode, cfg)) {
         cfg.status = 1
         return false
@@ -296,6 +309,9 @@ fn main() -> Int {
         noClobber: false,
         preserveMode: false,
         preserveTimes: false,
+        preserveOwner: false,
+        backup: false,
+        suffix: "~",
         derefMode: 0,
         hardLink: false,
         symLink: false,
@@ -323,6 +339,9 @@ fn main() -> Int {
     longNames.push("verbose")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("backup")
+    longNames.push("suffix")
+    longNames.push("preserve")
 
     let mut posArgs: Vec<String> = []
     let mut endOpts = false
@@ -368,6 +387,32 @@ fn main() -> Int {
             else if (idx == 10) { cfg.noTargetDir = true }
             else if (idx == 11) { cfg.update = true }
             else if (idx == 12) { cfg.verbose = true }
+            else if (idx == 15) { cfg.backup = true }
+            else if (idx == 16) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                cfg.suffix = val
+            } else if (idx == 17) {
+                let spec = if (hasEq) { eqVal } else { "mode,ownership,timestamps" }
+                let items = spec.split(",")
+                for pi in 0..<items.length {
+                    let it = items[pi].trim()
+                    if (it == "all") {
+                        cfg.preserveMode = true
+                        cfg.preserveOwner = true
+                        cfg.preserveTimes = true
+                    } else if (it == "mode") { cfg.preserveMode = true }
+                    else if (it == "ownership") { cfg.preserveOwner = true }
+                    else if (it == "timestamps") { cfg.preserveTimes = true }
+                }
+            }
             else if (idx == 9) {
                 let mut val = eqVal
                 if (!hasEq) {
@@ -392,8 +437,10 @@ fn main() -> Int {
                     cfg.recursive = true
                     cfg.derefMode = 1
                     cfg.preserveMode = true
+                    cfg.preserveOwner = true
                     cfg.preserveTimes = true
-                } else if (ch == 100) { cfg.derefMode = 1 }
+                } else if (ch == 98) { cfg.backup = true }
+                else if (ch == 100) { cfg.derefMode = 1 }
                 else if (ch == 102) { cfg.force = true }
                 else if (ch == 72) { cfg.derefMode = 3 }
                 else if (ch == 105) {
@@ -407,6 +454,7 @@ fn main() -> Int {
                 } else if (ch == 80) { cfg.derefMode = 1 }
                 else if (ch == 112) {
                     cfg.preserveMode = true
+                    cfg.preserveOwner = true
                     cfg.preserveTimes = true
                 } else if (ch == 114 or ch == 82) { cfg.recursive = true }
                 else if (ch == 115) { cfg.symLink = true }

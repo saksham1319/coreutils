@@ -53,6 +53,8 @@ struct JoinCfg {
     emptyFiller: String
     hasEmptyFiller: Bool
     autoformat: Bool
+    nfields1: Int
+    nfields2: Int
     outSpecs: Vec<OutSpec>
     checkOrder: Int // 0=default, 1=enabled, 2=disabled
     headerLine: Bool
@@ -184,6 +186,30 @@ fn outDelim(inout out: Buffer, cfg: JoinCfg) {
 
 fn emitJoinLine(f1: Vec<String>, f2: Vec<String>, has1: Bool, has2: Bool, cfg: JoinCfg, inout out: Buffer) {
     let empty: Vec<String> = []
+    if (cfg.autoformat) {
+        let key = if (has1) { fieldAt(f1, cfg.joinField1) } else { fieldAt(f2, cfg.joinField2) }
+        outField(out, key, cfg)
+        let mut i = 0
+        while (i < cfg.nfields1) {
+            if (i != cfg.joinField1) {
+                outDelim(out, cfg)
+                if (has1) { outField(out, fieldAt(f1, i), cfg) }
+                else { outField(out, "", cfg) }
+            }
+            i = i + 1
+        }
+        let mut j = 0
+        while (j < cfg.nfields2) {
+            if (j != cfg.joinField2) {
+                outDelim(out, cfg)
+                if (has2) { outField(out, fieldAt(f2, j), cfg) }
+                else { outField(out, "", cfg) }
+            }
+            j = j + 1
+        }
+        out.push(cfg.eolByte as U8)
+        return
+    }
     if (cfg.outSpecs.length > 0) {
         let mut i = 0
         while (i < cfg.outSpecs.length) {
@@ -314,6 +340,8 @@ fn main() -> Int {
         emptyFiller: "",
         hasEmptyFiller: false,
         autoformat: false,
+        nfields1: 0,
+        nfields2: 0,
         outSpecs: [],
         checkOrder: 0,
         headerLine: false,
@@ -481,6 +509,15 @@ fn main() -> Int {
     let mut p1 = 0
     let mut p2 = 0
     let mut out = Buffer.withCapacity(4096)
+
+    if (cfg.autoformat) {
+        if (lines1.length > 0) {
+            cfg.nfields1 = splitFields(lines1[0].clone(), cfg.hasTab, cfg.tabByte).length
+        }
+        if (lines2.length > 0) {
+            cfg.nfields2 = splitFields(lines2[0].clone(), cfg.hasTab, cfg.tabByte).length
+        }
+    }
 
     if (cfg.headerLine) {
         let h1 = if (p1 < lines1.length) { splitFields(lines1[p1].clone(), cfg.hasTab, cfg.tabByte) } else { [] }

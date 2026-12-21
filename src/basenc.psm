@@ -22,6 +22,7 @@ fn usage() -> Int {
         .concat(translate("      --base16          hex encoding (RFC4648 section 8)\n"))
         .concat(translate("      --base2msbf       bit string with most significant bit (msb) first\n"))
         .concat(translate("      --base2lsbf       bit string with least significant bit (lsb) first\n"))
+        .concat(translate("      --z85             ascii85-like encoding (ZeroMQ spec:32/Z85);\n                          when encoding, input length must be a multiple of 4;\n                          when decoding, input length must be a multiple of 5\n"))
         .concat(translate("  -d, --decode          decode data\n"))
         .concat(translate("  -i, --ignore-garbage  when decoding, ignore non-alphabet characters\n"))
         .concat(translate("  -w, --wrap=COLS       wrap encoded lines after COLS character (default 76).\n                          Use 0 to disable line wrapping\n"))
@@ -44,6 +45,78 @@ fn pushWrapped(inout out: Buffer, ch: U8, wrap: Int, inout col: WrapCol) {
 
 struct WrapCol {
     v: Int
+}
+
+fn encodeZ85(data: Buffer, wrap: Int, inout bad: WrapCol) -> Buffer {
+    let alpha = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    let mut out = Buffer.withCapacity((data.length * 5) / 4 + 16)
+    if ((data.length % 4) != 0) {
+        bad.v = 2
+        return out
+    }
+    let mut col = WrapCol { v: 0 }
+    let mut i = 0
+    while (i < data.length) {
+        let mut val: U64 = ((data.readU8(i) as U64) << (24 as U64))
+            | ((data.readU8(i + 1) as U64) << (16 as U64))
+            | ((data.readU8(i + 2) as U64) << (8 as U64))
+            | (data.readU8(i + 3) as U64)
+        let mut digs: Vec<Int> = [0, 0, 0, 0, 0]
+        let mut k = 4
+        while (k >= 0) {
+            digs[k] = (val % (85 as U64)) as Int
+            val = val / (85 as U64)
+            k = k - 1
+        }
+        for d in 0..<5 {
+            pushWrapped(out, alpha.byteAt(digs[d]) as U8, wrap, col)
+        }
+        i = i + 4
+    }
+    if (wrap > 0 and col.v > 0) { out.push(10 as U8) }
+    return out
+}
+
+fn decodeZ85(data: Buffer, ignoreGarbage: Bool, inout bad: WrapCol) -> Buffer {
+    let alpha = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    let mut out = Buffer.withCapacity(data.length)
+    let mut vals: Vec<U64> = []
+    let mut i = 0
+    while (i < data.length) {
+        let b = data.readU8(i) as Int
+        i = i + 1
+        if (b == 10 or b == 13) { continue }
+        let mut idx = -1
+        for k in 0..<85 {
+            if (alpha.byteAt(k) == b) {
+                idx = k
+                break
+            }
+        }
+        if (idx < 0) {
+            if (ignoreGarbage) { continue }
+            bad.v = 1
+            return out
+        }
+        vals.push(idx as U64)
+        if (vals.length == 5) {
+            let mut n: U64 = 0 as U64
+            for d in 0..<5 {
+                n = n * (85 as U64) + vals[d]
+            }
+            if (n > (4294967295 as U64)) {
+                bad.v = 1
+                return out
+            }
+            out.push(((n >> (24 as U64)) & (255 as U64)) as U8)
+            out.push(((n >> (16 as U64)) & (255 as U64)) as U8)
+            out.push(((n >> (8 as U64)) & (255 as U64)) as U8)
+            out.push((n & (255 as U64)) as U8)
+            vals = []
+        }
+    }
+    if (vals.length != 0) { bad.v = 1 }
+    return out
 }
 
 fn encodeBase64(data: Buffer, urlSafe: Bool, wrap: Int) -> Buffer {
@@ -342,6 +415,7 @@ fn main() -> Int {
     longNames.push("wrap")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("z85")
 
     let mut files: Vec<String> = []
     let mut endOpts = false
@@ -368,6 +442,7 @@ fn main() -> Int {
                 return emitVersionWithStatus("basenc", "Simon Josefsson, Assaf Gordon", 1)
             }
             if (idx >= 0 and idx <= 6) { mode = idx + 1 }
+            else if (idx == 12) { mode = 8 }
             else if (idx == 7) { decode = true }
             else if (idx == 8) { ignoreGarbage = true }
             else if (idx == 9) {
@@ -474,6 +549,7 @@ fn main() -> Int {
         else if (mode == 4) { encodeBase32(data, true, wrap) }
         else if (mode == 5) { encodeBase16(data, wrap) }
         else if (mode == 6) { encodeBase2(data, true, wrap) }
+        else if (mode == 8) { encodeZ85(data, wrap, bad) }
         else { encodeBase2(data, false, wrap) }
     } else {
         if (mode == 1) { decodeBase64(data, false, ignoreGarbage, bad) }
@@ -482,11 +558,16 @@ fn main() -> Int {
         else if (mode == 4) { decodeBase32(data, true, ignoreGarbage, bad) }
         else if (mode == 5) { decodeBase16(data, ignoreGarbage, bad) }
         else if (mode == 6) { decodeBase2(data, true, ignoreGarbage, bad) }
+        else if (mode == 8) { decodeZ85(data, ignoreGarbage, bad) }
         else { decodeBase2(data, false, ignoreGarbage, bad) }
     }
 
     if (out.length > 0 and !writeStdoutBytes(out, out.length)) {
         return reportWriteError(1)
+    }
+    if (bad.v == 2) {
+        emitError(translate("invalid input (length must be multiple of 4 characters)"))
+        return 1
     }
     if (bad.v != 0) {
         emitError(translate("invalid input"))

@@ -8,6 +8,7 @@ import std.process
 import std.string
 
 private extern fn setenv(name: String borrow, value: String borrow, overwrite: Int) -> Int
+private extern fn access(path: String borrow, mode: Int) -> Int
 private extern fn execvp(file: String borrow, argv: Usize) -> Int
 
 fn usage() -> Int {
@@ -160,6 +161,31 @@ fn main() -> Int {
     if (hasIn) { let _ = setenv("_STDBUF_I", inMode, 1) }
     if (hasOut) { let _ = setenv("_STDBUF_O", outMode, 1) }
     if (hasErr) { let _ = setenv("_STDBUF_E", errMode, 1) }
+
+    // Wire preload library when libstdbuf is installed alongside this binary.
+    let prog = process.args[0].clone()
+    let slash = prog.lastIndexOf("/")
+    let dir = if (slash >= 0) { prog.substring(0, slash + 1) } else { "" }
+    macos {
+        let libPath = dir.concat("libstdbuf.dylib")
+        if (access(libPath.clone(), 0) == 0) {
+            if let existing = process.env("DYLD_INSERT_LIBRARIES") {
+                let _ = setenv("DYLD_INSERT_LIBRARIES", libPath.concat(":", existing), 1)
+            } else {
+                let _ = setenv("DYLD_INSERT_LIBRARIES", libPath, 1)
+            }
+        }
+    }
+    linux {
+        let libPath = dir.concat("libstdbuf.so")
+        if (access(libPath.clone(), 0) == 0) {
+            if let existing = process.env("LD_PRELOAD") {
+                let _ = setenv("LD_PRELOAD", libPath.concat(":", existing), 1)
+            } else {
+                let _ = setenv("LD_PRELOAD", libPath, 1)
+            }
+        }
+    }
 
     let cmd = process.args[i].clone()
     let mut cmdArgs: Vec<Buffer> = []

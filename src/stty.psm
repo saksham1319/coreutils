@@ -8,14 +8,48 @@ import std.process
 import std.string
 
 private extern fn tcgetattr(fd: Int, termios: Usize) -> Int
+private extern fn tcsetattr(fd: Int, optionalActions: Int, termios: Usize) -> Int
 private extern fn cfgetospeed(termios: Usize) -> U64
+private extern fn cfsetospeed(termios: Usize, speed: U64) -> Int
+private extern fn cfsetispeed(termios: Usize, speed: U64) -> Int
 private extern fn ioctl(fd: Int, req: U64, arg: Usize) -> Int
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
 
 macos {
     fn tiocgwinsz() -> U64 { return 1074295912 as U64 } // _IOR('t', 104, struct winsize)
+    fn flagOffI() -> Int { return 0 }
+    fn flagOffO() -> Int { return 8 }
+    fn flagOffL() -> Int { return 24 }
+    fn flagICRNL() -> U64 { return 0x00000100 as U64 }
+    fn flagOPOST() -> U64 { return 0x00000001 as U64 }
+    fn flagONLCR() -> U64 { return 0x00000002 as U64 }
+    fn flagECHO() -> U64 { return 0x00000008 as U64 }
+    fn flagICANON() -> U64 { return 0x00000100 as U64 }
+    fn flagISIG() -> U64 { return 0x00000080 as U64 }
 }
 linux {
     fn tiocgwinsz() -> U64 { return 21523 as U64 } // TIOCGWINSZ
+    fn flagOffI() -> Int { return 0 }
+    fn flagOffO() -> Int { return 4 }
+    fn flagOffL() -> Int { return 12 }
+    fn flagICRNL() -> U64 { return 0x00000100 as U64 }
+    fn flagOPOST() -> U64 { return 0x00000001 as U64 }
+    fn flagONLCR() -> U64 { return 0x00000004 as U64 }
+    fn flagECHO() -> U64 { return 0x00000008 as U64 }
+    fn flagICANON() -> U64 { return 0x00000002 as U64 }
+    fn flagISIG() -> U64 { return 0x00000001 as U64 }
+}
+
+fn readTermFlag(buf: Buffer, off: Int) -> U64 {
+    macos { return buf.readU64LE(off) }
+    linux { return buf.readU32LE(off) as U64 }
+    return 0 as U64
+}
+
+fn writeTermFlag(inout buf: Buffer, off: Int, val: U64) {
+    macos { buf.writeU64LE(off, val) }
+    linux { buf.writeU32LE(off, val as U32) }
 }
 
 fn usage() -> Int {
@@ -37,12 +71,16 @@ fn main() -> Int {
     let mut showSave = false
     let mut showSize = false
     let mut showSpeed = false
+    let mut devicePath = ""
+    let mut hasDevice = false
+    let mut settings: Vec<String> = []
 
     let mut longNames: Vec<String> = []
     longNames.push("all")
     longNames.push("save")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("file")
 
     let mut i = 1
     while (i < argc) {
@@ -65,10 +103,50 @@ fn main() -> Int {
             }
             if (idx == 0) { showAll = true }
             else if (idx == 1) { showSave = true }
+            else if (idx == 4) {
+                let hasEq = hasOptionEquals(arg.clone())
+                let mut val = optionValuePart(arg.clone())
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                hasDevice = true
+                devicePath = val
+            }
+            i = i + 1
+            continue
+        }
+        if (arg == "-F") {
+            if (i + 1 >= argc) {
+                emitOptionRequiresArgShort("F")
+                return 1
+            }
+            i = i + 1
+            hasDevice = true
+            devicePath = process.args[i].clone()
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("-F") and arg.length > 2) {
+            hasDevice = true
+            devicePath = arg.substring(2, arg.length - 2)
             i = i + 1
             continue
         }
         if (arg.startsWith("-") and arg.length > 1) {
+            let mut handledSetting = false
+            if (arg == "-echo" or arg == "-icanon" or arg == "-isig" or arg == "-opost" or arg == "-onlcr" or arg == "-icrnl") {
+                settings.push(arg.clone())
+                handledSetting = true
+            }
+            if (handledSetting) {
+                i = i + 1
+                continue
+            }
             let mut j = 1
             while (j < arg.length) {
                 let ch = arg.byteAt(j)
@@ -86,6 +164,12 @@ fn main() -> Int {
         }
         if (arg == "size") { showSize = true }
         else if (arg == "speed") { showSpeed = true }
+        else if (arg == "echo" or arg == "icanon" or arg == "isig" or arg == "opost" or arg == "onlcr" or arg == "icrnl" or arg == "raw" or arg == "cooked" or arg == "sane") {
+            settings.push(arg)
+        } else if let baudArg = arg.parseInt() {
+            let _ = baudArg
+            settings.push(arg)
+        }
         else {
             emitError(formatOne(translate("invalid argument %s"), quoteArg(arg)))
             tryHelp()
@@ -94,25 +178,82 @@ fn main() -> Int {
         i = i + 1
     }
 
-    let termBuf = Buffer.new(128)
+    let mut fd = 0
+    if (hasDevice) {
+        setErrno(0)
+        fd = open(devicePath.clone(), 0, 0)
+        if (fd < 0) {
+            emitErrnoError(devicePath, currentErrno())
+            return 1
+        }
+    }
+    let devLabel = if (hasDevice) { devicePath.clone() } else { translate("standard input") }
+    let mut termBuf = Buffer.new(128)
     setErrno(0)
-    if (tcgetattr(0, termBuf.address) != 0) {
-        emitErrnoError(translate("standard input"), currentErrno())
+    if (tcgetattr(fd, termBuf.address) != 0) {
+        emitErrnoError(devLabel, currentErrno())
+        if (hasDevice) { let _ = close(fd) }
         return 1
+    }
+
+    if (settings.length > 0) {
+        for si in 0..<settings.length {
+            let s = settings[si].clone()
+            let fi = readTermFlag(termBuf, flagOffI())
+            let fo = readTermFlag(termBuf, flagOffO())
+            let fl = readTermFlag(termBuf, flagOffL())
+            if (s == "echo") { writeTermFlag(termBuf, flagOffL(), fl | flagECHO()) }
+            else if (s == "-echo") { writeTermFlag(termBuf, flagOffL(), fl & ~flagECHO()) }
+            else if (s == "icanon") { writeTermFlag(termBuf, flagOffL(), fl | flagICANON()) }
+            else if (s == "-icanon") { writeTermFlag(termBuf, flagOffL(), fl & ~flagICANON()) }
+            else if (s == "isig") { writeTermFlag(termBuf, flagOffL(), fl | flagISIG()) }
+            else if (s == "-isig") { writeTermFlag(termBuf, flagOffL(), fl & ~flagISIG()) }
+            else if (s == "opost") { writeTermFlag(termBuf, flagOffO(), fo | flagOPOST()) }
+            else if (s == "-opost") { writeTermFlag(termBuf, flagOffO(), fo & ~flagOPOST()) }
+            else if (s == "onlcr") { writeTermFlag(termBuf, flagOffO(), fo | flagONLCR()) }
+            else if (s == "-onlcr") { writeTermFlag(termBuf, flagOffO(), fo & ~flagONLCR()) }
+            else if (s == "icrnl") { writeTermFlag(termBuf, flagOffI(), fi | flagICRNL()) }
+            else if (s == "-icrnl") { writeTermFlag(termBuf, flagOffI(), fi & ~flagICRNL()) }
+            else if (s == "raw") {
+                writeTermFlag(termBuf, flagOffI(), fi & ~flagICRNL())
+                writeTermFlag(termBuf, flagOffO(), fo & ~flagOPOST())
+                writeTermFlag(termBuf, flagOffL(), fl & ~(flagECHO() | flagICANON() | flagISIG()))
+            } else if (s == "cooked" or s == "sane") {
+                writeTermFlag(termBuf, flagOffI(), fi | flagICRNL())
+                writeTermFlag(termBuf, flagOffO(), fo | flagOPOST() | flagONLCR())
+                writeTermFlag(termBuf, flagOffL(), fl | flagECHO() | flagICANON() | flagISIG())
+            } else if let baud = s.parseInt() {
+                if (baud >= 0) {
+                    let _ = cfsetispeed(termBuf.address, baud as U64)
+                    let _ = cfsetospeed(termBuf.address, baud as U64)
+                }
+            }
+        }
+        setErrno(0)
+        if (tcsetattr(fd, 0, termBuf.address) != 0) {
+            emitErrnoError(devLabel, currentErrno())
+            if (hasDevice) { let _ = close(fd) }
+            return 1
+        }
+        if (hasDevice) { let _ = close(fd) }
+        return 0
     }
 
     if (showSize) {
         let ws = Buffer.new(16)
-        if (ioctl(0, tiocgwinsz(), ws.address) != 0) {
-            emitErrnoError(translate("standard input"), currentErrno())
+        if (ioctl(fd, tiocgwinsz(), ws.address) != 0) {
+            emitErrnoError(devLabel, currentErrno())
+            if (hasDevice) { let _ = close(fd) }
             return 1
         }
         let rows = ws.readU16LE(0) as Int
         let cols = ws.readU16LE(2) as Int
+        if (hasDevice) { let _ = close(fd) }
         return writeMessage(rows.toString().concat(" ", cols.toString(), "\n"), 1)
     }
 
     let speed = cfgetospeed(termBuf.address)
+    if (hasDevice) { let _ = close(fd) }
     if (showSpeed) {
         return writeMessage(speed.toString().concat("\n"), 1)
     }

@@ -1,6 +1,6 @@
 .prismio/
+dist/
 bench/results/
-gnu/
 __pycache__/
 *.pyc
 

@@ -134,11 +134,11 @@ targets {
     executable("uptime") { entry = "src/uptime.psm" }
     executable("users") { entry = "src/users.psm" }
     executable("who") { entry = "src/who.psm" }
-    executable("bracket") {
-        entry = "src/bracket.psm"
-        // UMS 0.3 rejects `[` as a target name. Install the executable alias
-        // beside this profile's bracket binary until that restriction is lifted.
-        after { run("tools/install_bracket_alias.py", output) }
+    executable("[") { entry = "src/bracket.psm" }
+
+    linux {
+        executable("chcon") { entry = "src/chcon.psm" }
+        executable("runcon") { entry = "src/runcon.psm" }
     }
 }
 
@@ -149,5 +149,15 @@ commands {
     command("bench") {
         description = "Benchmark the commands against the native ones (bench/benchmarks.json)"
         run("tools/bench.py", args)
+    }
+
+    command("suite") {
+        description = "Run the differential and regression test suite (tests/test_*.py)"
+        run("tools/run_suite.py", args)
+    }
+
+    command("release") {
+        description = "Build and package coreutils-[version]-[os]-[arch].tar.gz + .sha256 into dist/release"
+        run("tools/release.py", args)
     }
 }

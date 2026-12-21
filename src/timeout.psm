@@ -11,6 +11,7 @@ private extern fn fork() -> Int
 private extern fn execvp(file: String borrow, argv: Usize) -> Int
 private extern fn waitpid(pid: Int, status: Usize, options: Int) -> Int
 private extern fn kill(pid: Int, sig: Int) -> Int
+private extern fn setpgid(pid: Int, pgid: Int) -> Int
 private extern fn nanosleep(req: Usize, rem: Usize) -> Int
 private extern fn strtod(s: Usize, endptr: Usize) -> F64
 private extern fn _exit(status: Int)
@@ -85,11 +86,29 @@ fn parseSignal(raw: String) -> Int {
     if (s == "HUP") { return 1 }
     if (s == "INT") { return 2 }
     if (s == "QUIT") { return 3 }
+    if (s == "ILL") { return 4 }
+    if (s == "TRAP") { return 5 }
+    if (s == "ABRT") { return 6 }
+    if (s == "FPE") { return 8 }
     if (s == "KILL") { return 9 }
+    if (s == "SEGV") { return 11 }
+    if (s == "PIPE") { return 13 }
     if (s == "ALRM") { return 14 }
     if (s == "TERM") { return 15 }
-    if (s == "USR1") { return 30 }
-    if (s == "USR2") { return 31 }
+    macos {
+        if (s == "STOP") { return 17 }
+        if (s == "TSTP") { return 18 }
+        if (s == "CONT") { return 19 }
+        if (s == "USR1") { return 30 }
+        if (s == "USR2") { return 31 }
+    }
+    linux {
+        if (s == "USR1") { return 10 }
+        if (s == "USR2") { return 12 }
+        if (s == "CONT") { return 18 }
+        if (s == "STOP") { return 19 }
+        if (s == "TSTP") { return 20 }
+    }
     return -1
 }
 
@@ -117,6 +136,7 @@ fn main() -> Int {
     let mut termSig = 15 // SIGTERM
     let mut killAfter = 0.0
     let mut preserveStatus = false
+    let mut foreground = false
     let mut verbose = false
 
     let mut longNames: Vec<String> = []
@@ -151,7 +171,7 @@ fn main() -> Int {
                 return emitVersionWithStatus("timeout", "Padraig Brady", 125)
             }
             if (idx == 0) { preserveStatus = true }
-            else if (idx == 1) { }
+            else if (idx == 1) { foreground = true }
             else if (idx == 4) { verbose = true }
             else {
                 let mut val = eqVal
@@ -263,6 +283,9 @@ fn main() -> Int {
         return 125
     }
     if (pid == 0) {
+        if (foreground == false) {
+            let _ = setpgid(0, 0)
+        }
         setErrno(0)
         let _ = execvp(cmd, argvBuf.address)
         let err = currentErrno()
@@ -278,6 +301,7 @@ fn main() -> Int {
     let mut sentKill = false
     let killMs = (killAfter * 1000.0) as Int
 
+    let targetPid = if (foreground) { pid } else { 0 - pid }
     loop {
         let wp = waitpid(pid, statusBuf.address, 1) // WNOHANG
         if (wp == pid or wp < 0) { break }
@@ -285,14 +309,14 @@ fn main() -> Int {
             if (verbose) {
                 emitError(formatTwo(translate("sending signal %s to command %s"), termSig.toString(), quoteArg(cmd)))
             }
-            let _ = kill(pid, termSig)
+            let _ = kill(targetPid, termSig)
             timedOut = true
             elapsed = 0
         } else if (timedOut and killAfter > 0.0 and !sentKill and elapsed >= killMs) {
             if (verbose) {
                 emitError(formatTwo(translate("sending signal %s to command %s"), "KILL", quoteArg(cmd)))
             }
-            let _ = kill(pid, 9)
+            let _ = kill(targetPid, 9)
             sentKill = true
         }
         sleepMs(10)

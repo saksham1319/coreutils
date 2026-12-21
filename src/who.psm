@@ -7,10 +7,12 @@ import std.io
 import std.mem
 import std.process
 import std.string
+import std.sys
 
 private extern fn setutxent()
 private extern fn getutxent() -> Usize
 private extern fn endutxent()
+private extern fn ttyname(fd: Int) -> Ptr
 
 macos {
     fn utTypeOff() -> Usize { return 296 as Usize }
@@ -23,6 +25,11 @@ macos {
     fn utHostLen() -> Int { return 256 }
     fn userProcessType() -> Int { return 7 }
     fn bootTimeType() -> Int { return 2 }
+    fn initProcessType() -> Int { return 5 }
+    fn loginProcessType() -> Int { return 6 }
+    fn deadProcessType() -> Int { return 8 }
+    fn runLvlType() -> Int { return 1 }
+    fn newTimeType() -> Int { return 3 }
 }
 linux {
     fn utTypeOff() -> Usize { return 0 as Usize }
@@ -35,6 +42,11 @@ linux {
     fn utHostLen() -> Int { return 256 }
     fn userProcessType() -> Int { return 7 }
     fn bootTimeType() -> Int { return 2 }
+    fn initProcessType() -> Int { return 5 }
+    fn loginProcessType() -> Int { return 6 }
+    fn deadProcessType() -> Int { return 8 }
+    fn runLvlType() -> Int { return 1 }
+    fn newTimeType() -> Int { return 3 }
 }
 
 fn readFixedStr(addr: Usize, maxLen: Int) -> String {
@@ -77,8 +89,16 @@ fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
     let mut showBoot = false
+    let mut showDead = false
+    let mut showLogin = false
+    let mut showInit = false
+    let mut showRunlevel = false
+    let mut showTime = false
+    let mut showMesg = false
+    let mut showUsers = false
     let mut showHeading = false
     let mut countOnly = false
+    let mut myLineOnly = false
 
     let mut longNames: Vec<String> = []
     longNames.push("boot")
@@ -87,11 +107,30 @@ fn main() -> Int {
     longNames.push("short")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("all")
+    longNames.push("dead")
+    longNames.push("login")
+    longNames.push("process")
+    longNames.push("runlevel")
+    longNames.push("time")
+    longNames.push("mesg")
+    longNames.push("users")
+    longNames.push("lookup")
+    longNames.push("idle")
+    longNames.push("writable")
 
+    let mut operands: Vec<String> = []
     let mut i = 1
     while (i < argc) {
         let arg = process.args[i].clone()
-        if (arg == "--") { break }
+        if (arg == "--") {
+            i = i + 1
+            while (i < argc) {
+                operands.push(process.args[i].clone())
+                i = i + 1
+            }
+            break
+        }
         if (arg.startsWith("--")) {
             let name = optionNamePart(arg)
             let idx = resolveLongOption(name, longNames)
@@ -107,6 +146,23 @@ fn main() -> Int {
             if (idx == 0) { showBoot = true }
             else if (idx == 1) { showHeading = true }
             else if (idx == 2) { countOnly = true }
+            else if (idx == 6) {
+                showBoot = true
+                showDead = true
+                showLogin = true
+                showInit = true
+                showRunlevel = true
+                showTime = true
+                showMesg = true
+                showUsers = true
+            }
+            else if (idx == 7) { showDead = true }
+            else if (idx == 8) { showLogin = true }
+            else if (idx == 9) { showInit = true }
+            else if (idx == 10) { showRunlevel = true }
+            else if (idx == 11) { showTime = true }
+            else if (idx == 12 or idx == 16) { showMesg = true }
+            else if (idx == 13 or idx == 15) { showUsers = true }
             i = i + 1
             continue
         }
@@ -118,6 +174,24 @@ fn main() -> Int {
                 else if (ch == 72) { showHeading = true }
                 else if (ch == 113) { countOnly = true }
                 else if (ch == 115) { }
+                else if (ch == 97) {
+                    showBoot = true
+                    showDead = true
+                    showLogin = true
+                    showInit = true
+                    showRunlevel = true
+                    showTime = true
+                    showMesg = true
+                    showUsers = true
+                }
+                else if (ch == 100) { showDead = true }
+                else if (ch == 108) { showLogin = true }
+                else if (ch == 109) { myLineOnly = true }
+                else if (ch == 112) { showInit = true }
+                else if (ch == 114) { showRunlevel = true }
+                else if (ch == 116) { showTime = true }
+                else if (ch == 84 or ch == 119) { showMesg = true }
+                else if (ch == 117) { showUsers = true }
                 else {
                     emitInvalidOption(arg.substring(j, 1))
                     return 1
@@ -127,11 +201,30 @@ fn main() -> Int {
             i = i + 1
             continue
         }
+        operands.push(arg)
         i = i + 1
     }
 
+    if (operands.length == 2) {
+        myLineOnly = true
+    }
+    let mut filterLine = ""
+    if (myLineOnly) {
+        let tp = ttyname(0)
+        if (addressOf(tp) != 0) {
+            let full = stringFromCString(tp)
+            if (full.startsWith("/dev/")) { filterLine = full.substring(5, full.length - 5) }
+            else { filterLine = full }
+        }
+    }
+    let anySpecial = showBoot or showDead or showLogin or showInit or showRunlevel or showTime
     if (showHeading and !countOnly) {
-        let _ = writeStdout("NAME     LINE         TIME             COMMENT\n")
+        let mut hdr = "NAME     "
+        if (showMesg) { hdr = hdr.concat("  ") }
+        hdr = hdr.concat("LINE         TIME             ")
+        if (showUsers) { hdr = hdr.concat("IDLE          PID ") }
+        hdr = hdr.concat("COMMENT\n")
+        let _ = writeStdout(hdr)
     }
 
     let mut users: Vec<String> = []
@@ -144,16 +237,42 @@ fn main() -> Int {
             let sec = loadU64(ptr + utTvOff()) as I64
             let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
             let _ = writeStdout("         system boot  ".concat(tStr, "\n"))
+        } else if (showTime and utType == newTimeType()) {
+            let sec = loadU64(ptr + utTvOff()) as I64
+            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let _ = writeStdout("         clock change ".concat(tStr, "\n"))
+        } else if (showLogin and utType == loginProcessType()) {
+            let line = readFixedStr(ptr + utLineOff(), utLineLen())
+            let sec = loadU64(ptr + utTvOff()) as I64
+            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let _ = writeStdout("LOGIN    ".concat(padRight(line, 12), " ", tStr, "\n"))
+        } else if (showDead and utType == deadProcessType()) {
+            let line = readFixedStr(ptr + utLineOff(), utLineLen())
+            let sec = loadU64(ptr + utTvOff()) as I64
+            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let _ = writeStdout("         ".concat(padRight(line, 12), " ", tStr, "\n"))
+        } else if (showInit and utType == initProcessType()) {
+            let line = readFixedStr(ptr + utLineOff(), utLineLen())
+            let sec = loadU64(ptr + utTvOff()) as I64
+            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let _ = writeStdout("         ".concat(padRight(line, 12), " ", tStr, "\n"))
+        } else if (showRunlevel and utType == runLvlType()) {
+            let sec = loadU64(ptr + utTvOff()) as I64
+            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let _ = writeStdout("         run-level    ".concat(tStr, "\n"))
         } else if (utType == userProcessType()) {
             let name = readFixedStr(ptr + utUserOff(), utUserLen())
+            let line = readFixedStr(ptr + utLineOff(), utLineLen())
+            if (myLineOnly and filterLine.length > 0 and line != filterLine) { continue }
             if (countOnly) {
                 users.push(name)
-            } else if (!showBoot) {
-                let line = readFixedStr(ptr + utLineOff(), utLineLen())
+            } else if (!anySpecial or showUsers) {
                 let sec = loadU64(ptr + utTvOff()) as I64
                 let host = readFixedStr(ptr + utHostOff(), utHostLen())
                 let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
-                let mut row = padRight(name, 8).concat(" ", padRight(line, 12), " ", tStr)
+                let mesg = if (showMesg) { " + " } else { " " }
+                let mut row = padRight(name, 8).concat(mesg, padRight(line, 12), " ", tStr)
+                if (showUsers) { row = row.concat("   .  ") }
                 if (host.length > 0) {
                     row = row.concat(" (", host, ")")
                 }

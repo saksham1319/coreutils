@@ -10,6 +10,7 @@ import std.string
 private extern fn setutxent()
 private extern fn getutxent() -> Usize
 private extern fn endutxent()
+private extern fn utmpxname(file: String borrow) -> Int
 
 macos {
     fn utTypeOff() -> Usize { return 296 as Usize }
@@ -58,6 +59,12 @@ fn main() -> Int {
     if (argc > 2) {
         emitExtraOperand(process.args[2].clone())
         return 1
+    }
+    if (argc == 2) {
+        if (utmpxname(process.args[1].clone()) != 0) {
+            emitErrnoError(process.args[1].clone(), currentErrno())
+            return 1
+        }
     }
     let mut names: Vec<String> = []
     setutxent()

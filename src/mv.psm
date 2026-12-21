@@ -186,20 +186,21 @@ struct MvOpts {
     interactiveMode: Int // 0=force, 1=interactive, 2=no-clobber
     backup: Bool
     suffix: String
+    update: Bool
     verbose: Bool
     stripTrailing: Bool
 }
 
 fn doMove(srcRaw: String, dst: String, opts: MvOpts) -> Bool {
     let src = if (opts.stripTrailing) { stripSlashes(srcRaw) } else { srcRaw }
-    let sst = lstatFile(src.clone())
+    let sst = lstatFull(src.clone())
     if (sst.ok == false) {
         emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
         return false
     }
-    let dstSt = lstatFile(dst.clone())
+    let dstSt = lstatFull(dst.clone())
     if (dstSt.ok) {
-        if (sameFile(sst, dstSt)) {
+        if (sst.dev == dstSt.dev and sst.ino == dstSt.ino) {
             emitError(formatTwo(translate("%s and %s are the same file"), quoteArg(src), quoteArg(dst)))
             return false
         }
@@ -210,6 +211,11 @@ fn doMove(srcRaw: String, dst: String, opts: MvOpts) -> Bool {
         if (isDirMode(dstSt.mode) == false and isDirMode(sst.mode)) {
             emitError(formatTwo(translate("cannot overwrite non-directory %s with directory %s"), quoteArg(dst), quoteArg(src)))
             return false
+        }
+        if (opts.update) {
+            let olderOrEqual = (sst.mtimeSec < dstSt.mtimeSec)
+                or (sst.mtimeSec == dstSt.mtimeSec and sst.mtimeNsec <= dstSt.mtimeNsec)
+            if (olderOrEqual) { return true }
         }
         if (opts.interactiveMode == 2) {
             return true
@@ -258,6 +264,7 @@ fn main() -> Int {
     let mut targetDir = ""
     let mut noTargetDir = false
     let mut stripTrailing = false
+    let mut update = false
     let mut verbose = false
     let mut files: Vec<String> = []
     let mut i = 1
@@ -276,6 +283,7 @@ fn main() -> Int {
     longOpts.push("suffix")
     longOpts.push("target-directory")
     longOpts.push("no-target-directory")
+    longOpts.push("update")
     longOpts.push("verbose")
     longOpts.push("help")
     longOpts.push("version")
@@ -303,14 +311,14 @@ fn main() -> Int {
                 emitUnrecognizedOption(name)
                 return 1
             }
-            if (matched == 9) {
+            if (matched == 10) {
                 if (hasEq) {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
                 return usage()
             }
-            if (matched == 10) {
+            if (matched == 11) {
                 if (hasEq) {
                     emitOptionNoArg(longOpts[matched])
                     return 1
@@ -351,7 +359,8 @@ fn main() -> Int {
                 else if (matched == 3) { interactiveMode = 2 }
                 else if (matched == 4) { stripTrailing = true }
                 else if (matched == 7) { noTargetDir = true }
-                else if (matched == 8) { verbose = true }
+                else if (matched == 8) { update = true }
+                else if (matched == 9) { verbose = true }
             }
             i = i + 1
             continue
@@ -364,6 +373,7 @@ fn main() -> Int {
             else if (ch == 105) { interactiveMode = 1 }
             else if (ch == 110) { interactiveMode = 2 }
             else if (ch == 84) { noTargetDir = true }
+            else if (ch == 117) { update = true }
             else if (ch == 118) { verbose = true }
             else if (ch == 90) { /* -Z ignored when SELinux unavailable */ }
             else if (ch == 83 or ch == 116) {
@@ -412,6 +422,7 @@ fn main() -> Int {
         interactiveMode: interactiveMode,
         backup: backup,
         suffix: suffix,
+        update: update,
         verbose: verbose,
         stripTrailing: stripTrailing
     }

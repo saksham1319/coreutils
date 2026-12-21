@@ -1,0 +1,141 @@
+// GNU coreutils runcon behavior (Linux SELinux). Apache-2.0.
+import core.cli
+import core.i18n
+import std.core.vec
+import std.io
+import std.mem
+import std.process
+import std.string
+
+linux {
+    private extern fn open(path: String borrow, flags: Int, ...) -> Int
+    private extern fn close(fd: Int) -> Int
+    private extern fn write(fd: Int, buf: String borrow, count: Usize) -> I64
+    private extern fn execvp(file: String borrow, argv: Usize) -> Int
+}
+
+fn usage() -> Int {
+    let prog = programName()
+    let message = formatTwo(
+        translate("Usage: %s CONTEXT COMMAND [args]\n  or:  %s [ -c ] [-u USER] [-r ROLE] [-t TYPE] [-l RANGE] COMMAND [args]\n"),
+        prog, prog
+    )
+        .concat(translate("Run a program in a different SELinux security context.\n\n"))
+        .concat(translate("  -c, --compute      compute process transition context before modifying\n"))
+        .concat(translate("  -t, --type=TYPE    type (for same role as parent)\n"))
+        .concat(translate("  -u, --user=USER    user identity\n"))
+        .concat(translate("  -r, --role=ROLE    role\n"))
+        .concat(translate("  -l, --range=RANGE  levelrange\n"))
+        .concat(translate("      --help         display this help and exit\n"))
+        .concat(translate("      --version      output version information and exit\n"))
+        .concat(ancillaryInfo("runcon"))
+    return writeMessage(message, 125)
+}
+
+fn makeCStr(s: String) -> Buffer {
+    let mut b = Buffer.withCapacity(s.length + 1)
+    for i in 0..<s.length {
+        b.push(s.byteAt(i) as U8)
+    }
+    b.push(0 as U8)
+    return b
+}
+
+fn main() -> Int {
+    initializeLocale()
+    let argc = process.args.count
+    let longNames: Vec<String> = ["compute", "type", "user", "role", "range", "help", "version"]
+
+    let mut i = 1
+    while (i < argc) {
+        let arg = process.args[i].clone()
+        if (arg == "--") {
+            i = i + 1
+            break
+        }
+        if (arg.startsWith("--")) {
+            let name = optionNamePart(arg.clone())
+            let hasEq = hasOptionEquals(arg.clone())
+            let idx = resolveLongOption(name.clone(), longNames)
+            if (idx == -1) {
+                emitUnrecognizedOption(name)
+                return 125
+            }
+            if (idx == -2) { return 125 }
+            if (idx == 5) { return usage() }
+            if (idx == 6) { return emitVersionWithStatus("runcon", "Russell Coker", 125) }
+            if (idx >= 1 and idx <= 4 and !hasEq) {
+                if (i + 1 >= argc) {
+                    emitOptionRequiresArgLong(name)
+                    return 125
+                }
+                i = i + 1
+            }
+            i = i + 1
+            continue
+        }
+        if (arg.startsWith("-") and arg.length > 1) {
+            let ch = arg.byteAt(1)
+            if (ch == 99) {
+                i = i + 1
+                continue
+            }
+            if (ch == 116 or ch == 117 or ch == 114 or ch == 108) {
+                if (arg.length == 2) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgShort(arg.substring(1, 1))
+                        return 125
+                    }
+                    i = i + 1
+                }
+                i = i + 1
+                continue
+            }
+            emitInvalidOption(arg.substring(1, 1))
+            return 125
+        }
+        break
+    }
+
+    if (argc - i < 2) {
+        emitMissingOperand()
+        return 125
+    }
+    let ctx = process.args[i].clone()
+    i = i + 1
+    let cmd = process.args[i].clone()
+
+    linux {
+        setErrno(0)
+        let fd = open("/proc/self/attr/exec", 1, 0)
+        if (fd < 0) {
+            emitError(formatOne(translate("%s may be used only on a SELinux kernel"), programName()))
+            return 125
+        }
+        let written = write(fd, ctx.clone(), (ctx.length + 1) as Usize)
+        let _ = close(fd)
+        if (written < (0 as I64)) {
+            emitErrnoError(formatOne(translate("failed to set exec context %s"), quoteArg(ctx)), currentErrno())
+            return 125
+        }
+        let mut cmdArgs: Vec<Buffer> = []
+        let mut argvBuf = Buffer.new((argc - i + 1) * 8)
+        let mut ai = 0
+        while (i + ai < argc) {
+            let cb = makeCStr(process.args[i + ai].clone())
+            argvBuf.writeU64LE(ai * 8, cb.address as U64)
+            cmdArgs.push(cb)
+            ai = ai + 1
+        }
+        argvBuf.writeU64LE(ai * 8, 0 as U64)
+        setErrno(0)
+        let _ = execvp(cmd.clone(), argvBuf.address)
+        let err = currentErrno()
+        emitErrnoError(formatOne(translate("failed to run command %s"), quoteArg(cmd)), err)
+        if (err == 2) { return 127 }
+        return 126
+    }
+
+    emitError(formatOne(translate("%s may be used only on a SELinux kernel"), programName()))
+    return 125
+}

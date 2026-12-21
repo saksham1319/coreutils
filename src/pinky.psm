@@ -8,10 +8,14 @@ import std.io
 import std.mem
 import std.process
 import std.string
+import std.sys
 
 private extern fn setutxent()
 private extern fn getutxent() -> Usize
 private extern fn endutxent()
+private extern fn open(path: String borrow, flags: Int, ...) -> Int
+private extern fn close(fd: Int) -> Int
+private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 macos {
     fn utTypeOff() -> Usize { return 296 as Usize }
@@ -73,6 +77,38 @@ fn usage() -> Int {
     return writeMessage(message, 1)
 }
 
+fn readSmallFile(path: String) -> String? {
+    let fd = open(path, 0, 0)
+    if (fd < 0) { return none }
+    let buf = Buffer.new(4096)
+    let n = read(fd, buf.address, 4096 as Usize)
+    let _ = close(fd)
+    if (n <= (0 as I64)) { return "" }
+    return buf.slice(0, n as Int).toString()
+}
+
+fn cStrAt(addr: Usize) -> String {
+    if (addr == (0 as Usize)) { return "" }
+    let mut b = Buffer.withCapacity(64)
+    let mut i: Usize = 0 as Usize
+    loop {
+        let ch = loadU8(addr + i)
+        if (ch == (0 as U8)) { break }
+        b.push(ch)
+        i = i + (1 as Usize)
+    }
+    return b.toString()
+}
+
+macos {
+    fn pwDirOff() -> Usize { return 48 as Usize }
+    fn pwShellOff() -> Usize { return 56 as Usize }
+}
+linux {
+    fn pwDirOff() -> Usize { return 32 as Usize }
+    fn pwShellOff() -> Usize { return 40 as Usize }
+}
+
 fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
@@ -80,6 +116,9 @@ fn main() -> Int {
     let mut includeHeading = true
     let mut includeFullname = true
     let mut includeWhere = true
+    let mut includeHomeShell = true
+    let mut includeProject = true
+    let mut includePlan = true
 
     let mut longNames: Vec<String> = []
     longNames.push("help")
@@ -120,7 +159,9 @@ fn main() -> Int {
                 } else if (ch == 113) {
                     includeFullname = false
                     includeWhere = false
-                } else if (ch == 98 or ch == 104 or ch == 112) { }
+                } else if (ch == 98) { includeHomeShell = false }
+                else if (ch == 104) { includeProject = false }
+                else if (ch == 112) { includePlan = false }
                 else {
                     emitInvalidOption(arg.substring(j, 1))
                     return 1
@@ -148,6 +189,26 @@ fn main() -> Int {
                 let _ = writeStdout("Login name: ".concat(padRight(name, 28), "In real life:  ???\n"))
             } else {
                 let _ = writeStdout("Login name: ".concat(padRight(info.name.clone(), 28), "In real life:  ", info.name, "\n"))
+                let ex = lookupUserExtra(name.clone())
+                if (ex.found) {
+                    let home = ex.home
+                    let shell = ex.shell
+                    if (includeHomeShell) {
+                        let _ = writeStdout("Directory: ".concat(padRight(home.clone(), 29), "Shell:  ", shell, "\n"))
+                    }
+                    if (includeProject and home.length > 0) {
+                        if let proj = readSmallFile(home.concat("/.project")) {
+                            let _ = writeStdout("Project: ".concat(proj))
+                            if (proj.endsWith("\n") == false) { let _ = writeStdout("\n") }
+                        }
+                    }
+                    if (includePlan and home.length > 0) {
+                        if let plan = readSmallFile(home.concat("/.plan")) {
+                            let _ = writeStdout("Plan:\n".concat(plan))
+                            if (plan.length > 0 and plan.endsWith("\n") == false) { let _ = writeStdout("\n") }
+                        }
+                    }
+                }
             }
             ui = ui + 1
         }

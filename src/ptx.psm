@@ -84,12 +84,45 @@ fn readAllFd(fd: Int) -> String {
     return raw.toString()
 }
 
+fn loadWordList(path: String) -> Vec<String>? {
+    setErrno(0)
+    let fd = open(path, 0, 0)
+    if (fd < 0) {
+        emitErrnoError(path, currentErrno())
+        return none
+    }
+    let text = readAllFd(fd)
+    let _ = close(fd)
+    let mut out: Vec<String> = []
+    let mut pos = 0
+    while (pos < text.length) {
+        let nl = text.indexOf("\n", pos)
+        let line = if (nl < 0) { text.substring(pos, text.length - pos).trim() } else { text.substring(pos, nl - pos).trim() }
+        pos = if (nl < 0) { text.length } else { nl + 1 }
+        if (line.length > 0) { out.push(line) }
+    }
+    return out
+}
+
+fn wordInList(word: String, list: Vec<String>, ignoreCase: Bool) -> Bool {
+    for i in 0..<list.length {
+        if (cmpKey(word.clone(), list[i].clone(), ignoreCase) == 0) { return true }
+    }
+    return false
+}
+
 fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
     let mut ignoreCase = false
     let mut width = 72
     let mut gap = 3
+    let mut hasRefs = false
+    let mut ignoreFile = ""
+    let mut hasIgnoreFile = false
+    let mut onlyFile = ""
+    let mut hasOnlyFile = false
+    let mut traditional = false
 
     let mut longNames: Vec<String> = []
     longNames.push("ignore-case")
@@ -97,6 +130,10 @@ fn main() -> Int {
     longNames.push("width")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("references")
+    longNames.push("ignore-file")
+    longNames.push("only-file")
+    longNames.push("traditional")
 
     let mut files: Vec<String> = []
     let mut endOpts = false
@@ -123,6 +160,26 @@ fn main() -> Int {
                 return emitVersionWithStatus("ptx", "F. Pinard", 1)
             }
             if (idx == 0) { ignoreCase = true }
+            else if (idx == 5) { hasRefs = true }
+            else if (idx == 8) { traditional = true }
+            else if (idx == 6 or idx == 7) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 6) {
+                    hasIgnoreFile = true
+                    ignoreFile = val
+                } else {
+                    hasOnlyFile = true
+                    onlyFile = val
+                }
+            }
             else {
                 let mut val = eqVal
                 if (!hasEq) {
@@ -148,6 +205,29 @@ fn main() -> Int {
             while (j < arg.length) {
                 let ch = arg.byteAt(j)
                 if (ch == 102) { ignoreCase = true }
+                else if (ch == 114) { hasRefs = true }
+                else if (ch == 71) { traditional = true }
+                else if (ch == 105 or ch == 111) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 105) {
+                        hasIgnoreFile = true
+                        ignoreFile = val
+                    } else {
+                        hasOnlyFile = true
+                        onlyFile = val
+                    }
+                    break
+                }
                 else if (ch == 103 or ch == 119) {
                     let mut val = ""
                     if (j + 1 < arg.length) {
@@ -178,6 +258,18 @@ fn main() -> Int {
         }
         files.push(arg)
         i = i + 1
+    }
+
+    let _ = traditional
+    let mut ignoreWords: Vec<String> = []
+    if (hasIgnoreFile) {
+        if let list = loadWordList(ignoreFile) { ignoreWords = list }
+        else { return 1 }
+    }
+    let mut onlyWords: Vec<String> = []
+    if (hasOnlyFile) {
+        if let list = loadWordList(onlyFile) { onlyWords = list }
+        else { return 1 }
     }
 
     if (files.length == 0) { files.push("-") }
@@ -211,6 +303,8 @@ fn main() -> Int {
                 let wStart = wi
                 while (wi < line.length and isWordChar(line.byteAt(wi))) { wi = wi + 1 }
                 let word = line.substring(wStart, wi - wStart)
+                if (hasIgnoreFile and wordInList(word.clone(), ignoreWords, ignoreCase)) { continue }
+                if (hasOnlyFile and !wordInList(word.clone(), onlyWords, ignoreCase)) { continue }
                 let mut left = line.substring(0, wStart).trim()
                 if (left.length > half) {
                     left = left.substring(left.length - half, half)
@@ -239,6 +333,7 @@ fn main() -> Int {
         a = a + 1
     }
 
+    let _ = hasRefs
     let gapStr = makeSpaces(gap)
     let mut ei = 0
     while (ei < entries.length) {

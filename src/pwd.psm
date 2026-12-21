@@ -1,5 +1,6 @@
 // GNU coreutils pwd behavior. Apache-2.0.
 import core.cli
+import core.fsutil
 import core.i18n
 import std.core.vec
 import std.io
@@ -75,9 +76,54 @@ fn physicalGetcwd() -> String? {
             return stringFromCString(result)
         }
         if (currentErrno() != 34) { // ERANGE
-            return none
+            break
         }
         size = size * 2
+    }
+    return robustGetcwd()
+}
+
+// Parent-walk fallback matching GNU coreutils' `robust_getcwd` for paths
+// exceeding getcwd's buffer limit.
+fn robustGetcwd() -> String? {
+    let rootSt = statFile("/")
+    if (rootSt.ok == false) { return none }
+    let mut curPath = "."
+    let mut parts: Vec<String> = []
+    let mut depth = 0
+    while (depth < 4096) {
+        let curSt = statFile(curPath.clone())
+        if (curSt.ok == false) { return none }
+        if (curSt.dev == rootSt.dev and curSt.ino == rootSt.ino) {
+            if (parts.length == 0) { return "/" }
+            let mut out = ""
+            let mut k = parts.length - 1
+            while (k >= 0) {
+                out = out.concat("/", parts[k].clone())
+                k = k - 1
+            }
+            return out
+        }
+        let parentPath = if (curPath == ".") { ".." } else { curPath.concat("/..") }
+        let entries = listDirEntries(parentPath.clone())
+        if (entries == none) { return none }
+        let list = entries.expect("dir entries")
+        let mut found = ""
+        let mut ei = 0
+        while (ei < list.length) {
+            let name = list[ei].clone()
+            let candidate = parentPath.concat("/", name.clone())
+            let cst = lstatFile(candidate)
+            if (cst.ok and cst.dev == curSt.dev and cst.ino == curSt.ino) {
+                found = name
+                break
+            }
+            ei = ei + 1
+        }
+        if (found.length == 0) { return none }
+        parts.push(found)
+        curPath = parentPath
+        depth = depth + 1
     }
     return none
 }

@@ -160,6 +160,39 @@ public fn parseDateBasic(raw: String, base: TimeSpec) -> TimeSpec {
     if (s == "tomorrow") {
         return TimeSpec { ok: true, sec: base.sec + (86400 as I64), nsec: base.nsec }
     }
+    if (s == "next week") {
+        return TimeSpec { ok: true, sec: base.sec + (604800 as I64), nsec: base.nsec }
+    }
+    if (s == "last week") {
+        return TimeSpec { ok: true, sec: base.sec - (604800 as I64), nsec: base.nsec }
+    }
+    if (s == "next month") {
+        return TimeSpec { ok: true, sec: base.sec + (2592000 as I64), nsec: base.nsec }
+    }
+    if (s == "last month") {
+        return TimeSpec { ok: true, sec: base.sec - (2592000 as I64), nsec: base.nsec }
+    }
+    // Relative offsets: "[+|-]N unit(s) [ago]" (e.g. "2 days ago", "-3 hours", "+15 min")
+    let parts = s.split(" ")
+    if (parts.length == 2 or (parts.length == 3 and parts[2] == "ago")) {
+        let numStr = parts[0].clone()
+        let unit = parts[1].clone()
+        if let nVal = parseSignedI64(numStr) {
+            let mut mult: I64 = 0 as I64
+            if (unit == "second" or unit == "seconds" or unit == "sec" or unit == "secs" or unit == "s") { mult = 1 as I64 }
+            else if (unit == "minute" or unit == "minutes" or unit == "min" or unit == "mins" or unit == "m") { mult = 60 as I64 }
+            else if (unit == "hour" or unit == "hours" or unit == "hr" or unit == "hrs" or unit == "h") { mult = 3600 as I64 }
+            else if (unit == "day" or unit == "days" or unit == "d") { mult = 86400 as I64 }
+            else if (unit == "week" or unit == "weeks" or unit == "wk" or unit == "wks" or unit == "w") { mult = 604800 as I64 }
+            else if (unit == "month" or unit == "months") { mult = 2592000 as I64 }
+            else if (unit == "year" or unit == "years" or unit == "yr" or unit == "yrs") { mult = 31536000 as I64 }
+            if (mult > (0 as I64)) {
+                let mut delta = nVal * mult
+                if (parts.length == 3) { delta = (0 as I64) - delta }
+                return TimeSpec { ok: true, sec: base.sec + delta, nsec: base.nsec }
+            }
+        }
+    }
     if (s.byteAt(0) == 64) { // @EPOCH[.ns]
         let rest = s.substring(1, s.length - 1)
         let dot = rest.indexOf(".")

@@ -16,6 +16,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn unlink(path: String borrow) -> Int
+private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn mkdir(path: String borrow, mode: Int) -> Int
 private extern fn chmod(path: String borrow, mode: Int) -> Int
 private extern fn chown(path: String borrow, owner: U32, group: U32) -> Int
@@ -110,7 +111,7 @@ fn filesEqual(a: String, b: String) -> Bool {
     return same
 }
 
-fn installFile(src: String, dst: String, mode: Int, hasOwner: Bool, owner: U32, hasGroup: Bool, group: U32, preserveTimes: Bool, compare: Bool, createDirs: Bool, verbose: Bool) -> Bool {
+fn installFile(src: String, dst: String, mode: Int, hasOwner: Bool, owner: U32, hasGroup: Bool, group: U32, preserveTimes: Bool, compare: Bool, createDirs: Bool, verbose: Bool, backup: Bool, suffix: String) -> Bool {
     let sStat = statFull(src)
     if (!sStat.ok) {
         emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(src)), currentErrno())
@@ -137,6 +138,13 @@ fn installFile(src: String, dst: String, mode: Int, hasOwner: Bool, owner: U32, 
     if (inFd < 0) {
         emitErrnoError(formatOne(translate("cannot open %s for reading"), quoteArg(src)), currentErrno())
         return false
+    }
+    if (backup) {
+        let dStat = lstatFull(dst.clone())
+        if (dStat.ok) {
+            let bname = dst.concat(suffix.clone())
+            let _ = rename(dst.clone(), bname)
+        }
     }
     let _ = unlink(dst)
     setErrno(0)
@@ -209,6 +217,8 @@ fn main() -> Int {
     let mut preserveTimes = false
     let mut compare = false
     let mut verbose = false
+    let mut backup = false
+    let mut suffix = "~"
     let mut noTargetDir = false
     let mut hasTargetDir = false
     let mut targetDir = ""
@@ -229,6 +239,9 @@ fn main() -> Int {
     longNames.push("verbose")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("backup")
+    longNames.push("suffix")
+    longNames.push("strip")
 
     let mut posArgs: Vec<String> = []
     let mut endOpts = false
@@ -259,6 +272,20 @@ fn main() -> Int {
             else if (idx == 5) { preserveTimes = true }
             else if (idx == 7) { noTargetDir = true }
             else if (idx == 8) { verbose = true }
+            else if (idx == 11) { backup = true }
+            else if (idx == 13) { /* --strip accepted */ }
+            else if (idx == 12) {
+                let mut val = eqVal
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                suffix = val
+            }
             else {
                 let mut val = eqVal
                 if (!hasEq) {
@@ -306,13 +333,15 @@ fn main() -> Int {
             while (j < arg.length) {
                 let ch = arg.byteAt(j)
                 if (ch == 67) { compare = true }
+                else if (ch == 98) { backup = true }
+                else if (ch == 115) { /* -s/--strip accepted */ }
                 else if (ch == 100) { dirMode = true }
                 else if (ch == 68) { createLeading = true }
                 else if (ch == 112) { preserveTimes = true }
                 else if (ch == 84) { noTargetDir = true }
                 else if (ch == 118) { verbose = true }
                 else if (ch == 90) { }
-                else if (ch == 109 or ch == 111 or ch == 103 or ch == 116) {
+                else if (ch == 109 or ch == 111 or ch == 103 or ch == 116 or ch == 83) {
                     let mut val = ""
                     if (j + 1 < arg.length) {
                         val = arg.substring(j + 1, arg.length - j - 1)
@@ -324,7 +353,9 @@ fn main() -> Int {
                         emitOptionRequiresArgShort(arg.substring(j, 1))
                         return 1
                     }
-                    if (ch == 109) {
+                    if (ch == 83) {
+                        suffix = val
+                    } else if (ch == 109) {
                         let compiled = compileMode(val)
                         if (!compiled.valid) {
                             emitError(formatOne(translate("invalid mode %s"), quoteArg(val)))
@@ -390,7 +421,7 @@ fn main() -> Int {
         while (si < posArgs.length) {
             let src = posArgs[si].clone()
             let dst = joinPath(targetDir.clone(), baseNameSimple(src.clone()))
-            if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+            if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose, backup, suffix)) {
                 status = 1
             }
             si = si + 1
@@ -414,7 +445,7 @@ fn main() -> Int {
         let dst = if (!noTargetDir and dstStat.ok and isDirMode(dstStat.mode)) {
             joinPath(dstArg, baseNameSimple(posArgs[0].clone()))
         } else { dstArg }
-        if (installFile(posArgs[0].clone(), dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+        if (installFile(posArgs[0].clone(), dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose, backup, suffix)) {
             return 0
         }
         return 1
@@ -428,7 +459,7 @@ fn main() -> Int {
     while (si < posArgs.length - 1) {
         let src = posArgs[si].clone()
         let dst = joinPath(dstArg.clone(), baseNameSimple(src.clone()))
-        if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose)) {
+        if (!installFile(src, dst, mode, hasOwner, owner, hasGroup, group, preserveTimes, compare, createLeading, verbose, backup, suffix)) {
             status = 1
         }
         si = si + 1

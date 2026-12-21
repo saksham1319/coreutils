@@ -11,12 +11,15 @@ import std.process
 import std.string
 
 private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
+private extern fn statvfs(path: String borrow, buf: Usize) -> Int
 
 fn usage() -> Int {
     let prog = programName()
     let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
         .concat(translate("Display file or file system status.\n\n"))
         .concat(translate("  -L, --dereference     follow links\n"))
+        .concat(translate("  -f, --file-system     display file system status instead of file status\n"))
+        .concat(translate("      --cached=MODE     specify how to use cached attributes\n"))
         .concat(translate("  -c  --format=FORMAT   use the specified FORMAT instead of the default;\n"))
         .concat(translate("                          output a newline after each use of FORMAT\n"))
         .concat(translate("      --printf=FORMAT   like --format, but interpret backslash escapes,\n"))
@@ -210,10 +213,99 @@ fn expandFormat(fmt: String, path: String, st: FullStat, interpretEsc: Bool) -> 
     return out.toString()
 }
 
+fn expandFsFormat(fmt: String, path: String, vfs: Buffer, interpretEsc: Bool) -> String {
+    let mut bsize: U64 = 0 as U64
+    let mut frsize: U64 = 0 as U64
+    let mut blocks: U64 = 0 as U64
+    let mut bfree: U64 = 0 as U64
+    let mut bavail: U64 = 0 as U64
+    let mut files: U64 = 0 as U64
+    let mut ffree: U64 = 0 as U64
+    let mut fsid: U64 = 0 as U64
+    let mut namemax: U64 = 0 as U64
+    macos {
+        bsize = vfs.readU64LE(0)
+        frsize = vfs.readU64LE(8)
+        blocks = vfs.readU32LE(16) as U64
+        bfree = vfs.readU32LE(20) as U64
+        bavail = vfs.readU32LE(24) as U64
+        files = vfs.readU32LE(28) as U64
+        ffree = vfs.readU32LE(32) as U64
+        fsid = vfs.readU64LE(40)
+        namemax = vfs.readU64LE(56)
+    }
+    linux {
+        bsize = vfs.readU64LE(0)
+        frsize = vfs.readU64LE(8)
+        blocks = vfs.readU64LE(16)
+        bfree = vfs.readU64LE(24)
+        bavail = vfs.readU64LE(32)
+        files = vfs.readU64LE(40)
+        ffree = vfs.readU64LE(48)
+        fsid = vfs.readU64LE(64)
+        namemax = vfs.readU64LE(80)
+    }
+    if (frsize == (0 as U64)) { frsize = bsize }
+    let mut out = Buffer.withCapacity(fmt.length + 32)
+    let mut i = 0
+    while (i < fmt.length) {
+        let ch = fmt.byteAt(i)
+        if (interpretEsc and ch == 92 and i + 1 < fmt.length) {
+            let nx = fmt.byteAt(i + 1)
+            if (nx == 110) {
+                out.push(10 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 116) {
+                out.push(9 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 114) {
+                out.push(13 as U8)
+                i = i + 2
+                continue
+            }
+            if (nx == 92) {
+                out.push(92 as U8)
+                i = i + 2
+                continue
+            }
+        }
+        if (ch != 37 or i + 1 >= fmt.length) {
+            out.push(ch as U8)
+            i = i + 1
+            continue
+        }
+        let spec = fmt.byteAt(i + 1)
+        i = i + 2
+        let mut rep = ""
+        if (spec == 37) { rep = "%" }
+        else if (spec == 97) { rep = bavail.toString() }
+        else if (spec == 98) { rep = blocks.toString() }
+        else if (spec == 99) { rep = files.toString() }
+        else if (spec == 100) { rep = ffree.toString() }
+        else if (spec == 102) { rep = bfree.toString() }
+        else if (spec == 105) { rep = toHexLower(fsid) }
+        else if (spec == 108) { rep = namemax.toString() }
+        else if (spec == 110) { rep = path.clone() }
+        else if (spec == 115) { rep = frsize.toString() }
+        else if (spec == 83) { rep = bsize.toString() }
+        else if (spec == 84) { rep = "unknown" }
+        else { rep = "%".concat(fmt.substring(i - 1, 1)) }
+        for k in 0..<rep.length {
+            out.push(rep.byteAt(k) as U8)
+        }
+    }
+    return out.toString()
+}
+
 fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
     let mut followLinks = false
+    let mut fileSystem = false
     let mut terse = false
     let mut hasFmt = false
     let mut fmt = ""
@@ -226,6 +318,8 @@ fn main() -> Int {
     longNames.push("terse")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("file-system")
+    longNames.push("cached")
 
     let mut files: Vec<String> = []
     let mut endOpts = false
@@ -256,6 +350,16 @@ fn main() -> Int {
                 i = i + 1
                 continue
             }
+            if (idx == 6) {
+                fileSystem = true
+                i = i + 1
+                continue
+            }
+            if (idx == 7) {
+                if (!hasEq) { i = i + 1 }
+                i = i + 1
+                continue
+            }
             if (idx == 3) {
                 terse = true
                 i = i + 1
@@ -281,6 +385,7 @@ fn main() -> Int {
             while (j < arg.length) {
                 let ch = arg.byteAt(j)
                 if (ch == 76) { followLinks = true }
+                else if (ch == 102) { fileSystem = true }
                 else if (ch == 116) { terse = true }
                 else if (ch == 99) {
                     let mut val = ""
@@ -318,7 +423,13 @@ fn main() -> Int {
 
     let mut effFmt = fmt
     if (!hasFmt) {
-        if (terse) {
+        if (fileSystem) {
+            if (terse) {
+                effFmt = "%n %i %l %T %s %S %b %f %a %c %d"
+            } else {
+                effFmt = "  File: \"%n\"\n    ID: %i Namelen: %l     Type: %T\nBlock size: %s       Fundamental block size: %S\nBlocks: Total: %b\tFree: %f\tAvailable: %a\nInodes: Total: %c\tFree: %d"
+            }
+        } else if (terse) {
             effFmt = "%n %s %b %f %u %g %D %i %h 0 0 %X %Y %Z %W %o"
         } else {
             effFmt = "  File: %N\n  Size: %s\tBlocks: %b\tIO Block: %o   %F\nDevice: %d\tInode: %i\tLinks: %h\nAccess: (%a/%A)  Uid: (%u/%U)   Gid: (%g/%G)\nAccess: %x\nModify: %y\nChange: %z\n Birth: %w"
@@ -329,14 +440,27 @@ fn main() -> Int {
     let mut fi = 0
     while (fi < files.length) {
         let p = files[fi].clone()
-        let st = if (followLinks) { statFull(p) } else { lstatFull(p) }
-        if (!st.ok) {
-            emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(p)), currentErrno())
-            ok = false
+        if (fileSystem) {
+            let vfs = Buffer.new(128)
+            setErrno(0)
+            if (statvfs(p.clone(), vfs.address) != 0) {
+                emitErrnoError(formatOne(translate("cannot read file system information for %s"), quoteArg(p)), currentErrno())
+                ok = false
+            } else {
+                let mut rendered = expandFsFormat(effFmt, p, vfs, isPrintf)
+                if (!isPrintf) { rendered = rendered.concat("\n") }
+                if (!writeStdout(rendered)) { return reportWriteError(1) }
+            }
         } else {
-            let mut rendered = expandFormat(effFmt, p, st, isPrintf)
-            if (!isPrintf) { rendered = rendered.concat("\n") }
-            if (!writeStdout(rendered)) { return reportWriteError(1) }
+            let st = if (followLinks) { statFull(p) } else { lstatFull(p) }
+            if (!st.ok) {
+                emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(p)), currentErrno())
+                ok = false
+            } else {
+                let mut rendered = expandFormat(effFmt, p, st, isPrintf)
+                if (!isPrintf) { rendered = rendered.concat("\n") }
+                if (!writeStdout(rendered)) { return reportWriteError(1) }
+            }
         }
         fi = fi + 1
     }

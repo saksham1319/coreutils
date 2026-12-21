@@ -9,6 +9,18 @@ import std.string
 
 private extern fn statvfs(path: String borrow, buf: Usize) -> Int
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+macos {
+    private extern fn getfsstat(buf: Usize, bufsize: Int, mode: Int) -> Int
+    fn fsstatStructSize() -> Int { return 2168 } // sizeof(struct statfs) on Darwin 64-bit
+    fn fsstatTypeOff() -> Int { return 72 }     // f_fstypename[16]
+    fn fsstatMntOnOff() -> Int { return 88 }    // f_mntonname[1024]
+    fn fsstatMntFromOff() -> Int { return 1112 }// f_mntfromname[1024]
+}
+linux {
+    private extern fn open(path: String borrow, flags: Int, ...) -> Int
+    private extern fn close(fd: Int) -> Int
+    private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
+}
 
 fn usage() -> Int {
     let prog = programName()
@@ -110,6 +122,92 @@ fn formatCount(bytes: U64, human: Bool, si: Bool, blockSize: U64) -> String {
     return (bytes / blockSize).toString()
 }
 
+struct MountEntry {
+    fsname: String
+    dir: String
+    fstype: String
+}
+
+fn readBufCStr(buf: Buffer, off: Int, maxLen: Int) -> String {
+    let mut out = Buffer.withCapacity(maxLen)
+    let mut i = 0
+    while (i < maxLen) {
+        let ch = buf.readU8(off + i)
+        if (ch == (0 as U8)) { break }
+        out.push(ch)
+        i = i + 1
+    }
+    return out.toString()
+}
+
+fn readMountTable() -> Vec<MountEntry> {
+    let mut out: Vec<MountEntry> = []
+    macos {
+        let count = getfsstat(0 as Usize, 0, 2) // MNT_NOWAIT = 2
+        if (count > 0) {
+            let sz = fsstatStructSize()
+            let buf = Buffer.new(count * sz)
+            let got = getfsstat(buf.address, count * sz, 2)
+            let mut i = 0
+            while (i < got) {
+                let base = i * sz
+                let fstype = readBufCStr(buf, base + fsstatTypeOff(), 16)
+                let dir = readBufCStr(buf, base + fsstatMntOnOff(), 1024)
+                let fsname = readBufCStr(buf, base + fsstatMntFromOff(), 1024)
+                if (dir.length > 0) {
+                    out.push(MountEntry { fsname: fsname, dir: dir, fstype: fstype })
+                }
+                i = i + 1
+            }
+        }
+    }
+    linux {
+        let fd = open("/proc/mounts", 0, 0)
+        if (fd >= 0) {
+            let mut raw = Buffer.withCapacity(4096)
+            let chunk = Buffer.new(4096)
+            loop {
+                let n = read(fd, chunk.address, 4096 as Usize)
+                if (n <= (0 as I64)) { break }
+                raw.append(chunk.slice(0, n as Int))
+            }
+            let _ = close(fd)
+            let text = raw.toString()
+            let mut pos = 0
+            while (pos < text.length) {
+                let nl = text.indexOf("\n", pos)
+                let line = if (nl < 0) { text.substring(pos, text.length - pos) } else { text.substring(pos, nl - pos) }
+                pos = if (nl < 0) { text.length } else { nl + 1 }
+                let parts = line.split(" ")
+                if (parts.length >= 3) {
+                    out.push(MountEntry { fsname: parts[0].clone(), dir: parts[1].clone(), fstype: parts[2].clone() })
+                }
+            }
+        }
+    }
+    if (out.length == 0) {
+        out.push(MountEntry { fsname: "/", dir: "/", fstype: "unknown" })
+    }
+    return out
+}
+
+fn strInVec(s: String, v: Vec<String>) -> Bool {
+    for i in 0..<v.length {
+        if (v[i] == s) { return true }
+    }
+    return false
+}
+
+fn padRight(s: String, w: Int) -> String {
+    let mut pad = w - s.length
+    let mut out = s
+    while (pad > 0) {
+        out = out.concat(" ")
+        pad = pad - 1
+    }
+    return out
+}
+
 fn main() -> Int {
     initializeLocale()
     let argc = process.args.count
@@ -118,6 +216,9 @@ fn main() -> Int {
     let mut inodes = false
     let mut blockSize: U64 = 1024 as U64
     let mut showTotal = false
+    let mut printType = false
+    let mut includeTypes: Vec<String> = []
+    let mut excludeTypes: Vec<String> = []
 
     let mut longNames: Vec<String> = []
     longNames.push("human-readable")
@@ -127,6 +228,9 @@ fn main() -> Int {
     longNames.push("total")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("print-type")
+    longNames.push("type")
+    longNames.push("exclude-type")
 
     let mut paths: Vec<String> = []
     let mut endOpts = false
@@ -159,6 +263,20 @@ fn main() -> Int {
             } else if (idx == 2) { inodes = true }
             else if (idx == 3) { }
             else if (idx == 4) { showTotal = true }
+            else if (idx == 7) { printType = true }
+            else if (idx == 8 or idx == 9) {
+                let hasEq = hasOptionEquals(arg.clone())
+                let mut val = optionValuePart(arg.clone())
+                if (!hasEq) {
+                    if (i + 1 >= argc) {
+                        emitOptionRequiresArgLong(name)
+                        return 1
+                    }
+                    i = i + 1
+                    val = process.args[i].clone()
+                }
+                if (idx == 8) { includeTypes.push(val) } else { excludeTypes.push(val) }
+            }
             i = i + 1
             continue
         }
@@ -176,6 +294,22 @@ fn main() -> Int {
                 else if (ch == 107) { blockSize = 1024 as U64 }
                 else if (ch == 109) { blockSize = 1048576 as U64 }
                 else if (ch == 80) { }
+                else if (ch == 84) { printType = true }
+                else if (ch == 116 or ch == 120) {
+                    let mut val = ""
+                    if (j + 1 < arg.length) {
+                        val = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else if (i + 1 < argc) {
+                        i = i + 1
+                        val = process.args[i].clone()
+                    } else {
+                        emitOptionRequiresArgShort(arg.substring(j, 1))
+                        return 1
+                    }
+                    if (ch == 116) { includeTypes.push(val) } else { excludeTypes.push(val) }
+                    break
+                }
                 else {
                     emitInvalidOption(arg.substring(j, 1))
                     return 1
@@ -189,18 +323,42 @@ fn main() -> Int {
         i = i + 1
     }
 
+    let mounts = readMountTable()
+    let mut rows: Vec<MountEntry> = []
     if (paths.length == 0) {
-        paths.push("/")
+        for mi in 0..<mounts.length {
+            let m = mounts[mi]
+            if (includeTypes.length > 0 and !strInVec(m.fstype.clone(), includeTypes)) { continue }
+            if (excludeTypes.length > 0 and strInVec(m.fstype.clone(), excludeTypes)) { continue }
+            rows.push(MountEntry { fsname: m.fsname.clone(), dir: m.dir.clone(), fstype: m.fstype.clone() })
+        }
+    } else {
+        for pi in 0..<paths.length {
+            let p = paths[pi].clone()
+            let mut matchedType = "unknown"
+            let mut matchedFs = p.clone()
+            for mi in 0..<mounts.length {
+                let m = mounts[mi]
+                if (p == m.dir or (m.dir != "/" and p.startsWith(m.dir.clone().concat("/")))) {
+                    matchedType = m.fstype.clone()
+                    matchedFs = m.fsname.clone()
+                }
+            }
+            if (includeTypes.length > 0 and !strInVec(matchedType.clone(), includeTypes)) { continue }
+            if (excludeTypes.length > 0 and strInVec(matchedType.clone(), excludeTypes)) { continue }
+            rows.push(MountEntry { fsname: matchedFs, dir: p, fstype: matchedType })
+        }
     }
 
+    let typeHdr = if (printType) { " Type  " } else { " " }
     let hdr = if (inodes) {
-        "Filesystem       Inodes   IUsed   IFree IUse% Mounted on\n"
+        "Filesystem".concat(typeHdr, "    Inodes   IUsed   IFree IUse% Mounted on\n")
     } else if (human or si) {
-        "Filesystem      Size  Used Avail Use% Mounted on\n"
+        "Filesystem".concat(typeHdr, "    Size  Used Avail Use% Mounted on\n")
     } else if (blockSize == (1048576 as U64)) {
-        "Filesystem     1M-blocks  Used Available Capacity Mounted on\n"
+        "Filesystem".concat(typeHdr, "  1M-blocks  Used Available Capacity Mounted on\n")
     } else {
-        "Filesystem     1K-blocks  Used Available Use% Mounted on\n"
+        "Filesystem".concat(typeHdr, "  1K-blocks  Used Available Use% Mounted on\n")
     }
     let _ = writeStdout(hdr)
 
@@ -209,9 +367,11 @@ fn main() -> Int {
     let mut sumAvail: U64 = 0 as U64
     let mut status = 0
     let mut pi = 0
-    while (pi < paths.length) {
-        let p = paths[pi].clone()
+    while (pi < rows.length) {
+        let entry = rows[pi]
+        let p = entry.dir.clone()
         let v = queryVfs(p.clone())
+        let typeCol = if (printType) { " ".concat(padRight(entry.fstype.clone(), 5), " ") } else { " " }
         if (!v.ok) {
             emitErrnoError(p, currentErrno())
             status = 1
@@ -223,7 +383,7 @@ fn main() -> Int {
             sumTotal = sumTotal + total
             sumUsed = sumUsed + used
             sumAvail = sumAvail + free
-            let line = p.concat(" ", padLeft(total.toString(), 8), " ", padLeft(used.toString(), 7), " ", padLeft(free.toString(), 7), " ", padLeft(pct, 4), " ", p, "\n")
+            let line = entry.fsname.clone().concat(typeCol, padLeft(total.toString(), 8), " ", padLeft(used.toString(), 7), " ", padLeft(free.toString(), 7), " ", padLeft(pct, 4), " ", p, "\n")
             let _ = writeStdout(line)
         } else {
             let total = v.blocks * v.frsize
@@ -238,7 +398,7 @@ fn main() -> Int {
             let tS = formatCount(total, human, si, blockSize)
             let uS = formatCount(used, human, si, blockSize)
             let aS = formatCount(avail, human, si, blockSize)
-            let line = p.concat(" ", padLeft(tS, 8), " ", padLeft(uS, 5), " ", padLeft(aS, 5), " ", padLeft(pct, 4), " ", p, "\n")
+            let line = entry.fsname.clone().concat(typeCol, padLeft(tS, 8), " ", padLeft(uS, 5), " ", padLeft(aS, 5), " ", padLeft(pct, 4), " ", p, "\n")
             let _ = writeStdout(line)
         }
         pi = pi + 1

@@ -1,6 +1,7 @@
-// GNU coreutils factor behavior (64-bit exact). Apache-2.0.
+// GNU coreutils factor behavior (64-bit fast path + std.bigint arbitrary precision). Apache-2.0.
 import core.cli
 import core.i18n
+import std.bigint
 import std.core.vec
 import std.io
 import std.mem
@@ -216,8 +217,202 @@ fn factorOne(raw: String, exponents: Bool) -> Bool {
         }
         return true
     }
+    if let bigN = parseBigFactor(raw.clone()) {
+        return factorBig(bigN, exponents)
+    }
     emitError(formatOne(translate("%s is not a valid positive integer"), quoteArg(raw)))
     return false
+}
+
+fn parseBigFactor(text: String) -> BigInt? {
+    let mut i = 0
+    while (i < text.length and (text.byteAt(i) == 32 or text.byteAt(i) == 9 or text.byteAt(i) == 10)) {
+        i = i + 1
+    }
+    if (i < text.length and text.byteAt(i) == 43) { i = i + 1 }
+    if (i >= text.length) { return none }
+    let start = i
+    while (i < text.length) {
+        let ch = text.byteAt(i)
+        if (ch < 48 or ch > 57) { return none }
+        i = i + 1
+    }
+    return fromString(text.substring(start, text.length - start), 10)
+}
+
+fn isProbablePrimeBig(n: BigInt) -> Bool {
+    let two = fromInt(2)
+    if (n.cmp(two) < 0) { return false }
+    if (n == two or n == fromInt(3) or n == fromInt(5) or n == fromInt(7)) { return true }
+    if (n.isEven() or n.rem(fromInt(3)).isZero() or n.rem(fromInt(5)).isZero()) { return false }
+    let nMinusOne = n - one()
+    let mut d = nMinusOne.copyOf()
+    let mut s = 0
+    while (d.isEven()) {
+        d = d.shr(1)
+        s = s + 1
+    }
+    let bases: Vec<Int> = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+    for bi in 0..<bases.length {
+        let a = fromInt(bases[bi])
+        if (a.cmp(n) >= 0) { continue }
+        let mut x = a.modPow(d, n)
+        if (x == one() or x == nMinusOne) { continue }
+        let mut composite = true
+        let mut r = 1
+        while (r < s) {
+            x = (x * x).rem(n)
+            if (x == nMinusOne) {
+                composite = false
+                break
+            }
+            r = r + 1
+        }
+        if (composite) { return false }
+    }
+    return true
+}
+
+// Brent's cycle-detection variant of Pollard's rho with batched gcd (batch=128).
+fn pollardRhoBig(n: BigInt) -> BigInt {
+    if (n.isEven()) { return fromInt(2) }
+    let mut c = one()
+    let m = 128
+    loop {
+        let mut y = fromInt(2)
+        let mut r = 1
+        let mut q = one()
+        let mut g = one()
+        let mut x = y.copyOf()
+        let mut ys = y.copyOf()
+        while (g == one()) {
+            x = y.copyOf()
+            let mut i = 0
+            while (i < r) {
+                y = ((y * y) + c).rem(n)
+                i = i + 1
+            }
+            let mut k = 0
+            while (k < r and g == one()) {
+                ys = y.copyOf()
+                let mut lim = m
+                if (r - k < lim) { lim = r - k }
+                let mut j = 0
+                while (j < lim) {
+                    y = ((y * y) + c).rem(n)
+                    let diff = if (x.cmp(y) > 0) { x - y } else { y - x }
+                    q = (q * diff).rem(n)
+                    j = j + 1
+                }
+                g = q.gcd(n)
+                k = k + lim
+            }
+            r = r * 2
+        }
+        if (g == n) {
+            loop {
+                ys = ((ys * ys) + c).rem(n)
+                let diff = if (x.cmp(ys) > 0) { x - ys } else { ys - x }
+                g = diff.gcd(n)
+                if (g.cmp(one()) > 0) { break }
+            }
+        }
+        if (g != n) { return g }
+        c = c + one()
+    }
+}
+
+fn factorBigRec(n: BigInt, inout out: Vec<String>) {
+    if (n.cmp(one()) <= 0) { return }
+    if let small = n.toU64() {
+        let mut smallFactors: Vec<U64> = []
+        factorRec(small, smallFactors)
+        for i in 0..<smallFactors.length {
+            out.push(smallFactors[i].toString())
+        }
+        return
+    }
+    if (isProbablePrimeBig(n)) {
+        out.push(n.toString())
+        return
+    }
+    let d = pollardRhoBig(n)
+    factorBigRec(d, out)
+    factorBigRec(n / d, out)
+}
+
+fn cmpFactorStr(a: String, b: String) -> Int {
+    if (a.length < b.length) { return -1 }
+    if (a.length > b.length) { return 1 }
+    let mut i = 0
+    while (i < a.length) {
+        let ab = a.byteAt(i)
+        let bb = b.byteAt(i)
+        if (ab < bb) { return -1 }
+        if (ab > bb) { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn factorBig(n: BigInt, exponents: Bool) -> Bool {
+    let mut factors: Vec<String> = []
+    let mut rem = n.copyOf()
+    let mut p: U64 = 2 as U64
+    while (rem.cmp(one()) > 0 and p < (1000 as U64)) {
+        let bp = fromU64(p)
+        loop {
+            let qr = rem.divMod(bp)
+            if (qr.remainder.isZero() == false) { break }
+            factors.push(p.toString())
+            rem = qr.quotient.copyOf()
+        }
+        if (p == (2 as U64)) { p = 3 as U64 }
+        else { p = p + (2 as U64) }
+    }
+    if (rem.cmp(one()) > 0) {
+        factorBigRec(rem, factors)
+    }
+    // Insertion sort ascending by numeric decimal length then lexicographic value.
+    let mut i = 1
+    while (i < factors.length) {
+        let key = factors[i].clone()
+        let mut j = i - 1
+        while (j >= 0 and cmpFactorStr(factors[j].clone(), key.clone()) > 0) {
+            factors[j + 1] = factors[j].clone()
+            j = j - 1
+        }
+        factors[j + 1] = key
+        i = i + 1
+    }
+    let mut line = n.toString().concat(":")
+    if (exponents) {
+        let mut k = 0
+        while (k < factors.length) {
+            let f = factors[k].clone()
+            let mut e = 1
+            while (k + e < factors.length and factors[k + e] == f) {
+                e = e + 1
+            }
+            line = line.concat(" ", f)
+            if (e > 1) {
+                line = line.concat("^", e.toString())
+            }
+            k = k + e
+        }
+    } else {
+        let mut k = 0
+        while (k < factors.length) {
+            line = line.concat(" ", factors[k].clone())
+            k = k + 1
+        }
+    }
+    line = line.concat("\n")
+    if (writeStdout(line) == false) {
+        reportWriteError(1)
+        return false
+    }
+    return true
 }
 
 fn main() -> Int {

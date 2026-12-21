@@ -145,6 +145,10 @@ fn main() -> Int {
     let mut header = ""
     let mut indent = 0
     let mut formFeed = false
+    let mut mergeFiles = false
+    let mut sepStr = "\t"
+    let mut hasSep = false
+    let mut columns = 1
 
     let mut longNames: Vec<String> = []
     longNames.push("double-space")
@@ -157,6 +161,8 @@ fn main() -> Int {
     longNames.push("omit-pagination")
     longNames.push("help")
     longNames.push("version")
+    longNames.push("merge")
+    longNames.push("separator")
 
     let mut files: Vec<String> = []
     let mut endOpts = false
@@ -186,6 +192,11 @@ fn main() -> Int {
             else if (idx == 1) { formFeed = true }
             else if (idx == 4) { numberLines = true }
             else if (idx == 6 or idx == 7) { omitHeader = true }
+            else if (idx == 10) { mergeFiles = true }
+            else if (idx == 11) {
+                hasSep = true
+                if (hasEq) { sepStr = eqVal } else { sepStr = "\t" }
+            }
             else {
                 let mut val = eqVal
                 if (!hasEq) {
@@ -226,6 +237,23 @@ fn main() -> Int {
                 else if (ch == 102 or ch == 70) { formFeed = true }
                 else if (ch == 110) { numberLines = true }
                 else if (ch == 116 or ch == 84) { omitHeader = true }
+                else if (ch == 109) { mergeFiles = true }
+                else if (ch == 115) {
+                    hasSep = true
+                    if (j + 1 < arg.length) {
+                        sepStr = arg.substring(j + 1, arg.length - j - 1)
+                        j = arg.length
+                    } else {
+                        sepStr = "\t"
+                    }
+                    break
+                }
+                else if (ch >= 48 and ch <= 57 and j == 1) {
+                    if let cp = arg.substring(1, arg.length - 1).parseInt() {
+                        if (cp > 0) { columns = cp }
+                    }
+                    break
+                }
                 else if (ch == 104 or ch == 108 or ch == 111) {
                     let mut val = ""
                     if (j + 1 < arg.length) {
@@ -273,24 +301,76 @@ fn main() -> Int {
     if (files.length == 0) {
         files.push("-")
     }
+    let sep = if (hasSep) { sepStr } else { "\t" }
     let mut status = 0
+    if (mergeFiles) {
+        let mut allCols: Vec<Vec<String>> = []
+        let mut maxLines = 0
+        for fi in 0..<files.length {
+            let name = files[fi].clone()
+            if (name == "-") {
+                let col = readAllLines(0)
+                if (col.length > maxLines) { maxLines = col.length }
+                allCols.push(col)
+            } else {
+                setErrno(0)
+                let fd = open(name, 0, 0)
+                if (fd < 0) {
+                    emitErrnoError(name, currentErrno())
+                    status = 1
+                } else {
+                    let col = readAllLines(fd)
+                    let _ = close(fd)
+                    if (col.length > maxLines) { maxLines = col.length }
+                    allCols.push(col)
+                }
+            }
+        }
+        let mut merged: Vec<String> = []
+        for li in 0..<maxLines {
+            let mut row = ""
+            for ci in 0..<allCols.length {
+                if (ci > 0) { row = row.concat(sep.clone()) }
+                if (li < allCols[ci].length) { row = row.concat(allCols[ci][li].clone()) }
+            }
+            merged.push(row)
+        }
+        paginateFile("-", merged, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+        return status
+    }
     let mut fi = 0
     while (fi < files.length) {
         let name = files[fi].clone()
+        let mut lines: Vec<String> = []
         if (name == "-") {
-            let lines = readAllLines(0)
-            paginateFile(name, lines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+            lines = readAllLines(0)
         } else {
             setErrno(0)
             let fd = open(name, 0, 0)
             if (fd < 0) {
                 emitErrnoError(name, currentErrno())
                 status = 1
-            } else {
-                let lines = readAllLines(fd)
-                let _ = close(fd)
-                paginateFile(name, lines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+                fi = fi + 1
+                continue
             }
+            lines = readAllLines(fd)
+            let _ = close(fd)
+        }
+        if (columns > 1) {
+            let mut colLines: Vec<String> = []
+            let rows = (lines.length + columns - 1) / columns
+            for r in 0..<rows {
+                let mut row = ""
+                for c in 0..<columns {
+                    if (c > 0) { row = row.concat(sep.clone()) }
+                    let idx = c * rows + r
+                    if (idx < lines.length) { row = row.concat(lines[idx].clone()) }
+                }
+                colLines.push(row)
+            }
+            paginateFile(name, colLines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
+        } else {
+            paginateFile(name, lines, pageLen, doubleSpace, numberLines, omitHeader, hasHeader, header.clone(), indent, formFeed)
         }
         fi = fi + 1
     }

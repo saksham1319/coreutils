@@ -75,6 +75,31 @@ public fn lookupUserByUid(uid: U32) -> UserInfo {
     return readPasswd(getpwuid(uid))
 }
 
+public struct UserExtra {
+    public found: Bool
+    public home: String
+    public shell: String
+}
+
+public fn lookupUserExtra(name: String) -> UserExtra {
+    setErrno(0)
+    let base = addressOf(getpwnam(name))
+    if (base == 0) {
+        return UserExtra { found: false, home: "", shell: "" }
+    }
+    let mut dirOff: Usize = 32 as Usize
+    let mut shellOff: Usize = 40 as Usize
+    macos {
+        dirOff = 48 as Usize
+        shellOff = 56 as Usize
+    }
+    return UserExtra {
+        found: true,
+        home: readCStringAt(loadU64(base + dirOff) as Usize),
+        shell: readCStringAt(loadU64(base + shellOff) as Usize)
+    }
+}
+
 public fn lookupUserByName(name: String) -> UserInfo {
     setErrno(0)
     return readPasswd(getpwnam(name))

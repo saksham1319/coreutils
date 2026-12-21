@@ -99,6 +99,26 @@ fn parseAlgo(name: String) -> Int {
     return -2
 }
 
+fn digestToBase64(data: Buffer) -> String {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let mut out = Buffer.withCapacity(((data.length + 2) / 3) * 4)
+    let mut i = 0
+    while (i < data.length) {
+        let b0 = data.readU8(i) as Int
+        let has1 = i + 1 < data.length
+        let has2 = i + 2 < data.length
+        let b1 = if (has1) { data.readU8(i + 1) as Int } else { 0 }
+        let b2 = if (has2) { data.readU8(i + 2) as Int } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push(alpha.byteAt((triple >> 18) & 63) as U8)
+        out.push(alpha.byteAt((triple >> 12) & 63) as U8)
+        if (has1) { out.push(alpha.byteAt((triple >> 6) & 63) as U8) } else { out.push(61 as U8) }
+        if (has2) { out.push(alpha.byteAt(triple & 63) as U8) } else { out.push(61 as U8) }
+        i = i + 3
+    }
+    return out.toString()
+}
+
 fn main() -> Int {
     initializeLocale()
     let args = process.args
@@ -106,6 +126,7 @@ fn main() -> Int {
     let mut hasAlgo = false
     let mut tag = true
     let mut rawOut = false
+    let mut base64Out = false
     let mut zero = false
     let mut files: Vec<String> = []
     let mut i = 1
@@ -119,6 +140,7 @@ fn main() -> Int {
     longOpts.push("zero")
     longOpts.push("help")
     longOpts.push("version")
+    longOpts.push("base64")
 
     while (i < args.count) {
         let arg = args[i].clone()
@@ -185,6 +207,7 @@ fn main() -> Int {
                 else if (matched == 2) { tag = true }
                 else if (matched == 3) { tag = false }
                 else if (matched == 4) { zero = true }
+                else if (matched == 7) { base64Out = true }
             }
             i = i + 1
             continue
@@ -286,12 +309,12 @@ fn main() -> Int {
                         return 1
                     }
                 } else {
-                    let hex = bytesToHex(dbuf)
+                    let encoded = if (base64Out) { digestToBase64(dbuf) } else { bytesToHex(dbuf) }
                     let mut line = ""
                     if (tag) {
-                        line = algoTagName(algo).concat(" (", path.clone(), ") = ", hex)
+                        line = algoTagName(algo).concat(" (", path.clone(), ") = ", encoded)
                     } else {
-                        line = hex.concat("  ", path.clone())
+                        line = encoded.concat("  ", path.clone())
                     }
                     if (zero == false) { line = line.concat("\n") }
                     if (writeStdout(line) == false) {
