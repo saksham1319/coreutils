@@ -1,4 +1,4 @@
-// GNU coreutils expr behavior. Apache-2.0.
+// expr, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.bigint
@@ -16,20 +16,17 @@ private extern fn regfree(preg: Usize)
 macos {
     fn reStart(pmatch: Buffer) -> Int { return pmatch.readI64LE(0) as Int }
     fn reEnd(pmatch: Buffer) -> Int { return pmatch.readI64LE(8) as Int }
+    // Where the second match starts: a Darwin regmatch_t is two 64-bit offsets, glibc's two 32-bit.
+    fn reGroup() -> Int { return 16 }
 }
 linux {
     fn reStart(pmatch: Buffer) -> Int { return pmatch.readI32LE(0) as Int }
     fn reEnd(pmatch: Buffer) -> Int { return pmatch.readI32LE(4) as Int }
+    fn reGroup() -> Int { return 8 }
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s EXPRESSION\n  or:  %s OPTION\n"), prog, prog)
-        .concat(translate("\n      --help        display this help and exit\n"))
-        .concat(translate("      --version     output version information and exit\n"))
-        .concat(translate("\nPrint the value of EXPRESSION to standard output.\n"))
-        .concat(ancillaryInfo("expr"))
-    return writeMessage(message, 2)
+    return showHelp("Usage: @ EXPRESSION\n   or: @ OPTION\nEvaluate EXPRESSION and print the result.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n\nOperators, loosest first:\n  A | B    A & B    < <= = != >= >    + -    * / %    STRING : REGEXP\nFunctions: match, substr, index, length; ( ) groups; + TOKEN quotes.\nThe exit status is 1 when the result is empty or 0.\n", 2)
 }
 
 struct Val {
@@ -154,8 +151,8 @@ fn docolon(target: String, patternRaw: String) -> Val {
         let e0 = reEnd(pmatch)
         if (s0 == 0) {
             if (hasGroup) {
-                let s1 = reStart(pmatch.slice(16, 16))
-                let e1 = reEnd(pmatch.slice(16, 16))
+                let s1 = reStart(pmatch.slice(reGroup(), reGroup()))
+                let e1 = reEnd(pmatch.slice(reGroup(), reGroup()))
                 if (s1 >= 0 and e1 >= s1) {
                     res = okStr(target.substring(s1, e1 - s1))
                 }
@@ -434,7 +431,7 @@ fn main() -> Int {
         return usage()
     }
     if (args[1] == "--version" and args.count == 2) {
-        return emitVersion("expr", "Mike Parker, James Youngman, and Paul Eggert")
+        return emitVersion("expr")
     }
     if (args[1] == "--") {
         start = 2

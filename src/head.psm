@@ -1,4 +1,4 @@
-// GNU coreutils head behavior. Apache-2.0.
+// head, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,20 +12,7 @@ private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Print the first 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -c, --bytes=[-]NUM\n         print the first NUM bytes of each file;\n         with the leading '-', print all but the last NUM bytes of each file\n"))
-        .concat(translate("  -n, --lines=[-]NUM\n         print the first NUM lines instead of the first 10;\n         with the leading '-', print all but the last NUM lines of each file\n"))
-        .concat(translate("  -q, --quiet, --silent\n         never print headers giving file names\n"))
-        .concat(translate("  -v, --verbose\n         always print headers giving file names\n"))
-        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nNUM may have a multiplier suffix:\nb 512, kB 1000, K 1024, MB 1000*1000, M 1024*1024,\nGB 1000*1000*1000, G 1024*1024*1024, and so on for T, P, E, Z, Y, R, Q.\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n"))
-        .concat(ancillaryInfo("head"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint the first 10 lines of each FILE.\n\n  -c, --bytes=[-]NUM         the first NUM bytes; with -, all but the last NUM\n  -n, --lines=[-]NUM         the first NUM lines; with -, all but the last NUM\n  -q, --quiet, --silent      never print file name headers\n  -v, --verbose              always print file name headers\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn headMaxU64() -> U64 { return 18446744073709551615 as U64 }
@@ -356,7 +343,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("head", "David MacKenzie and Jim Meyering")
+                return emitVersion("head")
             }
             if (matched == 2 or matched == 3) {
                 if (hasEq) {

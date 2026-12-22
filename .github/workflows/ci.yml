@@ -1,19 +1,91 @@
-name: Coreutils
+# Build, check and package coreutils on every platform it releases for.
+#
+# **This does not run on push.** Start it by hand, from the Actions tab or with
+# `gh workflow run ci.yml --ref main`. A green run leaves one artifact,
+# `coreutils-release`: the archive and `.sha256` of each platform, ready for
+# `gh release create`. `gh run download <id> -n coreutils-release` fetches it.
+
+name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      prismio_version:
+        description: Prismio release to build with (coreutils needs 0.4.0 or later)
+        default: "0.4.0"
+        required: true
 
 jobs:
-  build-and-smoke:
+  build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install Prismio
+        env:
+          PRISMIO_VERSION: ${{ inputs.prismio_version }}
         run: |
           curl -fsSL https://prismio.org/install.sh | sh
           echo "$HOME/.prismio/bin" >> "$GITHUB_PATH"
+
       - name: Build and smoke test
         run: ./tools/build_and_smoke.sh
+
+      # The suite compares byte for byte with GNU coreutils 9.12. Homebrew has it;
+      # the Ubuntu runners ship an older one that disagrees about newer options and
+      # messages, so Linux is covered by the smoke test alone here.
+      - name: Compare with GNU coreutils
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils
+          python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Package
+        run: python3 tools/release.py --skip-build --out dist/release
+
+      # The archive on its own, away from the checkout.
+      - name: Check the archive
+        run: |
+          set -e
+          (cd dist/release && shasum -a 256 -c ./*.sha256)
+          unpacked="$(mktemp -d)"
+          tar xzf dist/release/*.tar.gz -C "$unpacked"
+          cd "$unpacked"
+          [ "$(printf 'b\na\n' | ./coreutils-*/bin/sort)" = "$(printf 'a\nb')" ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ runner.os }}-${{ runner.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  # One download holding every platform, and only when all of them passed.
+  bundle:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/release
+
+      - name: List the release files
+        run: |
+          set -e
+          ls -l dist/release
+          [ "$(ls dist/release/*.sha256 | wc -l)" -eq 3 ] || { echo "expected three platforms"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coreutils-release
+          path: dist/release/*
+          if-no-files-found: error

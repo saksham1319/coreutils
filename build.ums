@@ -49,22 +49,10 @@ targets {
     executable("sort") { entry = "src/sort.psm" }
     executable("shuf") { entry = "src/shuf.psm" }
     executable("fmt") { entry = "src/fmt.psm" }
-    executable("base64") {
-        entry = "src/base64.psm"
-        native {
-            source("src/native/base64_fast.c")
-            flag("-O3")
-        }
-    }
+    executable("base64") { entry = "src/base64.psm" }
     executable("od") { entry = "src/od.psm" }
     executable("expr") { entry = "src/expr.psm" }
-    executable("factor") {
-        entry = "src/factor.psm"
-        native {
-            source("src/native/factor_fast.c")
-            flag("-O3")
-        }
-    }
+    executable("factor") { entry = "src/factor.psm" }
     executable("file") { entry = "src/file.psm" }
     executable("nl") { entry = "src/nl.psm" }
     executable("rev") { entry = "src/rev.psm" }
@@ -72,13 +60,7 @@ targets {
     executable("xargs") { entry = "src/xargs.psm" }
     executable("sum") { entry = "src/sum.psm" }
     executable("cksum") { entry = "src/cksum.psm" }
-    executable("uniq") {
-        entry = "src/uniq.psm"
-        native {
-            source("src/native/uniq_fast.c")
-            flag("-O3")
-        }
-    }
+    executable("uniq") { entry = "src/uniq.psm" }
     executable("cut") { entry = "src/cut.psm" }
     executable("du") { entry = "src/du.psm" }
     executable("env") { entry = "src/env.psm" }
@@ -101,13 +83,7 @@ targets {
     executable("sync") { entry = "src/sync.psm" }
     executable("stat") { entry = "src/stat.psm" }
     executable("which") { entry = "src/which.psm" }
-    executable("seq") {
-        entry = "src/seq.psm"
-        native {
-            source("src/native/seq_fast.c")
-            flag("-O3")
-        }
-    }
+    executable("seq") { entry = "src/seq.psm" }
     executable("printf") { entry = "src/printf.psm" }
     executable("yes") { entry = "src/yes.psm" }
     executable("tr") { entry = "src/tr.psm" }
@@ -125,16 +101,11 @@ targets {
     executable("clear") { entry = "src/clear.psm" }
     executable("test") { entry = "src/test.psm" }
     executable("arch") { entry = "src/arch.psm" }
-    executable("base32") {
-        entry = "src/base32.psm"
-        native {
-            source("src/native/base64_fast.c")
-            flag("-O3")
-        }
-    }
+    executable("base32") { entry = "src/base32.psm" }
     executable("basenc") { entry = "src/basenc.psm" }
     executable("chgrp") { entry = "src/chgrp.psm" }
     executable("hostid") { entry = "src/hostid.psm" }
+    executable("b2sum") { entry = "src/b2sum.psm" }
     executable("md5sum") { entry = "src/md5sum.psm" }
     executable("sha1sum") { entry = "src/sha1sum.psm" }
     executable("sha224sum") { entry = "src/sha224sum.psm" }

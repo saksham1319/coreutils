@@ -16,24 +16,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... CONTEXT FILE...\n  or:  %s [OPTION]... [-u USER] [-r ROLE] [-l RANGE] [-t TYPE] FILE...\n  or:  %s [OPTION]... --reference=RFILE FILE...\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Change the SELinux security context of each FILE to CONTEXT.\n\n"))
-        .concat(translate("  -h, --no-dereference   affect symbolic links instead of any referenced file\n"))
-        .concat(translate("      --reference=RFILE  use RFILE's security context rather than specifying a CONTEXT value\n"))
-        .concat(translate("  -R, --recursive        operate on files and directories recursively\n"))
-        .concat(translate("  -v, --verbose          output a diagnostic for every file processed\n"))
-        .concat(translate("  -u, --user=USER        set user USER in the target security context\n"))
-        .concat(translate("  -r, --role=ROLE        set role ROLE in the target security context\n"))
-        .concat(translate("  -t, --type=TYPE        set type TYPE in the target security context\n"))
-        .concat(translate("  -l, --range=RANGE      set range RANGE in the target security context\n"))
-        .concat(translate("      --help             display this help and exit\n"))
-        .concat(translate("      --version          output version information and exit\n"))
-        .concat(ancillaryInfo("chcon"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... CONTEXT FILE...\n   or: @ [OPTION]... [-u USER] [-r ROLE] [-l RANGE] [-t TYPE] FILE...\n   or: @ [OPTION]... --reference=RFILE FILE...\nChange the SELinux context of each FILE.\n\n      --dereference          change what a link points to (default)\n  -h, --no-dereference       change the link itself\n  -u, --user=USER            set the user\n  -r, --role=ROLE            set the role\n  -t, --type=TYPE            set the type\n  -l, --range=RANGE          set the level range\n      --reference=RFILE      copy the context of RFILE\n  -R, --recursive            descend into directories\n  -H                         follow a command-line link to a directory\n  -L                         follow every link to a directory\n  -P                         follow no links (default)\n      --preserve-root        refuse to recurse on \"/\"\n      --no-preserve-root     allow it (default)\n  -v, --verbose              report every file\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn applyContext(path: String, ctx: String, noDeref: Bool, verbose: Bool) -> Bool {
@@ -49,7 +32,7 @@ fn applyContext(path: String, ctx: String, noDeref: Bool, verbose: Bool) -> Bool
             return false
         }
         if (verbose) {
-            let _ = writeStdout(formatTwo("changing security context of %s\n", quoteArg(path)))
+            let _ = writeStdout(formatOne("changing security context of %s\n", quoteArg(path)))
         }
         return true
     }
@@ -110,7 +93,7 @@ fn main() -> Int {
             }
             if (idx == -2) { return 1 }
             if (idx == 8) { return usage() }
-            if (idx == 9) { return emitVersion("chcon", "Russell Coker, Jim Meyering") }
+            if (idx == 9) { return emitVersion("chcon") }
             if (idx == 0) { noDeref = true }
             else if (idx == 2) { recursive = true }
             else if (idx == 3) { verbose = true }

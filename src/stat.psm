@@ -1,4 +1,4 @@
-// GNU coreutils stat behavior. Apache-2.0.
+// stat, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -13,22 +13,12 @@ import std.string
 private extern fn readlink(path: String borrow, buf: Usize, bufsiz: Usize) -> I64
 private extern fn statvfs(path: String borrow, buf: Usize) -> Int
 
+// GNU names the call that failed: statx on Linux.
+macos { fn cannotStat() -> String { return "cannot stat %s" } }
+linux { fn cannotStat() -> String { return "cannot statx %s" } }
+
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
-        .concat(translate("Display file or file system status.\n\n"))
-        .concat(translate("  -L, --dereference     follow links\n"))
-        .concat(translate("  -f, --file-system     display file system status instead of file status\n"))
-        .concat(translate("      --cached=MODE     specify how to use cached attributes\n"))
-        .concat(translate("  -c  --format=FORMAT   use the specified FORMAT instead of the default;\n"))
-        .concat(translate("                          output a newline after each use of FORMAT\n"))
-        .concat(translate("      --printf=FORMAT   like --format, but interpret backslash escapes,\n"))
-        .concat(translate("                          and do not output a mandatory trailing newline\n"))
-        .concat(translate("  -t, --terse           print the information in terse form\n"))
-        .concat(translate("      --help            display this help and exit\n"))
-        .concat(translate("      --version         output version information and exit\n"))
-        .concat(ancillaryInfo("stat"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE...\nShow the status of files or file systems.\n\n  -L, --dereference          follow links\n  -f, --file-system          describe the file system\n      --cached=MODE          always, never or default\n  -c FORMAT                  use FORMAT, one line per file\n      --printf=FORMAT        like -c with escapes and no newline\n  -t, --terse                one compact line\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn uidToName(uid: U32) -> String {
@@ -343,7 +333,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 4) { return usage() }
             if (idx == 5) {
-                return emitVersionWithStatus("stat", "Michael Meskes", 1)
+                return emitVersionWithStatus("stat", 1)
             }
             if (idx == 0) {
                 followLinks = true
@@ -448,17 +438,17 @@ fn main() -> Int {
                 ok = false
             } else {
                 let mut rendered = expandFsFormat(effFmt, p, vfs, isPrintf)
-                if (!isPrintf) { rendered = rendered.concat("\n") }
+                if (!isPrintf) { rendered = rendered + "\n" }
                 if (!writeStdout(rendered)) { return reportWriteError(1) }
             }
         } else {
             let st = if (followLinks) { statFull(p) } else { lstatFull(p) }
             if (!st.ok) {
-                emitErrnoError(formatOne(translate("cannot stat %s"), quoteArg(p)), currentErrno())
+                emitErrnoError(formatOne(translate(cannotStat()), quoteArg(p)), currentErrno())
                 ok = false
             } else {
                 let mut rendered = expandFormat(effFmt, p, st, isPrintf)
-                if (!isPrintf) { rendered = rendered.concat("\n") }
+                if (!isPrintf) { rendered = rendered + "\n" }
                 if (!writeStdout(rendered)) { return reportWriteError(1) }
             }
         }

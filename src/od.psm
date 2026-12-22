@@ -1,4 +1,4 @@
-// GNU coreutils od behavior. Apache-2.0.
+// od, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -13,27 +13,7 @@ private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPTION]... [FILE]...\n  or:  %s [-abcdfilosx]... [FILE]...\n"), prog, prog)
-        .concat(translate("Write an unambiguous representation, octal bytes by default,\nof FILE to standard output.\n\n"))
-        .concat(translate("  -A, --address-radix=RADIX   output format for file offsets; RADIX is one\n                                of [doxn], for Decimal, Octal, Hex or None\n"))
-        .concat(translate("  -j, --skip-bytes=BYTES      skip BYTES input bytes first\n"))
-        .concat(translate("  -N, --read-bytes=BYTES      limit dump to BYTES input bytes\n"))
-        .concat(translate("  -t, --format=TYPE           select output format or formats\n"))
-        .concat(translate("  -v, --output-duplicates     do not use * to mark line suppression\n"))
-        .concat(translate("  -w[BYTES], --width[=BYTES]  output BYTES bytes per output line\n"))
-        .concat(translate("  -b   same as -t o1\n"))
-        .concat(translate("  -c   same as -t c\n"))
-        .concat(translate("  -d   same as -t u2\n"))
-        .concat(translate("  -i   same as -t dI\n"))
-        .concat(translate("  -l   same as -t dL\n"))
-        .concat(translate("  -o   same as -t o2\n"))
-        .concat(translate("  -s   same as -t d2\n"))
-        .concat(translate("  -x   same as -t x2\n"))
-        .concat(translate("      --help                  display this help and exit\n"))
-        .concat(translate("      --version               output version information and exit\n"))
-        .concat(ancillaryInfo("od"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nDump files in octal and other forms.\n\n  -A, --address-radix=RADIX  offsets as d, o, x or n\n  -j, --skip-bytes=BYTES     skip that much input\n  -N, --read-bytes=BYTES     read at most that much\n  -t, --format=TYPE          output type: a, c, d, f, o, u or x with a size\n  -v, --output-duplicates    do not collapse repeated lines\n  -w[BYTES], --width[=BYTES]\n                             bytes per line\n  -b                         octal bytes\n  -c                         characters\n  -d                         unsigned decimal shorts\n  -i                         decimal ints\n  -l                         decimal longs\n  -o                         octal shorts\n  -s                         decimal shorts\n  -x                         hexadecimal shorts\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct FormatSpec {
@@ -136,7 +116,7 @@ fn padLeft(s: String, width: Int) -> String {
     let mut out = ""
     let mut pad = width - s.length
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out.concat(s)
@@ -217,13 +197,13 @@ fn formatSpecLine(spec: FormatSpec, data: Buffer, start: Int, end: Int, minUnitW
     while (p < end) {
         if (spec.kind == 1) { // a
             let b = data.readU8(p) as Int
-            line = line.concat(" ", padLeft(formatNamedChar(b), minUnitWidth))
+            line = line + (" " + padLeft(formatNamedChar(b), minUnitWidth))
             p = p + 1
             continue
         }
         if (spec.kind == 2) { // c
             let b = data.readU8(p) as Int
-            line = line.concat(" ", padLeft(formatCByte(b), minUnitWidth))
+            line = line + (" " + padLeft(formatCByte(b), minUnitWidth))
             p = p + 1
             continue
         }
@@ -266,7 +246,7 @@ fn formatSpecLine(spec: FormatSpec, data: Buffer, start: Int, end: Int, minUnitW
             k = k + 1
         }
         if (minUnitWidth > w) { w = minUnitWidth }
-        line = line.concat(" ", padLeft(sBuf.toString(), w))
+        line = line + (" " + padLeft(sBuf.toString(), w))
         p = p + spec.size
     }
     return line
@@ -372,7 +352,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 6) { return usage() }
             if (idx == 7) {
-                return emitVersionWithStatus("od", "Jim Meyering", 1)
+                return emitVersionWithStatus("od", 1)
             }
             if (idx == 4) {
                 showDupes = true

@@ -1,0 +1,6 @@
+// b2sum: print or check BLAKE2b checksums. Apache-2.0.
+import core.digest
+
+fn main() -> Int {
+    return runDigestTool(164, "b2sum")
+}

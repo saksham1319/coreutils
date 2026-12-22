@@ -1,4 +1,4 @@
-// GNU coreutils chmod behavior. Apache-2.0.
+// chmod, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -24,26 +24,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... MODE[,MODE]... FILE...\n  or:  %s [OPTION]... OCTAL-MODE FILE...\n  or:  %s [OPTION]... --reference=RFILE FILE...\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Change the mode of each FILE to MODE.\nWith --reference, change the mode of each FILE to that of RFILE.\n\n"))
-        .concat(translate("  -c, --changes\n         like verbose but report only when a change is made\n"))
-        .concat(translate("  -f, --silent, --quiet\n         suppress most error messages\n"))
-        .concat(translate("  -v, --verbose\n         output a diagnostic for every file processed\n"))
-        .concat(translate("      --dereference\n         affect the referent of each symbolic link,\n         rather than the symbolic link itself\n"))
-        .concat(translate("  -h, --no-dereference\n         affect each symbolic link, rather than the referent\n"))
-        .concat(translate("      --no-preserve-root\n         do not treat '/' specially (the default)\n"))
-        .concat(translate("      --preserve-root\n         fail to operate recursively on '/'\n"))
-        .concat(translate("      --reference=RFILE\n         use RFILE's mode instead of specifying MODE values.\n         RFILE is always dereferenced if a symbolic link.\n"))
-        .concat(translate("  -R, --recursive\n         change files and directories recursively\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nEach MODE is of the form '[ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=][0-7]+'.\n"))
-        .concat(ancillaryInfo("chmod"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... MODE[,MODE]... FILE...\n   or: @ [OPTION]... OCTAL-MODE FILE...\n   or: @ [OPTION]... --reference=RFILE FILE...\nChange the permission bits of each FILE.\n\n  -c, --changes              report only the files that changed\n  -f, --silent, --quiet      leave out most error messages\n  -v, --verbose              report every file processed\n      --dereference          change what a symbolic link points to (default)\n  -h, --no-dereference       change the link itself\n      --no-preserve-root     allow recursion on \"/\" (default)\n      --preserve-root        refuse to recurse on \"/\"\n      --reference=RFILE      copy the setting from RFILE\n  -R, --recursive            descend into directories\n      --help                 show this help and exit\n      --version              show the version and exit\n\nA symbolic MODE is [ugoa]*([-+=]([rwxXst]*|[ugo]))+.\n", 1)
 }
 
 fn isModeChar(ch: Int) -> Bool {
@@ -246,7 +227,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("chmod", "David MacKenzie and Jim Meyering")
+                return emitVersion("chmod")
             }
             if (matched == 7) {
                 if (hasEq) {
@@ -290,7 +271,7 @@ fn main() -> Int {
             else if (ch == 104) { deref = 0 }
             else if (ch == 118) { verbosity = 2 }
             else if (isModeChar(ch)) {
-                if (hasMode) { modeStr = modeStr.concat(",", arg.clone()) }
+                if (hasMode) { modeStr = modeStr + ("," + arg.clone()) }
                 else { modeStr = arg.clone() }
                 hasMode = true
                 diagnoseSurprises = true

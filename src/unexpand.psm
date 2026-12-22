@@ -1,4 +1,4 @@
-// GNU coreutils unexpand behavior. Apache-2.0.
+// unexpand, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.expand_common
 import core.i18n
@@ -8,18 +8,7 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Convert blanks in each FILE to tabs, writing to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -a, --all\n         convert all blanks, instead of just initial blanks\n"))
-        .concat(translate("      --first-only\n         convert only leading sequences of blanks (overrides -a)\n"))
-        .concat(translate("  -t, --tabs=N\n         have tabs N characters apart instead of 8 (enables -a)\n"))
-        .concat(emitTabListInfo())
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("unexpand"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nReplace runs of spaces with tabs.\n\n  -a, --all                  everywhere, not only at the start of a line\n      --first-only           only at the start of a line\n  -t, --tabs=N               tab stops every N columns (8)\n  -t, --tabs=LIST            tab stops at these columns\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn unexpandFiles(files: Vec<String>, spec: TabSpec, convertEntireLine: Bool) -> Int {
@@ -271,7 +260,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("unexpand", "David MacKenzie")
+                return emitVersion("unexpand")
             }
             if (matched == 1) {
                 if (hasEq) {

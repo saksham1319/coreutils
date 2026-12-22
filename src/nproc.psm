@@ -44,14 +44,7 @@ windows {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
-        .concat(translate("Print the number of processing units available to the current process,\nwhich may be less than the number of online processors.\nIf the 'OMP_NUM_THREADS' or 'OMP_THREAD_LIMIT' environment variables are set,\nthen they will determine the minimum and maximum returned value respectively.\n\n"))
-        .concat(translate("      --all\n         print the number of installed processors,\n         disregarding any OpenMP environment variables, or CPU quotas.\n"))
-        .concat(translate("      --ignore=N\n         if possible, exclude N processing units.\n         The result is guaranteed to be at least 1.\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("nproc"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]...\nPrint the number of processors available to this process.\n\n      --all                  the number installed\n      --ignore=N             leave N out\n      --help                 show this help and exit\n      --version              show the version and exit\n\nOMP_NUM_THREADS and OMP_THREAD_LIMIT are honoured.\n", 1)
 }
 
 fn main() -> Int {
@@ -112,7 +105,7 @@ fn main() -> Int {
             }
             if (matched == 0) { all = true }
             else if (matched == 2) { return usage() }
-            else if (matched == 3) { return emitVersion("nproc", "Giuseppe Scrivano") }
+            else if (matched == 3) { return emitVersion("nproc") }
         }
         i = i + 1
     }

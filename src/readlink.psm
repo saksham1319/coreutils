@@ -1,4 +1,4 @@
-// GNU coreutils readlink behavior. Apache-2.0.
+// readlink, compatible with GNU coreutils. Apache-2.0.
 import core.canonicalize
 import core.cli
 import core.i18n
@@ -9,20 +9,7 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), programName())
-        .concat(translate("Print value of a symbolic link or canonical file name\n\n"))
-        .concat(translate("  -f, --canonicalize\n         canonicalize by following every symlink\n         in every component of the given name recursively;\n         all but the last component must exist\n"))
-        .concat(translate("  -e, --canonicalize-existing\n         canonicalize by following every symlink\n         in every component of the given name recursively;\n         all components must exist\n"))
-        .concat(translate("  -m, --canonicalize-missing\n         canonicalize by following every symlink\n         in every component of the given name recursively,\n         without requirements on components existence\n"))
-        .concat(translate("  -n, --no-newline\n         do not output the trailing delimiter\n"))
-        .concat(translate("  -q, --quiet\n"))
-        .concat(translate("  -s, --silent\n         suppress most error messages\n         (on by default if POSIXLY_CORRECT is not set)\n"))
-        .concat(translate("  -v, --verbose\n         report error messages\n         (on by default if POSIXLY_CORRECT is set)\n"))
-        .concat(translate("  -z, --zero\n         end each output line with NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("readlink"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE...\nPrint the target of a symbolic link, or a canonical name.\n\n  -f, --canonicalize         follow every link; all but the last part must exist\n  -e, --canonicalize-existing\n                             every part must exist\n  -m, --canonicalize-missing\n                             no part need exist\n  -n, --no-newline           no trailing newline\n  -q, --quiet                no error messages (default)\n  -s, --silent               same as -q\n  -v, --verbose              report errors\n  -z, --zero                 end each result with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn appendBytes(inout out: Buffer, text: String) {
@@ -75,7 +62,7 @@ fn main() -> Int {
             else if (matched == 6) { verbose = true }
             else if (matched == 7) { useNuls = true }
             else if (matched == 8) { return usage() }
-            else if (matched == 9) { return emitVersion("readlink", "Dmitry V. Levin") }
+            else if (matched == 9) { return emitVersion("readlink") }
             i = i + 1
             continue
         }

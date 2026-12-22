@@ -1,4 +1,4 @@
-// GNU coreutils stty behavior. Apache-2.0.
+// stty, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -53,15 +53,7 @@ fn writeTermFlag(inout buf: Buffer, off: Int, val: U64) {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(translate("Usage: %s [-F DEVICE | --file=DEVICE] [SETTING]...\n  or:  %s [-F DEVICE | --file=DEVICE] [-a|--all]\n  or:  %s [-F DEVICE | --file=DEVICE] [-g|--save]\n"), prog, prog, prog)
-        .concat(translate("Print or change terminal characteristics.\n\n"))
-        .concat(translate("  -a, --all          print all current settings in human-readable form\n"))
-        .concat(translate("  -g, --save         print all current settings in a stty-readable form\n"))
-        .concat(translate("      --help         display this help and exit\n"))
-        .concat(translate("      --version      output version information and exit\n"))
-        .concat(ancillaryInfo("stty"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [-F DEVICE] [SETTING]...\n   or: @ [-F DEVICE] [-a|-g]\nPrint or change terminal settings.\n\n  -a, --all                  print every setting\n  -g, --save                 print the settings in a form stty accepts\n  -F, --file=DEVICE          act on DEVICE\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn main() -> Int {
@@ -99,7 +91,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 2) { return usage() }
             if (idx == 3) {
-                return emitVersionWithStatus("stty", "David MacKenzie", 1)
+                return emitVersionWithStatus("stty", 1)
             }
             if (idx == 0) { showAll = true }
             else if (idx == 1) { showSave = true }

@@ -1,4 +1,4 @@
-// GNU coreutils sha512sum behavior. Apache-2.0.
+// sha512sum, compatible with GNU coreutils. Apache-2.0.
 import core.digest
 
 fn main() -> Int {

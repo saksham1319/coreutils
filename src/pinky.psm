@@ -1,6 +1,7 @@
-// GNU coreutils pinky behavior. Apache-2.0.
+// pinky, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
+import core.fsutil
 import core.identity
 import core.timeutil
 import std.core.vec
@@ -56,25 +57,50 @@ fn padRight(s: String, w: Int) -> String {
     let mut pad = w - s.length
     let mut out = s
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out
 }
 
+// The first field of the GECOS entry, `&` standing for the capitalised login,
+// in exactly nineteen columns.
+fn fullName(login: String) -> String {
+    let extra = lookupUserExtra(login.clone())
+    if (!extra.found) { return "        ???        " }
+    let comma = extra.gecos.indexOf(",")
+    let raw = if (comma < 0) { extra.gecos.clone() } else { extra.gecos.substring(0, comma) }
+    let mut out = Buffer.withCapacity(raw.length + login.length)
+    let mut i = 0
+    while (i < raw.length) {
+        if (raw.byteAt(i) == 38) { // '&'
+            let mut k = 0
+            while (k < login.length) {
+                let ch = login.byteAt(k)
+                out.push((if (k == 0 and ch >= 97 and ch <= 122) { ch - 32 } else { ch }) as U8)
+                k = k + 1
+            }
+        } else {
+            out.push(raw.byteAt(i) as U8)
+        }
+        i = i + 1
+    }
+    let name = out.toString()
+    return if (name.length > 19) { name.substring(0, 19) } else { padRight(name, 19) }
+}
+
+fn idleString(seconds: I64) -> String {
+    if (seconds < (60 as I64)) { return "     " }
+    if (seconds >= (86400 as I64)) { return (seconds / (86400 as I64)).toString().concat("d") }
+    let hours = (seconds / (3600 as I64)).toString()
+    let minutes = ((seconds % (3600 as I64)) / (60 as I64)).toString()
+    let h = if (hours.length < 2) { "0".concat(hours) } else { hours }
+    let m = if (minutes.length < 2) { "0".concat(minutes) } else { minutes }
+    return h + ":" + m
+}
+
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [USER]...\n"), prog)
-        .concat(translate("  -l              produce long format output for the specified USERs\n"))
-        .concat(translate("  -f              omit the line of column headings in short format\n"))
-        .concat(translate("  -w              omit the user's full name in short format\n"))
-        .concat(translate("  -i              omit the user's full name and remote host in short format\n"))
-        .concat(translate("  -q              omit the user's full name, remote host and idle time\n"))
-        .concat(translate("  -s              do short format output, this is the default\n"))
-        .concat(translate("      --help      display this help and exit\n"))
-        .concat(translate("      --version   output version information and exit\n"))
-        .concat(ancillaryInfo("pinky"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [USER]...\nShow who is logged in.\n\n  -l                         long report for each USER\n  -s                         short report (default)\n  -f                         leave out the heading\n  -w                         leave out the full name\n  -i                         leave out the full name and host\n  -q                         leave out the full name, host and idle time\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn readSmallFile(path: String) -> String? {
@@ -116,6 +142,7 @@ fn main() -> Int {
     let mut includeHeading = true
     let mut includeFullname = true
     let mut includeWhere = true
+    let mut includeIdle = true
     let mut includeHomeShell = true
     let mut includeProject = true
     let mut includePlan = true
@@ -143,7 +170,7 @@ fn main() -> Int {
             }
             if (idx == -2) { return 1 }
             if (idx == 0) { return usage() }
-            return emitVersionWithStatus("pinky", "Joseph Arceneaux, David MacKenzie, Kaveh Ghazi", 1)
+            return emitVersionWithStatus("pinky", 1)
         }
         if (!endOpts and arg.startsWith("-") and arg.length > 1) {
             let mut j = 1
@@ -159,6 +186,7 @@ fn main() -> Int {
                 } else if (ch == 113) {
                     includeFullname = false
                     includeWhere = false
+                    includeIdle = false
                 } else if (ch == 98) { includeHomeShell = false }
                 else if (ch == 104) { includeProject = false }
                 else if (ch == 112) { includePlan = false }
@@ -215,14 +243,19 @@ fn main() -> Int {
         return 0
     }
 
+    let timeFormat = loginTimeFormat()
+    let timeWidth = if (timeFormat == "%b %e %H:%M") { 12 } else { 16 }
     if (includeHeading) {
-        let mut hdr = padRight("Login", 9)
-        if (includeFullname) { hdr = hdr.concat(padRight("Name", 21)) }
-        hdr = hdr.concat(padRight("Tty", 9), padRight("When", 17))
-        if (includeWhere) { hdr = hdr.concat("Where") }
+        let mut hdr = "Login   "
+        if (includeFullname) { hdr = hdr + " Name               " }
+        hdr = hdr + "  TTY     "
+        if (includeIdle) { hdr = hdr + " Idle  " }
+        hdr = hdr + (" " + padRight("When", timeWidth))
+        if (includeWhere) { hdr = hdr + " Where" }
         let _ = writeStdout(hdr.concat("\n"))
     }
 
+    let now = currentTimespec().sec
     setutxent()
     loop {
         let ptr = getutxent()
@@ -245,11 +278,17 @@ fn main() -> Int {
         let line = readFixedStr(ptr + utLineOff(), utLineLen())
         let sec = loadU64(ptr + utTvOff()) as I64
         let host = readFixedStr(ptr + utHostOff(), utHostLen())
-        let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
-        let mut row = padRight(name.clone(), 9)
-        if (includeFullname) { row = row.concat(padRight(name, 21)) }
-        row = row.concat(padRight(line, 9), padRight(tStr, 17))
-        if (includeWhere) { row = row.concat(host) }
+        let tty = statFull(if (line.startsWith("/")) { line.clone() } else { "/dev/".concat(line) })
+        let mesg = if (!tty.ok) { "?" } else if ((tty.mode & 16) != 0) { " " } else { "*" } // S_IWGRP
+        let mut row = padRight(name.clone(), 8)
+        if (includeFullname) { row = row + " ".concat(fullName(name)) }
+        row = row + (" " + mesg + padRight(line, 8))
+        if (includeIdle) {
+            let idle = if (tty.ok and tty.atimeSec != (0 as I64)) { idleString(now - tty.atimeSec) } else { "?????" }
+            row = row + (" " + padRight(idle, 6))
+        }
+        row = row + (" " + formatEpoch(sec, 0 as I64, timeFormat.clone(), false))
+        if (includeWhere and host != "") { row = row + " ".concat(host) }
         let _ = writeStdout(row.concat("\n"))
     }
     endutxent()

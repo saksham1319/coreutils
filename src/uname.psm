@@ -1,4 +1,4 @@
-// GNU coreutils uname behavior. Apache-2.0.
+// uname, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -11,22 +11,7 @@ import std.string
 private extern fn uname(buf: Usize) -> Int
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
-        .concat(translate("Print certain system information.  With no OPTION, same as -s.\n\n"))
-        .concat(translate("  -a, --all                print all information, in the following order,\n                             except omit -p and -i if unknown\n"))
-        .concat(translate("  -A, --all-labeled        print all information, one labeled field per line,\n                             except omit -p and -i if unknown\n"))
-        .concat(translate("  -s, --kernel-name        print the kernel name\n"))
-        .concat(translate("  -n, --nodename           print the network node hostname\n"))
-        .concat(translate("  -r, --kernel-release     print the kernel release\n"))
-        .concat(translate("  -v, --kernel-version     print the kernel version\n"))
-        .concat(translate("  -m, --machine            print the machine hardware name\n"))
-        .concat(translate("  -p, --processor          print the processor type (non-portable)\n"))
-        .concat(translate("  -i, --hardware-platform  print the hardware platform (non-portable)\n"))
-        .concat(translate("  -o, --operating-system   print the operating system\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("uname"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]...\nPrint system information.\n\n  -a, --all                  everything below\n  -s, --kernel-name          kernel name (default)\n  -n, --nodename             network host name\n  -r, --kernel-release       kernel release\n  -v, --kernel-version       kernel version\n  -m, --machine              hardware name\n  -p, --processor            processor type\n  -i, --hardware-platform    hardware platform\n  -o, --operating-system     operating system\n  -A, --all-labeled          everything, one labelled line each\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn readCStringAt(addr: Usize) -> String {
@@ -70,11 +55,11 @@ struct UnameOut {
 
 fn emitElement(element: String, label: String, inout out: UnameOut) {
     if (out.labeled) {
-        out.text = out.text.concat(label, ": ", element, "\n")
+        out.text = out.text + (label + ": " + element + "\n")
     } else {
-        if (out.printed) { out.text = out.text.concat(" ") }
+        if (out.printed) { out.text = out.text + " " }
         out.printed = true
-        out.text = out.text.concat(element)
+        out.text = out.text + element
     }
 }
 
@@ -125,7 +110,7 @@ fn main() -> Int {
             else if (matched == 10) { toprint = toprint | 64 }
             else if (matched == 11) { toprint = toprint | 128 }
             else if (matched == 12) { return usage() }
-            else if (matched == 13) { return emitVersion("uname", "David MacKenzie") }
+            else if (matched == 13) { return emitVersion("uname") }
             i = i + 1
             continue
         }
@@ -213,7 +198,7 @@ fn main() -> Int {
     }
 
     if (labeled == false) {
-        out.text = out.text.concat("\n")
+        out.text = out.text + "\n"
     }
     return writeMessage(out.text, 1)
 }

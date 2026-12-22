@@ -1,4 +1,4 @@
-// GNU coreutils truncate behavior. Apache-2.0.
+// truncate, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -50,19 +50,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s OPTION... FILE...\n"), programName())
-        .concat(translate("Shrink or extend the size of each FILE to the specified size\n\nA FILE argument that does not exist is created.\n\nIf a FILE is larger than the specified size, the extra data is lost.\nIf a FILE is shorter, it is extended and the sparse extended part (hole)\nreads as zero bytes.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -c, --no-create        do not create any files\n"))
-        .concat(translate("  -o, --io-blocks        treat SIZE as number of IO blocks instead of bytes\n"))
-        .concat(translate("  -r, --reference=RFILE  base size on RFILE\n"))
-        .concat(translate("  -s, --size=SIZE        set or adjust the file size by SIZE bytes\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nThe SIZE argument is an integer and optional unit (example: 10K is 10*1024).\nUnits are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n"))
-        .concat(translate("\nSIZE may also be prefixed by one of the following modifying characters:\n'+' extend by, '-' reduce by, '<' at most, '>' at least,\n'/' round down to multiple of, '%' round up to multiple of.\n"))
-        .concat(ancillaryInfo("truncate"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ OPTION... FILE...\nShrink or extend files to a size.\n\n  -c, --no-create            do not create files\n  -o, --io-blocks            SIZE counts blocks\n  -r, --reference=RFILE      base the size on RFILE\n  -s, --size=SIZE            the size; + - < > / % adjust the current one\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn skipWs(s: String, start: Int) -> Int {
@@ -301,7 +289,7 @@ fn main() -> Int {
             if (matched == 0) { noCreate = true }
             else if (matched == 1) { blockMode = true }
             else if (matched == 4) { return usage() }
-            else if (matched == 5) { return emitVersion("truncate", "Padraig Brady") }
+            else if (matched == 5) { return emitVersion("truncate") }
             i = i + 1
             continue
         }

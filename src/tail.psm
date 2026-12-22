@@ -1,4 +1,4 @@
-// GNU coreutils tail behavior. Apache-2.0.
+// tail, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -17,24 +17,7 @@ private extern fn nanosleep(req: Usize, rem: Usize) -> Int
 private extern fn strtod(text: Usize, endptr: Usize) -> F64
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Print the last 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -c, --bytes=[+]NUM       output the last NUM bytes; or use -c +NUM to\n                           output starting with byte NUM of each file\n"))
-        .concat(translate("  -f, --follow[={name|descriptor}]\n                           output appended data as the file grows\n"))
-        .concat(translate("  -F                       same as --follow=name --retry\n"))
-        .concat(translate("  -n, --lines=[+]NUM       output the last NUM lines, instead of the last 10;\n                           or use -n +NUM to skip NUM-1 lines at the start\n"))
-        .concat(translate("      --pid=PID            with -f, terminate after process ID, PID dies\n"))
-        .concat(translate("  -q, --quiet, --silent    never output headers giving file names\n"))
-        .concat(translate("      --retry              keep trying to open a file if it is inaccessible\n"))
-        .concat(translate("  -s, --sleep-interval=N   with -f, sleep for approximately N seconds\n"))
-        .concat(translate("  -v, --verbose            always output headers giving file names\n"))
-        .concat(translate("  -z, --zero-terminated    line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("tail"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint the last 10 lines of each FILE.\n\n  -c, --bytes=[+]NUM         the last NUM bytes; with +, from byte NUM\n  -n, --lines=[+]NUM         the last NUM lines; with +, from line NUM\n  -f, --follow[={name|descriptor}]\n                             keep printing what is appended\n  -F                         follow by name and retry\n      --retry                keep trying a file that is not there\n      --pid=PID              with -f, stop when PID exits\n  -s, --sleep-interval=N     seconds between checks\n  -q, --quiet, --silent      never print file name headers\n  -v, --verbose              always print file name headers\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn tailMaxU64() -> U64 { return 9223372036854775807 as U64 }
@@ -519,7 +502,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("tail", "Paul Rubin, David MacKenzie, Ian Lance Taylor, and Jim Meyering")
+                return emitVersion("tail")
             }
             if (matched == 1) {
                 if (hasEq) {

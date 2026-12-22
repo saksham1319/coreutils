@@ -1,4 +1,4 @@
-// GNU coreutils users behavior. Apache-2.0.
+// users, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -38,13 +38,7 @@ fn readFixedStr(addr: Usize, maxLen: Int) -> String {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
-        .concat(translate("Output who is currently logged in according to FILE.\n\n"))
-        .concat(translate("      --help     display this help and exit\n"))
-        .concat(translate("      --version  output version information and exit\n"))
-        .concat(ancillaryInfo("users"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]\nPrint the names of the users logged in.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn main() -> Int {
@@ -53,7 +47,7 @@ fn main() -> Int {
     if (argc == 2) {
         if (process.args[1] == "--help") { return usage() }
         if (process.args[1] == "--version") {
-            return emitVersionWithStatus("users", "Joseph Arceneaux, David MacKenzie", 1)
+            return emitVersionWithStatus("users", 1)
         }
     }
     if (argc > 2) {
@@ -84,12 +78,12 @@ fn main() -> Int {
     let mut out = ""
     let mut i = 0
     while (i < names.length) {
-        if (i > 0) { out = out.concat(" ") }
-        out = out.concat(names[i].clone())
+        if (i > 0) { out = out + " " }
+        out = out + names[i].clone()
         i = i + 1
     }
     if (names.length > 0) {
-        out = out.concat("\n")
+        out = out + "\n"
     }
     return writeMessage(out, 1)
 }

@@ -1,4 +1,4 @@
-// GNU coreutils sort behavior. Apache-2.0.
+// sort, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -21,29 +21,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
-        .concat(translate("Write sorted concatenation of all FILE(s) to standard output.\n\n"))
-        .concat(translate("  -b, --ignore-leading-blanks  ignore leading blanks\n"))
-        .concat(translate("  -c, --check                  check for sorted input; do not sort\n"))
-        .concat(translate("  -d, --dictionary-order       consider only blanks and alphanumeric characters\n"))
-        .concat(translate("  -f, --ignore-case            fold lower case to upper case characters\n"))
-        .concat(translate("  -g, --general-numeric-sort   compare according to general numerical value\n"))
-        .concat(translate("  -i, --ignore-nonprinting     consider only printable characters\n"))
-        .concat(translate("  -k, --key=KEYDEF             sort via a key; KEYDEF gives location and type\n"))
-        .concat(translate("  -m, --merge                  merge already sorted files; do not sort\n"))
-        .concat(translate("  -n, --numeric-sort           compare according to string numerical value\n"))
-        .concat(translate("  -o, --output=FILE            write result to FILE instead of standard output\n"))
-        .concat(translate("  -r, --reverse                reverse the result of comparisons\n"))
-        .concat(translate("  -s, --stable                 stabilize sort by disabling last-resort comparison\n"))
-        .concat(translate("  -t, --field-separator=SEP    use SEP instead of non-blank to blank transition\n"))
-        .concat(translate("  -u, --unique                 with -c, check for strict ordering;\n                                 without -c, output only the first of an equal run\n"))
-        .concat(translate("  -V, --version-sort           natural sort of (version) numbers within text\n"))
-        .concat(translate("  -z, --zero-terminated        line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help                   display this help and exit\n"))
-        .concat(translate("      --version                output version information and exit\n"))
-        .concat(ancillaryInfo("sort"))
-    return writeMessage(message, 2)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nSort the lines of the FILEs together.\n\n  -b, --ignore-leading-blanks\n                             skip blanks before a key\n  -d, --dictionary-order     compare only letters, digits and blanks\n  -f, --ignore-case          compare without case\n  -g, --general-numeric-sort\n                             compare as floating-point numbers\n  -i, --ignore-nonprinting   compare only printable characters\n  -n, --numeric-sort         compare as numbers\n  -V, --version-sort         compare version numbers\n  -r, --reverse              reverse the order\n  -k, --key=KEYDEF           sort by a field or part of one\n  -t, --field-separator=SEP  field separator\n  -c, --check                only report whether the input is sorted\n  -m, --merge                merge already sorted files\n  -s, --stable               keep the order of equal lines\n  -u, --unique               drop repeated lines\n  -o, --output=FILE          write to FILE\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n\nKEYDEF is F[.C][OPTS][,F[.C][OPTS]], counted from 1.\n", 2)
 }
 
 struct KeySpec {
@@ -766,7 +744,7 @@ fn main() -> Int {
             if (idx == -2) { return 2 }
             if (idx == 16) { return usage() }
             if (idx == 17) {
-                return emitVersionWithStatus("sort", "Mike Haertel, Paul Eggert", 2)
+                return emitVersionWithStatus("sort", 2)
             }
             if (idx == 0) { cfg.ignoreBlanks = true }
             else if (idx == 1) { cfg.checkOnly = true }

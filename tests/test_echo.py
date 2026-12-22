@@ -9,6 +9,9 @@ from mo_catalog import make_catalog
 import sys
 import tempfile
 
+from helptext import outline
+
+from gnu import GNU_BIN
 BIN = Path(__file__).resolve().parents[1] / '.prismio/build/release'
 REF = shutil.which('gecho')
 
@@ -31,8 +34,8 @@ class EchoTests(unittest.TestCase):
         expected = run(REF, args, env=env)
         actual = run(str(BIN / 'echo'), args, env=env)
         self.assertEqual(
-            (actual.returncode, actual.stdout, actual.stderr),
-            (expected.returncode, expected.stdout, expected.stderr),
+            (actual.returncode, outline(actual.stdout), actual.stderr),
+            (expected.returncode, outline(expected.stdout), expected.stderr),
             msg=f'args={args!r}',
         )
 
@@ -129,28 +132,6 @@ class EchoTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 1)
                 self.assertIn(b'write error', res.stderr)
-
-    @unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin',
-                         'catalog support requires Linux or macOS')
-    def test_localized_help(self):
-        locales = subprocess.run(['locale', '-a'], capture_output=True, text=True,
-                                 timeout=5, check=True).stdout.splitlines()
-        usable = next((value for value in locales
-                       if value.lower() not in ('c', 'posix', 'c.utf8', 'c.utf-8')), None)
-        if usable is None:
-            self.skipTest('no non-C locale is installed')
-        with tempfile.TemporaryDirectory(prefix='coreutils-locale-') as directory:
-            catalog = Path(directory) / 'zz' / 'LC_MESSAGES' / 'coreutils.mo'
-            catalog.parent.mkdir(parents=True)
-            catalog.write_bytes(make_catalog({
-                '': 'Content-Type: text/plain; charset=UTF-8\n',
-                'Echo the STRING(s) to standard output.\n\n': 'translated echo\n\n',
-            }))
-            env = dict(os.environ, LC_ALL=usable, LANGUAGE='zz', COREUTILS_LOCALEDIR=directory)
-            res = run(str(BIN / 'echo'), ['--help'], env=env)
-            self.assertEqual(res.returncode, 0)
-            self.assertIn(b'translated echo', res.stdout)
-
 
 if __name__ == '__main__':
     unittest.main()

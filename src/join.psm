@@ -1,4 +1,4 @@
-// GNU coreutils join behavior. Apache-2.0.
+// join, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -13,26 +13,7 @@ private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn strcasecmp(a: String borrow, b: String borrow) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE1 FILE2\n"), prog)
-        .concat(translate("For each pair of input lines with identical join fields, write a line to\nstandard output.  The default join field is the first, delimited by blanks.\n\n"))
-        .concat(translate("  -a FILENUM             also print unpairable lines from file FILENUM (1 or 2)\n"))
-        .concat(translate("  -e STRING              replace missing (empty) input fields with STRING\n"))
-        .concat(translate("  -i, --ignore-case      ignore differences in case when comparing fields\n"))
-        .concat(translate("  -j FIELD               equivalent to '-1 FIELD -2 FIELD'\n"))
-        .concat(translate("  -o FORMAT              obey FORMAT while constructing output line\n"))
-        .concat(translate("  -t CHAR                use CHAR as input and output field separator\n"))
-        .concat(translate("  -v FILENUM             like -a FILENUM, but suppress joined output lines\n"))
-        .concat(translate("  -1 FIELD               join on this FIELD of file 1\n"))
-        .concat(translate("  -2 FIELD               join on this FIELD of file 2\n"))
-        .concat(translate("      --check-order      check that the input is correctly sorted\n"))
-        .concat(translate("      --nocheck-order    do not check that the input is correctly sorted\n"))
-        .concat(translate("      --header           treat the first line in each file as field headers\n"))
-        .concat(translate("  -z, --zero-terminated  line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help             display this help and exit\n"))
-        .concat(translate("      --version          output version information and exit\n"))
-        .concat(ancillaryInfo("join"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE1 FILE2\nJoin the lines of two sorted files that share a key field.\n\n  -a FILENUM                 also print unpaired lines from that file\n  -v FILENUM                 print only unpaired lines from that file\n  -e STRING                  fill a missing field with STRING\n  -i, --ignore-case          compare keys without case\n  -j FIELD                   same as -1 FIELD -2 FIELD\n  -1 FIELD                   key field of FILE1\n  -2 FIELD                   key field of FILE2\n  -o FORMAT                  choose the output fields\n  -t CHAR                    field separator\n      --check-order          fail if an input is not sorted\n      --nocheck-order        do not check the order\n      --header               treat first lines as headings\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct OutSpec {
@@ -379,7 +360,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 5) { return usage() }
             if (idx == 6) {
-                return emitVersionWithStatus("join", "Mike Haertel", 1)
+                return emitVersionWithStatus("join", 1)
             }
             if (idx == 0) { cfg.checkOrder = 1 }
             else if (idx == 1) { cfg.checkOrder = 2 }

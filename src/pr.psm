@@ -1,4 +1,4 @@
-// GNU coreutils pr behavior. Apache-2.0.
+// pr, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -14,21 +14,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
-        .concat(translate("Paginate or columnate FILE(s) for printing.\n\n"))
-        .concat(translate("  -d, --double-space       double space the output\n"))
-        .concat(translate("  -f, -F, --form-feed      use form feeds instead of newlines to separate pages\n"))
-        .concat(translate("  -h, --header=HEADER      use a centered HEADER instead of filename in page header\n"))
-        .concat(translate("  -l, --length=PAGE_LENGTH set the page length to PAGE_LENGTH (66) lines\n"))
-        .concat(translate("  -n, --number-lines       number lines\n"))
-        .concat(translate("  -o, --indent=MARGIN      offset each line with MARGIN zero spaces\n"))
-        .concat(translate("  -t, --omit-header        omit page headers and trailers\n"))
-        .concat(translate("  -T, --omit-pagination    omit page headers and trailers, eliminate form feeds\n"))
-        .concat(translate("      --help               display this help and exit\n"))
-        .concat(translate("      --version            output version information and exit\n"))
-        .concat(ancillaryInfo("pr"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nLay out files in pages for printing.\n\n  -d, --double-space         blank line after each line\n  -f, -F, --form-feed        separate pages with form feeds\n  -h, --header=HEADER        title instead of the file name\n  -l, --length=PAGE_LENGTH   lines per page (66)\n  -n, --number-lines         number the lines\n  -o, --indent=MARGIN        indent every line\n  -t, --omit-header          no headers or trailers\n  -T, --omit-pagination      no headers and no page breaks\n      --help                 show this help and exit\n      --version              show the version and exit\n\n+FIRST[:LAST] selects pages; -COLUMN prints in columns.\n", 1)
 }
 
 fn readAllLines(fd: Int) -> Vec<String> {
@@ -72,7 +58,7 @@ fn padLeft(s: String, w: Int) -> String {
     let mut pad = w - s.length
     let mut out = ""
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out.concat(s)
@@ -103,9 +89,9 @@ fn paginateFile(name: String, lines: Vec<String>, pageLen: Int, doubleSpace: Boo
         while (idx < lines.length and used < bodyCap) {
             let mut row = indStr.clone()
             if (numberLines) {
-                row = row.concat(padLeft(lineNo.toString(), 5), "\t")
+                row = row + (padLeft(lineNo.toString(), 5) + "\t")
             }
-            row = row.concat(lines[idx].clone(), "\n")
+            row = row + (lines[idx].clone() + "\n")
             let _ = writeStdout(row)
             used = used + 1
             if (doubleSpace and used < bodyCap) {
@@ -186,7 +172,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 8) { return usage() }
             if (idx == 9) {
-                return emitVersionWithStatus("pr", "Pete TerMaat, Roland Huebner", 1)
+                return emitVersionWithStatus("pr", 1)
             }
             if (idx == 0) { doubleSpace = true }
             else if (idx == 1) { formFeed = true }
@@ -330,8 +316,8 @@ fn main() -> Int {
         for li in 0..<maxLines {
             let mut row = ""
             for ci in 0..<allCols.length {
-                if (ci > 0) { row = row.concat(sep.clone()) }
-                if (li < allCols[ci].length) { row = row.concat(allCols[ci][li].clone()) }
+                if (ci > 0) { row = row + sep.clone() }
+                if (li < allCols[ci].length) { row = row + allCols[ci][li].clone() }
             }
             merged.push(row)
         }
@@ -362,9 +348,9 @@ fn main() -> Int {
             for r in 0..<rows {
                 let mut row = ""
                 for c in 0..<columns {
-                    if (c > 0) { row = row.concat(sep.clone()) }
+                    if (c > 0) { row = row + sep.clone() }
                     let idx = c * rows + r
-                    if (idx < lines.length) { row = row.concat(lines[idx].clone()) }
+                    if (idx < lines.length) { row = row + lines[idx].clone() }
                 }
                 colLines.push(row)
             }

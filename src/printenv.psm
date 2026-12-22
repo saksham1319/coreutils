@@ -1,4 +1,4 @@
-// GNU coreutils printenv behavior. Apache-2.0.
+// printenv, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -36,14 +36,7 @@ fn readCStringAt(addr: Usize) -> String {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION] [VARIABLE]...\n"), programName())
-        .concat(translate("Print the values of the specified environment VARIABLE(s).\nIf no VARIABLE is specified, print name and value pairs for them all.\n\n"))
-        .concat(translate("  -0, --null\n         end each output line with NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(builtinWarning("printenv"))
-        .concat(ancillaryInfo("printenv"))
-    return writeMessage(message, 2)
+    return showHelp("Usage: @ [OPTION]... [VARIABLE]...\nPrint the values of environment variables, or all of them.\n\n  -0, --null                 end each line with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 2)
 }
 
 fn appendBytes(inout out: Buffer, text: String) {
@@ -89,7 +82,7 @@ fn main() -> Int {
             }
             if (matched == 0) { useNuls = true }
             else if (matched == 1) { return usage() }
-            else if (matched == 2) { return emitVersionWithStatus("printenv", "David MacKenzie and Richard Mlynarik", 2) }
+            else if (matched == 2) { return emitVersionWithStatus("printenv", 2) }
             i = i + 1
             continue
         }

@@ -1,4 +1,4 @@
-// GNU coreutils comm behavior. Apache-2.0.
+// comm, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,25 +12,7 @@ private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn strcoll(a: Usize, b: Usize) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE1 FILE2\n"), prog)
-        .concat(translate("Compare sorted files FILE1 and FILE2 line by line.\n"))
-        .concat(translate("\nWhen FILE1 or FILE2 is -, read standard input.\n"))
-        .concat(translate("\nWith no options, produce three-column output.  Column one contains\nlines unique to FILE1, column two contains lines unique to FILE2,\nand column three contains lines common to both files.\n"))
-        .concat(translate("  -1     suppress column 1 (lines unique to FILE1)\n"))
-        .concat(translate("  -2     suppress column 2 (lines unique to FILE2)\n"))
-        .concat(translate("  -3     suppress column 3 (lines that appear in both files)\n"))
-        .concat(translate("      --check-order\n         check that the input is correctly sorted,\n         even if all input lines are pairable\n"))
-        .concat(translate("      --nocheck-order\n         do not check that the input is correctly sorted\n"))
-        .concat(translate("      --output-delimiter=STR\n         separate columns with STR\n"))
-        .concat(translate("      --total\n         output a summary\n"))
-        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nComparisons honor the rules specified by 'LC_COLLATE'.\n"))
-        .concat(formatTwo(translate("\nExamples:\n  %s -12 file1 file2  Print only lines present in both file1 and file2.\n  %s -3 file1 file2  Print lines in file1 not in file2, and vice versa.\n"), prog, prog))
-        .concat(ancillaryInfo("comm"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE1 FILE2\nCompare two sorted files line by line, in three columns: only in FILE1, only in FILE2, in both.\n\n  -1                         hide lines only in FILE1\n  -2                         hide lines only in FILE2\n  -3                         hide lines in both\n      --check-order          fail if an input is not sorted\n      --nocheck-order        do not check the order\n      --output-delimiter=STR\n                             separate columns with STR\n      --total                finish with a count for each column\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isHardCollate() -> Bool {
@@ -266,7 +248,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("comm", "Richard M. Stallman and David MacKenzie")
+                return emitVersion("comm")
             }
             if (matched == 0) {
                 if (hasEq) {

@@ -1,4 +1,4 @@
-// GNU coreutils hostname behavior. Apache-2.0.
+// hostname, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -11,12 +11,7 @@ private extern fn gethostname(name: Usize, length: Usize) -> Int
 private extern fn sethostname(name: String borrow, length: Int) -> Int
 
 fn usage() -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s [NAME]\n  or:  %s OPTION\nPrint or set the hostname of the current system.\n\n"), name, name)
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("hostname"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [NAME]\n   or: @ OPTION\nPrint the host name, or set it to NAME.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn readHostname() -> String? {
@@ -70,7 +65,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 0) { return usage() }
-            if (matched == 1) { return emitVersion("hostname", "Jim Meyering") }
+            if (matched == 1) { return emitVersion("hostname") }
         }
         if (parseOptions and arg.startsWith("-") and arg.length > 1) {
             emitInvalidOption(arg.substring(1, 1))

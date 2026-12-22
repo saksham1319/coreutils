@@ -1,4 +1,4 @@
-// GNU coreutils unlink behavior. Apache-2.0.
+// unlink, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -9,13 +9,7 @@ import std.string
 private extern fn unlink(path: String borrow) -> Int
 
 fn usage() -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s FILE\n  or:  %s OPTION\n"), name, name)
-        .concat(translate("Call the unlink function to remove the specified FILE.\n\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("unlink"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ FILE\n   or: @ OPTION\nRemove one file.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn main() -> Int {
@@ -46,7 +40,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 0) { return usage() }
-            if (matched == 1) { return emitVersion("unlink", "Michael Stone") }
+            if (matched == 1) { return emitVersion("unlink") }
         }
         if (parseOptions and arg.startsWith("-") and arg.length > 1) {
             emitInvalidOption(arg.substring(1, 1))

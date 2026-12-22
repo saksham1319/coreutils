@@ -1,4 +1,4 @@
-// GNU coreutils mknod behavior. Apache-2.0.
+// mknod, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.mode
@@ -38,19 +38,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... NAME TYPE [MAJOR MINOR]\n"), programName())
-        .concat(translate("Create the special file NAME of the given TYPE.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -m, --mode=MODE\n         set file permission bits to MODE, not a=rw - umask\n"))
-        .concat(translate("  -Z\n         set the SELinux security context to default type\n"))
-        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nBoth MAJOR and MINOR must be specified when TYPE is b, c, or u, and they\nmust be omitted when TYPE is p.  If MAJOR or MINOR begins with 0x or 0X,\nit is interpreted as hexadecimal; otherwise, if it begins with 0, as octal;\notherwise, as decimal.  TYPE may be:\n"))
-        .concat(translate("\n  b      create a block (buffered) special file\n  c, u   create a character (unbuffered) special file\n  p      create a FIFO\n"))
-        .concat(builtinWarning("mknod"))
-        .concat(ancillaryInfo("mknod"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... NAME TYPE [MAJOR MINOR]\nCreate a special file: b block, c or u character, p pipe.\n\n  -m, --mode=MODE            set the permissions\n  -Z                         set the default security context\n      --context[=CTX]        set the security context to CTX\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseDeviceNumber(text: String) -> U64? {
@@ -135,7 +123,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 2) { return usage() }
-            if (matched == 3) { return emitVersion("mknod", "David MacKenzie") }
+            if (matched == 3) { return emitVersion("mknod") }
             i = i + 1
             continue
         }

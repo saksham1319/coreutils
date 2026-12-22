@@ -1,4 +1,4 @@
-// GNU coreutils basename behavior. Apache-2.0.
+// basename, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -8,26 +8,15 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s NAME [SUFFIX]\n  or:  %s OPTION... NAME...\n"), name, name)
-        .concat(translate("Print NAME with any leading directory components removed.\nIf specified, also remove a trailing SUFFIX.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -a, --multiple\n         support multiple arguments and treat each as a NAME\n"))
-        .concat(translate("  -s, --suffix=SUFFIX\n         remove a trailing SUFFIX; implies -a\n"))
-        .concat(translate("  -z, --zero\n         end each output line with NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(formatFourExamples(name))
-        .concat(ancillaryInfo("basename"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ NAME [SUFFIX]\n   or: @ OPTION... NAME...\nPrint each NAME without its leading directories.\n\n  -a, --multiple             treat every argument as a NAME\n  -s, --suffix=SUFFIX        also remove a trailing SUFFIX; implies -a\n  -z, --zero                 end each result with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn formatFourExamples(name: String) -> String {
     let mut text = translate("\nExamples:\n")
-    text = text.concat(formatOne(translate("  %s /usr/bin/sort          -> \"sort\"\n"), name))
-    text = text.concat(formatOne(translate("  %s include/stdio.h .h     -> \"stdio\"\n"), name))
-    text = text.concat(formatOne(translate("  %s -s .h include/stdio.h  -> \"stdio\"\n"), name))
-    text = text.concat(formatOne(translate("  %s -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n"), name))
+    text = text + formatOne(translate("  %s /usr/bin/sort          -> \"sort\"\n"), name)
+    text = text + formatOne(translate("  %s include/stdio.h .h     -> \"stdio\"\n"), name)
+    text = text + formatOne(translate("  %s -s .h include/stdio.h  -> \"stdio\"\n"), name)
+    text = text + formatOne(translate("  %s -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n"), name)
     return text
 }
 
@@ -113,7 +102,7 @@ fn main() -> Int {
                 if (matched == 0) { multiple = true }
                 else if (matched == 2) { useNuls = true }
                 else if (matched == 3) { return usage() }
-                else if (matched == 4) { return emitVersion("basename", "David MacKenzie") }
+                else if (matched == 4) { return emitVersion("basename") }
             }
             i = i + 1
             continue

@@ -1,4 +1,4 @@
-// GNU coreutils who behavior. Apache-2.0.
+// who, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.timeutil
@@ -62,24 +62,14 @@ fn readFixedStr(addr: Usize, maxLen: Int) -> String {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [ FILE | ARG1 ARG2 ]\n"), prog)
-        .concat(translate("Print information about users who are currently logged in.\n\n"))
-        .concat(translate("  -b, --boot      time of last system boot\n"))
-        .concat(translate("  -H, --heading   print line of column headings\n"))
-        .concat(translate("  -q, --count     all login names and number of users logged on\n"))
-        .concat(translate("  -s, --short     print only name, line, and time (default)\n"))
-        .concat(translate("      --help      display this help and exit\n"))
-        .concat(translate("      --version   output version information and exit\n"))
-        .concat(ancillaryInfo("who"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE \n   or:  ARG1 ARG2]\nShow who is logged in.\n\n  -b, --boot                 time of the last boot\n  -H, --heading              print column headings\n  -q, --count                names and a count\n  -s, --short                name, line and time (default)\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn padRight(s: String, w: Int) -> String {
     let mut pad = w - s.length
     let mut out = s
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out
@@ -141,7 +131,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 4) { return usage() }
             if (idx == 5) {
-                return emitVersionWithStatus("who", "Joseph Arceneaux, David MacKenzie, Michael Stone", 1)
+                return emitVersionWithStatus("who", 1)
             }
             if (idx == 0) { showBoot = true }
             else if (idx == 1) { showHeading = true }
@@ -220,45 +210,47 @@ fn main() -> Int {
     let anySpecial = showBoot or showDead or showLogin or showInit or showRunlevel or showTime
     if (showHeading and !countOnly) {
         let mut hdr = "NAME     "
-        if (showMesg) { hdr = hdr.concat("  ") }
-        hdr = hdr.concat("LINE         TIME             ")
-        if (showUsers) { hdr = hdr.concat("IDLE          PID ") }
-        hdr = hdr.concat("COMMENT\n")
+        if (showMesg) { hdr = hdr + "  " }
+        hdr = hdr + "LINE         TIME             "
+        if (showUsers) { hdr = hdr + "IDLE          PID " }
+        hdr = hdr + "COMMENT\n"
         let _ = writeStdout(hdr)
     }
 
     let mut users: Vec<String> = []
+    let mut sawBoot = false
     setutxent()
     loop {
         let ptr = getutxent()
         if (ptr == (0 as Usize)) { break }
         let utType = loadU32(ptr + utTypeOff()) as Int
         if (showBoot and utType == bootTimeType()) {
+            sawBoot = true
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("         system boot  ".concat(tStr, "\n"))
         } else if (showTime and utType == newTimeType()) {
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("         clock change ".concat(tStr, "\n"))
         } else if (showLogin and utType == loginProcessType()) {
             let line = readFixedStr(ptr + utLineOff(), utLineLen())
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("LOGIN    ".concat(padRight(line, 12), " ", tStr, "\n"))
         } else if (showDead and utType == deadProcessType()) {
             let line = readFixedStr(ptr + utLineOff(), utLineLen())
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("         ".concat(padRight(line, 12), " ", tStr, "\n"))
         } else if (showInit and utType == initProcessType()) {
             let line = readFixedStr(ptr + utLineOff(), utLineLen())
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("         ".concat(padRight(line, 12), " ", tStr, "\n"))
         } else if (showRunlevel and utType == runLvlType()) {
             let sec = loadU64(ptr + utTvOff()) as I64
-            let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+            let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
             let _ = writeStdout("         run-level    ".concat(tStr, "\n"))
         } else if (utType == userProcessType()) {
             let name = readFixedStr(ptr + utUserOff(), utUserLen())
@@ -269,29 +261,35 @@ fn main() -> Int {
             } else if (!anySpecial or showUsers) {
                 let sec = loadU64(ptr + utTvOff()) as I64
                 let host = readFixedStr(ptr + utHostOff(), utHostLen())
-                let tStr = formatEpoch(sec, 0 as I64, "%Y-%m-%d %H:%M", false)
+                let tStr = formatEpoch(sec, 0 as I64, loginTimeFormat(), false)
                 let mesg = if (showMesg) { " + " } else { " " }
                 let mut row = padRight(name, 8).concat(mesg, padRight(line, 12), " ", tStr)
-                if (showUsers) { row = row.concat("   .  ") }
+                if (showUsers) { row = row + "   .  " }
                 if (host.length > 0) {
-                    row = row.concat(" (", host, ")")
+                    row = row + (" (" + host + ")")
                 }
                 let _ = writeStdout(row.concat("\n"))
             }
         }
     }
     endutxent()
+    if (showBoot and !sawBoot and !countOnly and operands.length != 1) {
+        if let up = secondsSinceBoot() {
+            let tStr = formatEpoch(currentTimespec().sec - up, 0 as I64, loginTimeFormat(), false)
+            let _ = writeStdout("         system boot  ".concat(tStr, "\n"))
+        }
+    }
 
     if (countOnly) {
         let mut out = ""
         let mut ui = 0
         while (ui < users.length) {
-            if (ui > 0) { out = out.concat(" ") }
-            out = out.concat(users[ui].clone())
+            if (ui > 0) { out = out + " " }
+            out = out + users[ui].clone()
             ui = ui + 1
         }
-        if (users.length > 0) { out = out.concat("\n") }
-        out = out.concat("# users=", users.length.toString(), "\n")
+        if (users.length > 0) { out = out + "\n" }
+        out = out + ("# users=" + users.length.toString() + "\n")
         return writeMessage(out, 1)
     }
     return 0

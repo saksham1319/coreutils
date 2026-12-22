@@ -1,9 +1,10 @@
-// GNU coreutils ln behavior. Apache-2.0.
+// ln, compatible with GNU coreutils. Apache-2.0.
 import core.canonicalize
 import core.cli
 import core.fsutil
 import core.i18n
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
@@ -12,7 +13,6 @@ import std.string
 private extern fn linkat(olddirfd: Int, oldpath: String borrow, newdirfd: Int, newpath: String borrow, flags: Int) -> Int
 private extern fn symlink(target: String borrow, linkpath: String borrow) -> Int
 private extern fn unlink(path: String borrow) -> Int
-private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 fn promptYesNo(msg: String) -> Bool {
@@ -48,29 +48,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... [-T] TARGET LINK_NAME\n  or:  %s [OPTION]... TARGET\n  or:  %s [OPTION]... TARGET... DIRECTORY\n"),
-        prog, prog, prog
-    )
-        .concat(formatOne(translate("  or:  %s [OPTION]... -t DIRECTORY TARGET...\n"), prog))
-        .concat(translate("Create hard links by default, symbolic links with --symbolic.\n"))
-        .concat(translate("  -b                           like --backup but does not accept an argument\n"))
-        .concat(translate("  -f, --force                  remove existing destination files\n"))
-        .concat(translate("  -i, --interactive            prompt whether to remove destinations\n"))
-        .concat(translate("  -L, --logical                dereference TARGETs that are symbolic links\n"))
-        .concat(translate("  -n, --no-dereference         treat LINK_NAME as a normal file if\n                                 it is a symbolic link to a directory\n"))
-        .concat(translate("  -P, --physical               make hard links directly to symbolic links\n"))
-        .concat(translate("  -r, --relative               with -s, create links relative to link location\n"))
-        .concat(translate("  -s, --symbolic               make symbolic links instead of hard links\n"))
-        .concat(translate("  -S, --suffix=SUFFIX          override the usual backup suffix\n"))
-        .concat(translate("  -t, --target-directory=DIRECTORY  specify the DIRECTORY in which to create\n                                 the links\n"))
-        .concat(translate("  -T, --no-target-directory    treat LINK_NAME as a normal file always\n"))
-        .concat(translate("  -v, --verbose                print name of each linked file\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("ln"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [-T] TARGET LINK_NAME\n   or: @ [OPTION]... TARGET\n   or: @ [OPTION]... TARGET... DIRECTORY\n   or: @ [OPTION]... -t DIRECTORY TARGET...\nCreate links, hard ones unless -s is given.\n\n  -b                         back up each file that would be replaced\n  -S, --suffix=SUFFIX        suffix for backups (~)\n  -f, --force                replace existing destinations\n  -i, --interactive          ask before replacing\n  -L, --logical              hard link to what a symbolic link points to\n  -P, --physical             hard link to the symbolic link itself\n  -n, --no-dereference       treat a link to a directory as a file\n  -r, --relative             with -s, make the target relative\n  -s, --symbolic             make symbolic links\n  -t, --target-directory=DIRECTORY\n                             put the links in DIRECTORY\n  -T, --no-target-directory  treat LINK_NAME as a file\n  -v, --verbose              name each link\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn convertAbsRel(from: String, dest: String) -> String {
@@ -152,7 +130,7 @@ fn doLink(
             if (backup) {
                 backupName = dest.concat(suffix)
                 setErrno(0)
-                if (rename(dest.clone(), backupName.clone()) != 0) {
+                if (rename(dest.clone(), backupName.clone()) == false) {
                     emitErrnoError(formatOne(translate("cannot backup %s"), quoteArg(dest)), currentErrno())
                     return false
                 }
@@ -277,7 +255,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("ln", "Mike Parker and David MacKenzie")
+                return emitVersion("ln")
             }
             if (matched == 0) {
                 backup = true

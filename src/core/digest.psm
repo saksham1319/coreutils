@@ -1,9 +1,13 @@
-// Shared pure-Prismio MD5, SHA-1, SHA-224/256, SHA-384/512, and POSIX CRC-32 engine.
+// Shared MD5, SHA-1, SHA-224/256, SHA-384/512, and POSIX CRC-32 engine.
 // Backs cksum, md5sum, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum.
 // Apache-2.0.
 import core.cli
 import core.i18n
+import core.blake2b
+import core.md5
+import core.sha256
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
@@ -13,20 +17,6 @@ private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
-macos {
-    private extern fn mmap(addr: Usize, len: Usize, prot: Int, flags: Int, fd: Int, off: I64) -> Usize
-    private extern fn munmap(addr: Usize, len: Usize) -> Int
-    private extern fn madvise(addr: Usize, len: Usize, advice: Int) -> Int
-    private extern fn CC_MD5_Init(ctx: Usize) -> Int
-    private extern fn CC_MD5_Update(ctx: Usize, data: Usize, len: U32) -> Int
-    private extern fn CC_MD5_Final(md: Usize, ctx: Usize) -> Int
-    private extern fn CC_SHA224_Init(ctx: Usize) -> Int
-    private extern fn CC_SHA224_Update(ctx: Usize, data: Usize, len: U32) -> Int
-    private extern fn CC_SHA224_Final(md: Usize, ctx: Usize) -> Int
-    private extern fn CC_SHA256_Init(ctx: Usize) -> Int
-    private extern fn CC_SHA256_Update(ctx: Usize, data: Usize, len: U32) -> Int
-    private extern fn CC_SHA256_Final(md: Usize, ctx: Usize) -> Int
-}
 
 fn mask32() -> U32 { return 4294967295 as U32 }
 
@@ -110,265 +100,53 @@ public fn bytesToHex(buf: Buffer) -> String {
 // ============================================================================
 // MD5 (RFC 1321)
 // ============================================================================
-fn md5K(i: Int) -> U32 {
-    if (i < 16) {
-        if (i == 0) { return 0xd76aa478 as U32 }
-        if (i == 1) { return 0xe8c7b756 as U32 }
-        if (i == 2) { return 0x242070db as U32 }
-        if (i == 3) { return 0xc1bdceee as U32 }
-        if (i == 4) { return 0xf57c0faf as U32 }
-        if (i == 5) { return 0x4787c62a as U32 }
-        if (i == 6) { return 0xa8304613 as U32 }
-        if (i == 7) { return 0xfd469501 as U32 }
-        if (i == 8) { return 0x698098d8 as U32 }
-        if (i == 9) { return 0x8b44f7af as U32 }
-        if (i == 10) { return 0xffff5bb1 as U32 }
-        if (i == 11) { return 0x895cd7be as U32 }
-        if (i == 12) { return 0x6b901122 as U32 }
-        if (i == 13) { return 0xfd987193 as U32 }
-        if (i == 14) { return 0xa679438e as U32 }
-        return 0x49b40821 as U32
-    }
-    if (i < 32) {
-        if (i == 16) { return 0xf61e2562 as U32 }
-        if (i == 17) { return 0xc040b340 as U32 }
-        if (i == 18) { return 0x265e5a51 as U32 }
-        if (i == 19) { return 0xe9b6c7aa as U32 }
-        if (i == 20) { return 0xd62f105d as U32 }
-        if (i == 21) { return 0x02441453 as U32 }
-        if (i == 22) { return 0xd8a1e681 as U32 }
-        if (i == 23) { return 0xe7d3fbc8 as U32 }
-        if (i == 24) { return 0x21e1cde6 as U32 }
-        if (i == 25) { return 0xc33707d6 as U32 }
-        if (i == 26) { return 0xf4d50d87 as U32 }
-        if (i == 27) { return 0x455a14ed as U32 }
-        if (i == 28) { return 0xa9e3e905 as U32 }
-        if (i == 29) { return 0xfcefa3f8 as U32 }
-        if (i == 30) { return 0x676f02d9 as U32 }
-        return 0x8d2a4c8a as U32
-    }
-    if (i < 48) {
-        if (i == 32) { return 0xfffa3942 as U32 }
-        if (i == 33) { return 0x8771f681 as U32 }
-        if (i == 34) { return 0x6d9d6122 as U32 }
-        if (i == 35) { return 0xfde5380c as U32 }
-        if (i == 36) { return 0xa4beea44 as U32 }
-        if (i == 37) { return 0x4bdecfa9 as U32 }
-        if (i == 38) { return 0xf6bb4b60 as U32 }
-        if (i == 39) { return 0xbebfbc70 as U32 }
-        if (i == 40) { return 0x289b7ec6 as U32 }
-        if (i == 41) { return 0xeaa127fa as U32 }
-        if (i == 42) { return 0xd4ef3085 as U32 }
-        if (i == 43) { return 0x04881d05 as U32 }
-        if (i == 44) { return 0xd9d4d039 as U32 }
-        if (i == 45) { return 0xe6db99e5 as U32 }
-        if (i == 46) { return 0x1fa27cf8 as U32 }
-        return 0xc4ac5665 as U32
-    }
-    if (i == 48) { return 0xf4292244 as U32 }
-    if (i == 49) { return 0x432aff97 as U32 }
-    if (i == 50) { return 0xab9423a7 as U32 }
-    if (i == 51) { return 0xfc93a039 as U32 }
-    if (i == 52) { return 0x655b59c3 as U32 }
-    if (i == 53) { return 0x8f0ccc92 as U32 }
-    if (i == 54) { return 0xffeff47d as U32 }
-    if (i == 55) { return 0x85845dd1 as U32 }
-    if (i == 56) { return 0x6fa87e4f as U32 }
-    if (i == 57) { return 0xfe2ce6e0 as U32 }
-    if (i == 58) { return 0xa3014314 as U32 }
-    if (i == 59) { return 0x4e0811a1 as U32 }
-    if (i == 60) { return 0xf7537e82 as U32 }
-    if (i == 61) { return 0xbd3af235 as U32 }
-    if (i == 62) { return 0x2ad7d2bb as U32 }
-    return 0xeb86d391 as U32
-}
-
-fn md5S(i: Int) -> Int {
-    let r = i % 4
-    if (i < 16) {
-        if (r == 0) { return 7 }
-        if (r == 1) { return 12 }
-        if (r == 2) { return 17 }
-        return 22
-    }
-    if (i < 32) {
-        if (r == 0) { return 5 }
-        if (r == 1) { return 9 }
-        if (r == 2) { return 14 }
-        return 20
-    }
-    if (i < 48) {
-        if (r == 0) { return 4 }
-        if (r == 1) { return 11 }
-        if (r == 2) { return 16 }
-        return 23
-    }
-    if (r == 0) { return 6 }
-    if (r == 1) { return 10 }
-    if (r == 2) { return 15 }
-    return 21
-}
-
-fn md5Block(inout h: Vec<U32>, blk: Buffer, off: Int, inout m: Vec<U32>, kTable: Vec<U32>, sTable: Vec<Int>) {
-    let mut a = h[0]
-    let mut b = h[1]
-    let mut c = h[2]
-    let mut d = h[3]
-    let mut mi = 0
-    while (mi < 16) {
-        m[mi] = readLE32(blk, off + mi * 4)
-        mi = mi + 1
-    }
-    let mut i = 0
-    while (i < 64) {
-        let mut f: U32 = 0 as U32
-        let mut g = 0
-        if (i < 16) {
-            f = (b & c) | ((b ^ mask32()) & d)
-            g = i
-        } else if (i < 32) {
-            f = (d & b) | ((d ^ mask32()) & c)
-            g = (5 * i + 1) & 15
-        } else if (i < 48) {
-            f = b ^ c ^ d
-            g = (3 * i + 5) & 15
-        } else {
-            f = c ^ (b | (d ^ mask32()))
-            g = (7 * i) & 15
-        }
-        let temp = d
-        d = c
-        c = b
-        let sum = a + f + kTable[i] + m[g]
-        b = b + rotl32(sum, sTable[i])
-        a = temp
-        i = i + 1
-    }
-    h[0] = h[0] + a
-    h[1] = h[1] + b
-    h[2] = h[2] + c
-    h[3] = h[3] + d
-}
-
-fn digestMd5Fd(fd: Int, path: String) -> Buffer? {
-    macos {
-        let ctx = Buffer.new(128)
-        let _ = CC_MD5_Init(ctx.address)
-        let curPos = lseek(fd, 0 as I64, 1)
-        if (curPos == (0 as I64)) {
-            let endPos = lseek(fd, 0 as I64, 2)
-            if (endPos > (0 as I64)) {
-                let sz = endPos as Usize
-                let mapped = mmap(0 as Usize, sz, 1, 2, fd, 0 as I64)
-                if (mapped != (0 as Usize) and mapped != (0xffffffffffffffff as Usize)) {
-                    let _ = madvise(mapped, sz, 2)
-                    let mut off: Usize = 0 as Usize
-                    let step: Usize = 16777216 as Usize
-                    while (off < sz) {
-                        let mut take = sz - off
-                        if (take > step) { take = step }
-                        let _ = CC_MD5_Update(ctx.address, mapped + off, take as U32)
-                        off = off + take
-                    }
-                    let _ = munmap(mapped, sz)
-                    let mut out = Buffer.new(16)
-                    let _ = CC_MD5_Final(out.address, ctx.address)
-                    return out
-                }
-            }
-            let _ = lseek(fd, 0 as I64, 0)
-        }
-        let input = Buffer.new(1048576)
-        loop {
-            setErrno(0)
-            let n = read(fd, input.address, 1048576)
-            if (n < (0 as I64)) {
-                if (currentErrno() == 4) { continue }
-                emitErrnoError(quotefArg(path), currentErrno())
-                return none
-            }
-            if (n == (0 as I64)) { break }
-            let _ = CC_MD5_Update(ctx.address, input.address, n as U32)
-        }
-        let mut out = Buffer.new(16)
-        let _ = CC_MD5_Final(out.address, ctx.address)
-        return out
-    }
-    let mut h: Vec<U32> = []
-    h.push(0x67452301 as U32)
-    h.push(0xefcdab89 as U32)
-    h.push(0x98badcfe as U32)
-    h.push(0x10325476 as U32)
-    let mut m: Vec<U32> = []
-    let mut kTable: Vec<U32> = []
-    let mut sTable: Vec<Int> = []
-    let mut ti = 0
-    while (ti < 16) {
-        m.push(0 as U32)
-        ti = ti + 1
-    }
-    ti = 0
-    while (ti < 64) {
-        kTable.push(md5K(ti))
-        sTable.push(md5S(ti))
-        ti = ti + 1
-    }
-    let input = Buffer.new(65536)
-    let mut carry = Buffer.withCapacity(128)
+// MD5, SHA-224 and SHA-256: 64-byte blocks, fed straight from the read buffer
+// ============================================================================
+fn digestBlocksFd(algo: Int, fd: Int, path: String) -> Buffer? {
+    let isMd5 = algo == 0
+    let mut state = Buffer.new(32)
+    let constants = sha256Constants()
+    if (isMd5) { md5Init(state) }
+    else { sha256Init(state, algo == 2) }
+    let capacity = 262144
+    let mut input = Buffer.new(capacity + 128)
+    let source = File { descriptor: fd }
+    let mut held = 0
     let mut total: U64 = 0 as U64
     loop {
-        setErrno(0)
-        let n = read(fd, input.address, 65536)
-        if (n < (0 as I64)) {
-            if (currentErrno() == 4) { continue }
-            emitErrnoError(quotefArg(path), currentErrno())
+        let mut count = 0
+        if let got = source.read(input, held, capacity - held) { count = got }
+        else {
+            emitErrnoError(quotefArg(path), File.lastError())
             return none
         }
-        if (n == (0 as I64)) { break }
-        let count = n as Int
-        total = total + (n as U64)
-        let mut off = 0
-        if (carry.length == 0) {
-            while (off + 64 <= count) {
-                md5Block(h, input, off, m, kTable, sTable)
-                off = off + 64
-            }
-            if (off < count) {
-                carry.append(input.slice(off, count - off))
-            }
-            continue
-        }
-        carry.append(input.slice(0, count))
-        while (off + 64 <= carry.length) {
-            md5Block(h, carry, off, m, kTable, sTable)
-            off = off + 64
-        }
-        if (off > 0) {
-            let rem = carry.length - off
-            if (rem > 0) {
-                let tail = carry.slice(off, rem)
-                carry.clear()
-                carry.append(tail)
-            } else {
-                carry.clear()
-            }
+        if (count == 0) { break }
+        total = total + (count as U64)
+        held = held + count
+        let blocks = held / 64
+        if (blocks > 0) {
+            if (isMd5) { md5Compress(state, input.address, blocks) }
+            else { sha256Compress(state, input.address, blocks, constants) }
+            let used = blocks * 64
+            held = held - used
+            if (held > 0) { copy(input.address, input.address + (used as Usize), held as Usize) }
         }
     }
-    carry.push(128 as U8)
-    while ((carry.length % 64) != 56) {
-        carry.push(0 as U8)
+    // The padding: 0x80, zeros, and the length in bits in the last eight bytes.
+    let padded = if (held < 56) { 64 } else { 128 }
+    input.writeU8(held, 128 as U8)
+    for i in (held + 1)..<padded { input.writeU8(i, 0 as U8) }
+    let bits = total * (8 as U64)
+    if (isMd5) {
+        input.writeU64LE(padded - 8, bits)
+        md5Compress(state, input.address, padded / 64)
+        return state.slice(0, 16)
     }
-    pushLE64(carry, total * (8 as U64))
-    let mut off = 0
-    while (off < carry.length) {
-        md5Block(h, carry, off, m, kTable, sTable)
-        off = off + 64
-    }
-    let mut out = Buffer.withCapacity(16)
-    pushLE32(out, h[0])
-    pushLE32(out, h[1])
-    pushLE32(out, h[2])
-    pushLE32(out, h[3])
+    input.writeU64BE(padded - 8, bits)
+    sha256Compress(state, input.address, padded / 64, constants)
+    let words = if (algo == 2) { 7 } else { 8 }
+    let mut out = Buffer.new(words * 4)
+    for i in 0..<words { out.writeU32BE(i * 4, state.readU32LE(i * 4)) }
     return out
 }
 
@@ -477,273 +255,6 @@ fn digestSha1Fd(fd: Int, path: String) -> Buffer? {
     pushBE32(out, h[2])
     pushBE32(out, h[3])
     pushBE32(out, h[4])
-    return out
-}
-
-// ============================================================================
-// SHA-224 / SHA-256 (FIPS 180-4)
-// ============================================================================
-fn sha256K(i: Int) -> U32 {
-    if (i < 16) {
-        if (i == 0) { return 0x428a2f98 as U32 }
-        if (i == 1) { return 0x71374491 as U32 }
-        if (i == 2) { return 0xb5c0fbcf as U32 }
-        if (i == 3) { return 0xe9b5dba5 as U32 }
-        if (i == 4) { return 0x3956c25b as U32 }
-        if (i == 5) { return 0x59f111f1 as U32 }
-        if (i == 6) { return 0x923f82a4 as U32 }
-        if (i == 7) { return 0xab1c5ed5 as U32 }
-        if (i == 8) { return 0xd807aa98 as U32 }
-        if (i == 9) { return 0x12835b01 as U32 }
-        if (i == 10) { return 0x243185be as U32 }
-        if (i == 11) { return 0x550c7dc3 as U32 }
-        if (i == 12) { return 0x72be5d74 as U32 }
-        if (i == 13) { return 0x80deb1fe as U32 }
-        if (i == 14) { return 0x9bdc06a7 as U32 }
-        return 0xc19bf174 as U32
-    }
-    if (i < 32) {
-        if (i == 16) { return 0xe49b69c1 as U32 }
-        if (i == 17) { return 0xefbe4786 as U32 }
-        if (i == 18) { return 0x0fc19dc6 as U32 }
-        if (i == 19) { return 0x240ca1cc as U32 }
-        if (i == 20) { return 0x2de92c6f as U32 }
-        if (i == 21) { return 0x4a7484aa as U32 }
-        if (i == 22) { return 0x5cb0a9dc as U32 }
-        if (i == 23) { return 0x76f988da as U32 }
-        if (i == 24) { return 0x983e5152 as U32 }
-        if (i == 25) { return 0xa831c66d as U32 }
-        if (i == 26) { return 0xb00327c8 as U32 }
-        if (i == 27) { return 0xbf597fc7 as U32 }
-        if (i == 28) { return 0xc6e00bf3 as U32 }
-        if (i == 29) { return 0xd5a79147 as U32 }
-        if (i == 30) { return 0x06ca6351 as U32 }
-        return 0x14292967 as U32
-    }
-    if (i < 48) {
-        if (i == 32) { return 0x27b70a85 as U32 }
-        if (i == 33) { return 0x2e1b2138 as U32 }
-        if (i == 34) { return 0x4d2c6dfc as U32 }
-        if (i == 35) { return 0x53380d13 as U32 }
-        if (i == 36) { return 0x650a7354 as U32 }
-        if (i == 37) { return 0x766a0abb as U32 }
-        if (i == 38) { return 0x81c2c92e as U32 }
-        if (i == 39) { return 0x92722c85 as U32 }
-        if (i == 40) { return 0xa2bfe8a1 as U32 }
-        if (i == 41) { return 0xa81a664b as U32 }
-        if (i == 42) { return 0xc24b8b70 as U32 }
-        if (i == 43) { return 0xc76c51a3 as U32 }
-        if (i == 44) { return 0xd192e819 as U32 }
-        if (i == 45) { return 0xd6990624 as U32 }
-        if (i == 46) { return 0xf40e3585 as U32 }
-        return 0x106aa070 as U32
-    }
-    if (i == 48) { return 0x19a4c116 as U32 }
-    if (i == 49) { return 0x1e376c08 as U32 }
-    if (i == 50) { return 0x2748774c as U32 }
-    if (i == 51) { return 0x34b0bcb5 as U32 }
-    if (i == 52) { return 0x391c0cb3 as U32 }
-    if (i == 53) { return 0x4ed8aa4a as U32 }
-    if (i == 54) { return 0x5b9cca4f as U32 }
-    if (i == 55) { return 0x682e6ff3 as U32 }
-    if (i == 56) { return 0x748f82ee as U32 }
-    if (i == 57) { return 0x78a5636f as U32 }
-    if (i == 58) { return 0x84c87814 as U32 }
-    if (i == 59) { return 0x8cc70208 as U32 }
-    if (i == 60) { return 0x90befffa as U32 }
-    if (i == 61) { return 0xa4506ceb as U32 }
-    if (i == 62) { return 0xbef9a3f7 as U32 }
-    return 0xc67178f2 as U32
-}
-
-fn sha256Block(inout h: Vec<U32>, blk: Buffer, off: Int, inout w: Vec<U32>, kTable: Vec<U32>) {
-    let mut i = 0
-    while (i < 16) {
-        w[i] = readBE32(blk, off + i * 4)
-        i = i + 1
-    }
-    while (i < 64) {
-        let w15 = w[i - 15]
-        let w2 = w[i - 2]
-        let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> (3 as U32))
-        let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> (10 as U32))
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1
-        i = i + 1
-    }
-    let mut a = h[0]
-    let mut b = h[1]
-    let mut c = h[2]
-    let mut d = h[3]
-    let mut e = h[4]
-    let mut f = h[5]
-    let mut g = h[6]
-    let mut hh = h[7]
-    let mask = mask32()
-    i = 0
-    while (i < 64) {
-        let bigS1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
-        let ch = (e & f) ^ ((e ^ mask) & g)
-        let temp1 = hh + bigS1 + ch + kTable[i] + w[i]
-        let bigS0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
-        let temp2 = bigS0 + maj
-        hh = g
-        g = f
-        f = e
-        e = d + temp1
-        d = c
-        c = b
-        b = a
-        a = temp1 + temp2
-        i = i + 1
-    }
-    h[0] = h[0] + a
-    h[1] = h[1] + b
-    h[2] = h[2] + c
-    h[3] = h[3] + d
-    h[4] = h[4] + e
-    h[5] = h[5] + f
-    h[6] = h[6] + g
-    h[7] = h[7] + hh
-}
-
-fn digestSha256Fd(fd: Int, path: String, is224: Bool) -> Buffer? {
-    macos {
-        let ctx = Buffer.new(128)
-        if (is224) { let _ = CC_SHA224_Init(ctx.address) }
-        else { let _ = CC_SHA256_Init(ctx.address) }
-        let curPos = lseek(fd, 0 as I64, 1)
-        if (curPos == (0 as I64)) {
-            let endPos = lseek(fd, 0 as I64, 2)
-            if (endPos > (0 as I64)) {
-                let sz = endPos as Usize
-                let mapped = mmap(0 as Usize, sz, 1, 2, fd, 0 as I64)
-                if (mapped != (0 as Usize) and mapped != (0xffffffffffffffff as Usize)) {
-                    let _ = madvise(mapped, sz, 2)
-                    let mut off: Usize = 0 as Usize
-                    let step: Usize = 16777216 as Usize
-                    while (off < sz) {
-                        let mut take = sz - off
-                        if (take > step) { take = step }
-                        if (is224) { let _ = CC_SHA224_Update(ctx.address, mapped + off, take as U32) }
-                        else { let _ = CC_SHA256_Update(ctx.address, mapped + off, take as U32) }
-                        off = off + take
-                    }
-                    let _ = munmap(mapped, sz)
-                    let outLen = if (is224) { 28 } else { 32 }
-                    let mut out = Buffer.new(outLen)
-                    if (is224) { let _ = CC_SHA224_Final(out.address, ctx.address) }
-                    else { let _ = CC_SHA256_Final(out.address, ctx.address) }
-                    return out
-                }
-            }
-            let _ = lseek(fd, 0 as I64, 0)
-        }
-        let input = Buffer.new(1048576)
-        loop {
-            setErrno(0)
-            let n = read(fd, input.address, 1048576)
-            if (n < (0 as I64)) {
-                if (currentErrno() == 4) { continue }
-                emitErrnoError(quotefArg(path), currentErrno())
-                return none
-            }
-            if (n == (0 as I64)) { break }
-            if (is224) { let _ = CC_SHA224_Update(ctx.address, input.address, n as U32) }
-            else { let _ = CC_SHA256_Update(ctx.address, input.address, n as U32) }
-        }
-        let outLen = if (is224) { 28 } else { 32 }
-        let mut out = Buffer.new(outLen)
-        if (is224) { let _ = CC_SHA224_Final(out.address, ctx.address) }
-        else { let _ = CC_SHA256_Final(out.address, ctx.address) }
-        return out
-    }
-    let mut h: Vec<U32> = []
-    if (is224) {
-        h.push(0xc1059ed8 as U32)
-        h.push(0x367cd507 as U32)
-        h.push(0x3070dd17 as U32)
-        h.push(0xf70e5939 as U32)
-        h.push(0xffc00b31 as U32)
-        h.push(0x68581511 as U32)
-        h.push(0x64f98fa7 as U32)
-        h.push(0xbefa4fa4 as U32)
-    } else {
-        h.push(0x6a09e667 as U32)
-        h.push(0xbb67ae85 as U32)
-        h.push(0x3c6ef372 as U32)
-        h.push(0xa54ff53a as U32)
-        h.push(0x510e527f as U32)
-        h.push(0x9b05688c as U32)
-        h.push(0x1f83d9ab as U32)
-        h.push(0x5be0cd19 as U32)
-    }
-    let mut w: Vec<U32> = []
-    let mut kTable: Vec<U32> = []
-    let mut ti = 0
-    while (ti < 64) {
-        w.push(0 as U32)
-        kTable.push(sha256K(ti))
-        ti = ti + 1
-    }
-    let input = Buffer.new(65536)
-    let mut carry = Buffer.withCapacity(128)
-    let mut total: U64 = 0 as U64
-    loop {
-        setErrno(0)
-        let n = read(fd, input.address, 65536)
-        if (n < (0 as I64)) {
-            if (currentErrno() == 4) { continue }
-            emitErrnoError(quotefArg(path), currentErrno())
-            return none
-        }
-        if (n == (0 as I64)) { break }
-        let count = n as Int
-        total = total + (n as U64)
-        let mut off = 0
-        if (carry.length == 0) {
-            while (off + 64 <= count) {
-                sha256Block(h, input, off, w, kTable)
-                off = off + 64
-            }
-            if (off < count) {
-                carry.append(input.slice(off, count - off))
-            }
-            continue
-        }
-        carry.append(input.slice(0, count))
-        while (off + 64 <= carry.length) {
-            sha256Block(h, carry, off, w, kTable)
-            off = off + 64
-        }
-        if (off > 0) {
-            let rem = carry.length - off
-            if (rem > 0) {
-                let tail = carry.slice(off, rem)
-                carry.clear()
-                carry.append(tail)
-            } else {
-                carry.clear()
-            }
-        }
-    }
-    carry.push(128 as U8)
-    while ((carry.length % 64) != 56) {
-        carry.push(0 as U8)
-    }
-    pushBE64(carry, total * (8 as U64))
-    let mut off = 0
-    while (off < carry.length) {
-        sha256Block(h, carry, off, w, kTable)
-        off = off + 64
-    }
-    let words = if (is224) { 7 } else { 8 }
-    let mut out = Buffer.withCapacity(words * 4)
-    let mut wi = 0
-    while (wi < words) {
-        pushBE32(out, h[wi])
-        wi = wi + 1
-    }
     return out
 }
 
@@ -963,17 +474,52 @@ fn digestSha512Fd(fd: Int, path: String, is384: Bool) -> Buffer? {
     return out
 }
 
-// algo: 0=md5, 1=sha1, 2=sha224, 3=sha256, 4=sha384, 5=sha512
+// BLAKE2b holds its last block back: that one is compressed differently, and
+// which one it is shows only at the end of the input.
+fn digestBlake2bFd(length: Int, fd: Int, path: String) -> Buffer? {
+    let mut state = Buffer.new(64)
+    blake2bInit(state, length)
+    let capacity = 262144
+    let mut input = Buffer.new(capacity)
+    let source = File { descriptor: fd }
+    let mut held = 0
+    let mut total: U64 = 0 as U64
+    loop {
+        let mut count = 0
+        if let got = source.read(input, held, capacity - held) { count = got }
+        else {
+            emitErrnoError(quotefArg(path), File.lastError())
+            return none
+        }
+        if (count == 0) { break }
+        held = held + count
+        let mut used = 0
+        while (held - used > 128) {
+            total = total + (128 as U64)
+            blake2bCompress(state, input.address + (used as Usize), total, false)
+            used = used + 128
+        }
+        held = held - used
+        if (used > 0 and held > 0) { copy(input.address, input.address + (used as Usize), held as Usize) }
+    }
+    total = total + (held as U64)
+    for i in held..<128 { input.writeU8(i, 0 as U8) }
+    blake2bCompress(state, input.address, total, true)
+    return state.slice(0, length)
+}
+
+// algo: 100 plus the digest's bytes is BLAKE2b; 0=md5, 1=sha1, 2=sha224, 3=sha256, 4=sha384, 5=sha512
 public fn computeDigestFd(algo: Int, fd: Int, path: String) -> Buffer? {
-    if (algo == 0) { return digestMd5Fd(fd, path) }
+    if (algo > 100) { return digestBlake2bFd(algo - 100, fd, path) }
+    if (algo == 0 or algo == 2 or algo == 3) { return digestBlocksFd(algo, fd, path) }
     if (algo == 1) { return digestSha1Fd(fd, path) }
-    if (algo == 2) { return digestSha256Fd(fd, path, true) }
-    if (algo == 3) { return digestSha256Fd(fd, path, false) }
     if (algo == 4) { return digestSha512Fd(fd, path, true) }
     return digestSha512Fd(fd, path, false)
 }
 
 public fn algoTagName(algo: Int) -> String {
+    if (algo == 164) { return "BLAKE2b" }
+    if (algo > 100) { return "BLAKE2b-".concat(((algo - 100) * 8).toString()) }
     if (algo == 0) { return "MD5" }
     if (algo == 1) { return "SHA1" }
     if (algo == 2) { return "SHA224" }
@@ -983,6 +529,7 @@ public fn algoTagName(algo: Int) -> String {
 }
 
 public fn algoHexLen(algo: Int) -> Int {
+    if (algo > 100) { return (algo - 100) * 2 }
     if (algo == 0) { return 32 }
     if (algo == 1) { return 40 }
     if (algo == 2) { return 56 }
@@ -1000,10 +547,10 @@ fn escapeFileName(name: String) -> String {
     let mut i = 0
     while (i < name.length) {
         let ch = name.byteAt(i)
-        if (ch == 92) { out = out.concat("\\\\") }
-        else if (ch == 10) { out = out.concat("\\n") }
-        else if (ch == 13) { out = out.concat("\\r") }
-        else { out = out.concat(name.substring(i, 1)) }
+        if (ch == 92) { out = out + "\\\\" }
+        else if (ch == 10) { out = out + "\\n" }
+        else if (ch == 13) { out = out + "\\r" }
+        else { out = out + name.substring(i, 1) }
         i = i + 1
     }
     return out
@@ -1017,12 +564,12 @@ fn unescapeFileName(name: String) -> String {
         if (ch == 92 and i + 1 < name.length) {
             i = i + 1
             let nx = name.byteAt(i)
-            if (nx == 92) { out = out.concat("\\") }
-            else if (nx == 110) { out = out.concat("\n") }
-            else if (nx == 114) { out = out.concat("\r") }
-            else { out = out.concat("\\", name.substring(i, 1)) }
+            if (nx == 92) { out = out + "\\" }
+            else if (nx == 110) { out = out + "\n" }
+            else if (nx == 114) { out = out + "\r" }
+            else { out = out + ("\\" + name.substring(i, 1)) }
         } else {
-            out = out.concat(name.substring(i, 1))
+            out = out + name.substring(i, 1)
         }
         i = i + 1
     }
@@ -1047,6 +594,24 @@ fn digestFilePath(algo: Int, path: String) -> String? {
         return bytesToHex(buf)
     }
     return none
+}
+
+// The BLAKE2b digest a check-file line carries: named by its tag, else the
+// length of its hex. `asked` (from -l) stands when the line says neither.
+fn blake2bLineAlgo(line: String, asked: Int) -> Int {
+    if (line.startsWith("BLAKE2b (")) { return 164 }
+    if (line.startsWith("BLAKE2b-")) {
+        let space = line.indexOf(" ")
+        if (space > 8) {
+            if let bits = parseInt(line.substring(8, space - 8)) {
+                if (bits > 0 and bits <= 512 and bits % 8 == 0) { return 100 + bits / 8 }
+            }
+        }
+        return asked
+    }
+    let space = line.indexOf(" ")
+    if (space >= 2 and space <= 128 and space % 2 == 0) { return 100 + space / 2 }
+    return asked
 }
 
 fn checkFile(
@@ -1087,8 +652,7 @@ fn checkFile(
     }
     if (isStdin == false) { close(fd) }
 
-    let tagPrefix = algoTagName(algo).concat(" (")
-    let expectedHexLen = algoHexLen(algo)
+    let family = if (algo > 100) { "BLAKE2b" } else { algoTagName(algo) }
     let mut lineStart = 0
     let mut lineNo = 0
     let mut nValid = 0
@@ -1110,10 +674,15 @@ fn checkFile(
         let mut targetPath = ""
         let mut escaped = false
 
+        // The algorithm of this line, which BLAKE2b's length is part of.
+        let mut lineAlgo = algo
         if (line.startsWith("\\")) {
             escaped = true
         }
         let mut work = if (escaped) { line.substring(1, line.length - 1) } else { line.clone() }
+        if (algo > 100) { lineAlgo = blake2bLineAlgo(work.clone(), algo) }
+        let tagPrefix = algoTagName(lineAlgo).concat(" (")
+        let expectedHexLen = algoHexLen(lineAlgo)
         if (work.startsWith(tagPrefix)) {
             let closeIdx = work.indexOf(") = ")
             if (closeIdx > tagPrefix.length) {
@@ -1134,7 +703,7 @@ fn checkFile(
         if (parsedOk == false) {
             nImproper = nImproper + 1
             if (warn) {
-                emitError(displayList.concat(": ", lineNo.toString(), ": improperly formatted ", algoTagName(algo), " checksum line"))
+                emitError(displayList.concat(": ", lineNo.toString(), ": improperly formatted ", family, " checksum line"))
             }
             continue
         }
@@ -1143,7 +712,7 @@ fn checkFile(
         }
         nValid = nValid + 1
 
-        let gotOpt = digestFilePath(algo, targetPath.clone())
+        let gotOpt = digestFilePath(lineAlgo, targetPath.clone())
         if let got = gotOpt {
             if (got == wantHash) {
                 if (quiet == false and statusOnly == false) {
@@ -1189,23 +758,33 @@ fn checkFile(
 }
 
 fn digestUsage(name: String, algo: Int) -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(formatOne(translate("Print or check %s checksums.\n"), algoTagName(algo)))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("  -b, --binary          read in binary mode\n"))
-        .concat(translate("  -c, --check           read checksums from the FILEs and check them\n"))
-        .concat(translate("      --tag             create a BSD-style checksum\n"))
-        .concat(translate("  -t, --text            read in text mode (default)\n"))
-        .concat(translate("  -z, --zero            end each output line with NUL, not newline\n"))
-        .concat(translate("      --ignore-missing  don't fail or report status for missing files\n"))
-        .concat(translate("      --quiet           don't print OK for each successfully verified file\n"))
-        .concat(translate("      --status          don't output anything, status code shows success\n"))
-        .concat(translate("      --strict          exit non-zero for improperly formatted checksum lines\n"))
-        .concat(translate("  -w, --warn            warn about improperly formatted checksum lines\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo(name))
-    return writeMessage(message, 1)
+    if (algo == 0) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check MD5 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    if (algo == 1) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check SHA-1 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    if (algo == 2) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check SHA-224 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    if (algo == 3) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check SHA-256 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    if (algo == 4) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check SHA-384 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    if (algo == 5) { return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check SHA-512 checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check BLAKE2b checksums.\n\n  -b, --binary               mark entries as read in binary mode\n  -c, --check                verify the sums listed in each FILE\n      --tag                  write sums in the BSD style\n  -t, --text                 mark entries as read in text mode (default)\n  -z, --zero                 end records with NUL and leave file names unescaped\n      --ignore-missing       with -c, skip listed files that do not exist\n      --quiet                with -c, do not report files that pass\n      --status               with -c, report only through the exit status\n      --strict               with -c, fail on a malformed line\n  -w, --warn                 with -c, point out malformed lines\n  -l, --length=BITS          digest length, a multiple of 8 up to 512\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1)
+}
+
+// `-l BITS` as an algorithm code, or -1 after saying what is wrong. 0 is the default.
+fn blake2bLength(text: String) -> Int {
+    if let bits = parseInt(text.clone()) {
+        if (bits == 0) { return 164 }
+        if (bits > 512) {
+            emitError("invalid length: ".concat(quoteArg(text)))
+            emitError("maximum digest length for ".concat(quoteArg("BLAKE2b"), " is 512 bits"))
+            return -1
+        }
+        if (bits > 0 and bits % 8 == 0) { return 100 + bits / 8 }
+        if (bits > 0) {
+            emitError("invalid length: ".concat(quoteArg(text)))
+            emitError("length is not a multiple of 8")
+            return -1
+        }
+    }
+    emitError("invalid length: ".concat(quoteArg(text)))
+    return -1
 }
 
 public fn runDigestTool(algo: Int, name: String) -> Int {
@@ -1237,6 +816,8 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
     longOpts.push("warn")
     longOpts.push("help")
     longOpts.push("version")
+    if (algo > 100) { longOpts.push("length") }
+    let mut chosen = algo
 
     while (i < args.count) {
         let arg = args[i].clone()
@@ -1259,12 +840,27 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
                 emitUnrecognizedOption(optName)
                 return 1
             }
+            if (matched == 12) {
+                let mut bits = ""
+                if (hasEq) { bits = optionValuePart(arg.clone()) }
+                else if (i + 1 < args.count) {
+                    i = i + 1
+                    bits = args[i].clone()
+                } else {
+                    emitOptionRequiresArgLong("length")
+                    return 1
+                }
+                chosen = blake2bLength(bits)
+                if (chosen < 0) { return 1 }
+                i = i + 1
+                continue
+            }
             if (hasEq) {
                 emitOptionNoArg(longOpts[matched])
                 return 1
             }
             if (matched == 10) { return digestUsage(name, algo) }
-            if (matched == 11) { return emitVersion(name, "Ulrich Drepper, Scott Miller, and David MacKenzie") }
+            if (matched == 11) { return emitVersion(name) }
             if (matched == 0) { binary = true }
             else if (matched == 1) { check = true }
             else if (matched == 2) { tag = true }
@@ -1286,6 +882,20 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
             else if (ch == 116) { binary = false }
             else if (ch == 119) { warn = true }
             else if (ch == 122) { zero = true }
+            else if (ch == 108 and algo > 100) {
+                let mut bits = arg.substring(j + 1, arg.length - j - 1)
+                if (bits.length == 0) {
+                    if (i + 1 >= args.count) {
+                        emitOptionRequiresArgShort("l")
+                        return 1
+                    }
+                    i = i + 1
+                    bits = args[i].clone()
+                }
+                chosen = blake2bLength(bits)
+                if (chosen < 0) { return 1 }
+                break
+            }
             else {
                 emitInvalidOption(arg.substring(j, 1))
                 return 1
@@ -1300,7 +910,7 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
     let mut fi = 0
     if (check) {
         while (fi < files.length) {
-            if (checkFile(algo, files[fi].clone(), quiet, statusOnly, warn, strict, ignoreMissing) == false) {
+            if (checkFile(chosen, files[fi].clone(), quiet, statusOnly, warn, strict, ignoreMissing) == false) {
                 ok = false
             }
             fi = fi + 1
@@ -1314,7 +924,7 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
     while (fi < files.length) {
         let path = files[fi].clone()
         fi = fi + 1
-        let hexOpt = digestFilePath(algo, path.clone())
+        let hexOpt = digestFilePath(chosen, path.clone())
         if let hex = hexOpt {
             let esc = zero == false and needsEscape(path.clone())
             let shown = if (esc) { escapeFileName(path.clone()) } else { path.clone() }
@@ -1322,7 +932,7 @@ public fn runDigestTool(algo: Int, name: String) -> Int {
             if (esc) { prefix = "\\" }
             let mut line = ""
             if (tag) {
-                line = prefix.concat(algoTagName(algo), " (", shown, ") = ", hex, term.clone())
+                line = prefix.concat(algoTagName(chosen), " (", shown, ") = ", hex, term.clone())
             } else {
                 let modeChar = if (binary) { "*" } else { " " }
                 line = prefix.concat(hex, " ", modeChar, shown, term.clone())

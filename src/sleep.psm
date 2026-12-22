@@ -1,4 +1,4 @@
-// GNU coreutils sleep behavior. Apache-2.0.
+// sleep, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -11,12 +11,7 @@ private extern fn strtod(text: String borrow, endPtr: Usize) -> Float
 private extern fn nanosleep(req: Usize, rem: Usize) -> Int
 
 fn usage() -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s NUMBER[SUFFIX]...\n  or:  %s OPTION\nPause for NUMBER seconds, where NUMBER is an integer or floating-point.\nSUFFIX may be 's','m','h', or 'd', for seconds, minutes, hours, days.\nWith multiple arguments, pause for the sum of their values.\n\n"), name, name)
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("sleep"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ NUMBER[SUFFIX]...\n   or: @ OPTION\nWait for the sum of the given times; SUFFIX is s, m, h or d.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn suffixMultiplier(suffix: Int) -> Float {
@@ -92,7 +87,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 0) { return usage() }
-            if (matched == 1) { return emitVersion("sleep", "Jim Meyering and Paul Eggert") }
+            if (matched == 1) { return emitVersion("sleep") }
         }
         if (parseOptions and arg.startsWith("-") and arg.length > 1) {
             emitInvalidOption(arg.substring(1, 1))

@@ -1,4 +1,4 @@
-// GNU coreutils cut behavior. Apache-2.0.
+// cut, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.expand_common
 import core.i18n
@@ -15,27 +15,7 @@ private extern fn memchr(buf: Usize, ch: Int, n: Usize) -> Usize
 private extern fn iswblank(value: U32) -> Int
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s OPTION... [FILE]...\n"), programName())
-        .concat(translate("Print selected parts of lines from each FILE to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -b, --bytes=LIST\n         select only these byte positions\n"))
-        .concat(translate("  -c, --characters=LIST\n         select only these character positions\n"))
-        .concat(translate("      --complement\n         complement the set of selected bytes, characters or fields\n"))
-        .concat(translate("  -d, --delimiter=DELIM\n         use DELIM instead of TAB for field delimiter\n"))
-        .concat(translate("  -f, --fields=LIST\n         select only these fields;  also print any line that contains\n         no delimiter character, unless the -s option is specified\n"))
-        .concat(translate("  -F LIST\n         like -f, but also implies -w and -O ' '\n"))
-        .concat(translate("  -n, --no-partial\n         with -b, don't output partial multi-byte characters\n"))
-        .concat(translate("  -O, --output-delimiter=STRING\n         use STRING as the output delimiter;\n         the default is to use the input delimiter\n"))
-        .concat(translate("  -s, --only-delimited\n         do not print lines not containing delimiters\n"))
-        .concat(translate("  -w, --whitespace-delimited[=trimmed]\n         use a run of blank characters as the field delimiter;\n         with 'trimmed', ignore leading and trailing blanks\n"))
-        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nUse one, and only one of -b, -c, -f or -F.  Each LIST is made up of one\nrange, or many ranges separated by commas.  Selected input is written\nin the same order that it is read, and is written exactly once.\n"))
-        .concat(translate("Each range is one of:\n\n  N     N'th byte, character or field, counted from 1\n  N-    from N'th byte, character or field, to end of line\n  N-M   from N'th to M'th (included) byte, character or field\n  -M    from first to M'th (included) byte, character or field\n"))
-        .concat(ancillaryInfo("cut"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ OPTION... [FILE]...\nPrint chosen parts of every line.\n\n  -b, --bytes=LIST           these bytes\n  -c, --characters=LIST      these characters\n  -f, --fields=LIST          these fields\n  -F LIST                    fields split at whitespace, joined by a space\n  -d, --delimiter=DELIM      field separator (TAB)\n  -w, --whitespace-delimited[=trimmed]\n                             split fields at runs of blanks\n  -s, --only-delimited       drop lines without a separator\n  -O, --output-delimiter=STRING\n                             separator to write\n      --complement           print everything that was not chosen\n  -n, --no-partial           with -b, do not split a character\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n\nLIST is comma separated: N, N-, N-M or -M, counted from 1.\n", 1)
 }
 
 fn cutMaxU64() -> U64 { return 18446744073709551615 as U64 }
@@ -574,7 +554,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("cut", "David M. Ihnat, David MacKenzie, and Jim Meyering")
+                return emitVersion("cut")
             }
             if (matched == 4) {
                 if (hasEq) {

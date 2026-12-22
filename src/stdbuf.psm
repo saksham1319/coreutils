@@ -1,4 +1,4 @@
-// GNU coreutils stdbuf behavior. Apache-2.0.
+// stdbuf, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,16 +12,7 @@ private extern fn access(path: String borrow, mode: Int) -> Int
 private extern fn execvp(file: String borrow, argv: Usize) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s OPTION... COMMAND\n"), prog)
-        .concat(translate("Run COMMAND, with modified buffering operations for its standard streams.\n\n"))
-        .concat(translate("  -i, --input=MODE   adjust standard input stream buffering\n"))
-        .concat(translate("  -o, --output=MODE  adjust standard output stream buffering\n"))
-        .concat(translate("  -e, --error=MODE   adjust standard error stream buffering\n"))
-        .concat(translate("      --help         display this help and exit\n"))
-        .concat(translate("      --version      output version information and exit\n"))
-        .concat(ancillaryInfo("stdbuf"))
-    return writeMessage(message, 125)
+    return showHelp("Usage: @ OPTION... COMMAND\nRun COMMAND with its standard streams buffered differently.\n\n  -i, --input=MODE           buffering of standard input\n  -o, --output=MODE          buffering of standard output\n  -e, --error=MODE           buffering of standard error\n      --help                 show this help and exit\n      --version              show the version and exit\n\nMODE is L (by line), 0 (none) or a size.\n", 125)
 }
 
 fn validMode(mode: String) -> Bool {
@@ -84,7 +75,7 @@ fn main() -> Int {
             if (idx == -2) { return 125 }
             if (idx == 3) { return usage() }
             if (idx == 4) {
-                return emitVersionWithStatus("stdbuf", "Padraig Brady", 125)
+                return emitVersionWithStatus("stdbuf", 125)
             }
             let mut val = eqVal
             if (!hasEq) {

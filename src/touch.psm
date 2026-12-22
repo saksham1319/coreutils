@@ -1,4 +1,4 @@
-// GNU coreutils touch behavior. Apache-2.0.
+// touch, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -22,22 +22,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
-        .concat(translate("Update the access and modification times of each FILE to the current time.\n\n"))
-        .concat(translate("  -a                     change only the access time\n"))
-        .concat(translate("  -c, --no-create        do not create any files\n"))
-        .concat(translate("  -d, --date=STRING      parse STRING and use it instead of current time\n"))
-        .concat(translate("  -f                     (ignored)\n"))
-        .concat(translate("  -h, --no-dereference   affect each symbolic link instead of any referenced file\n"))
-        .concat(translate("  -m                     change only the modification time\n"))
-        .concat(translate("  -r, --reference=FILE   use this file's times instead of current time\n"))
-        .concat(translate("  -t [[CC]YY]MMDDhhmm[.ss]  use specified time instead of current time\n"))
-        .concat(translate("      --time=WORD        specify which time to change\n"))
-        .concat(translate("      --help             display this help and exit\n"))
-        .concat(translate("      --version          output version information and exit\n"))
-        .concat(ancillaryInfo("touch"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE...\nSet the access and modification times, creating missing files.\n\n  -a                         the access time only\n  -m                         the modification time only\n  -c, --no-create            do not create files\n  -d, --date=STRING          use the time STRING describes\n  -t [[CC]YY]MMDDhhmm[.ss]   use this time\n  -r, --reference=FILE       use FILE's times\n      --time=WORD            access, atime, use, modify or mtime\n  -h, --no-dereference       change a link itself\n  -f                         accepted and ignored\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseTimeWord(word: String) -> Int {
@@ -177,7 +162,7 @@ fn main() -> Int {
             }
             if (idx == 5) { return usage() }
             if (idx == 6) {
-                return emitVersionWithStatus("touch", "Paul Rubin, Arnold Robbins, Jim Kingdon, David MacKenzie, Randy Smith", 1)
+                return emitVersionWithStatus("touch", 1)
             }
             if (idx == 1) {
                 noCreate = true

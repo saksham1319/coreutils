@@ -1,0 +1,113 @@
+// Base64 encoding (RFC 4648), twelve bits at a time through a table of
+// character pairs.
+// Apache-2.0.
+import std.fs
+import std.mem
+
+fn base64Letter(alphabet: String, index: Int) -> U8 {
+    return alphabet.byteAt(index) as U8
+}
+
+// Encodes `source` onto `target`, breaking lines after `wrap` characters (0 for
+// none). 0 done, 1 a read failed, 2 a write failed.
+public fn encodeBase64Stream(source: File, target: File, wrap: Int) -> Int {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let table = Buffer.new(8192)
+    let pairs = table.address
+    for i in 0..<4096 {
+        storeU8(pairs + ((i * 2) as Usize), base64Letter(alphabet, (i >> 6) & 63))
+        storeU8(pairs + ((i * 2 + 1) as Usize), base64Letter(alphabet, i & 63))
+    }
+    let inputCapacity = 262144
+    let outputCapacity = 524288
+    let mut input = Buffer.new(inputCapacity)
+    let out = Buffer.new(outputCapacity)
+    let from = input.address
+    let to = out.address
+    let mut held = 0
+    let mut used = 0
+    let mut column = 0
+    loop {
+        let mut got = 0
+        if let count = source.read(input, held, inputCapacity - held) { got = count }
+        else { return 1 }
+        let ended = got == 0
+        let total = held + got
+        let mut pos = 0
+        while (pos + 3 <= total) {
+            if (used + 1024 > outputCapacity) {
+                if (target.write(out, 0, used) == false) { return 2 }
+                used = 0
+            }
+            // As many whole groups as fit before the line, the input or the room ends.
+            let mut groups = (total - pos) / 3
+            if (groups > 192) { groups = 192 }
+            if (wrap > 0) {
+                let room = (wrap - column) / 4
+                if (groups > room) { groups = room }
+            }
+            for g in 0..<groups {
+                let at = from + ((pos + g * 3) as Usize)
+                let value = ((loadU8(at) as Int) << 16) | ((loadU8(at + (1 as Usize)) as Int) << 8)
+                    | (loadU8(at + (2 as Usize)) as Int)
+                let put = to + ((used + g * 4) as Usize)
+                storeU16(put, loadU16(pairs + (((value >> 12) * 2) as Usize)))
+                storeU16(put + (2 as Usize), loadU16(pairs + (((value & 4095) * 2) as Usize)))
+            }
+            pos = pos + groups * 3
+            used = used + groups * 4
+            column = column + groups * 4
+            if (wrap > 0 and column == wrap) {
+                storeU8(to + (used as Usize), 10 as U8)
+                used = used + 1
+                column = 0
+            } else if (groups == 0) {
+                // The line ends inside this group: a character at a time.
+                let at = from + (pos as Usize)
+                let value = ((loadU8(at) as Int) << 16) | ((loadU8(at + (1 as Usize)) as Int) << 8)
+                    | (loadU8(at + (2 as Usize)) as Int)
+                for k in 0..<4 {
+                    storeU8(to + (used as Usize), base64Letter(alphabet, (value >> (18 - 6 * k)) & 63))
+                    used = used + 1
+                    column = column + 1
+                    if (column == wrap) {
+                        storeU8(to + (used as Usize), 10 as U8)
+                        used = used + 1
+                        column = 0
+                    }
+                }
+                pos = pos + 3
+            }
+        }
+        held = total - pos
+        if (held > 0) {
+            for i in 0..<held { storeU8(from + (i as Usize), loadU8(from + ((pos + i) as Usize))) }
+        }
+        if (ended) { break }
+    }
+    if (held > 0) {
+        let first = loadU8(from) as Int
+        let second = if (held == 2) { loadU8(from + (1 as Usize)) as Int } else { 0 }
+        let value = (first << 16) | (second << 8)
+        for k in 0..<4 {
+            let mut letter = 61 as U8
+            if (k < held + 1) { letter = base64Letter(alphabet, (value >> (18 - 6 * k)) & 63) }
+            storeU8(to + (used as Usize), letter)
+            used = used + 1
+            if (wrap > 0) {
+                column = column + 1
+                if (column == wrap) {
+                    storeU8(to + (used as Usize), 10 as U8)
+                    used = used + 1
+                    column = 0
+                }
+            }
+        }
+    }
+    if (wrap > 0 and column > 0) {
+        storeU8(to + (used as Usize), 10 as U8)
+        used = used + 1
+    }
+    if (used > 0 and target.write(out, 0, used) == false) { return 2 }
+    return 0
+}

@@ -1,4 +1,4 @@
-// GNU coreutils paste behavior. Apache-2.0.
+// paste, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.expand_common
 import core.i18n
@@ -13,17 +13,7 @@ private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn mbrtowc(out: Usize, bytes: Usize, length: Usize, state: Usize) -> I64
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Write lines consisting of corresponding lines from each file joined by TABs\nto standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -d, --delimiters=LIST\n         reuse characters from LIST instead of TABs;\n         backslash escapes are supported\n"))
-        .concat(translate("  -s, --serial\n         paste one file at a time instead of in parallel; the newline of\n         every line except the last line in each file is replaced with a TAB\n"))
-        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("paste"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nJoin corresponding lines of the FILEs, separated by tabs.\n\n  -d, --delimiters=LIST      use these separators in turn\n  -s, --serial               one output line per file\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct DelimList {
@@ -480,7 +470,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("paste", "David M. Ihnat and David MacKenzie")
+                return emitVersion("paste")
             }
             if (matched == 0) {
                 if (hasEq) {

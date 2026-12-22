@@ -149,29 +149,29 @@ public fn formatThree(template: String, first: String, second: String, third: St
     loop {
         let pos = remaining.indexOf("%")
         if (pos < 0) { return output.concat(remaining) }
-        output = output.concat(remaining.substring(0, pos))
+        output = output + remaining.substring(0, pos)
         remaining = remaining.substring(pos, remaining.length - pos)
         let mut consumed = 1
         if (remaining.startsWith("%%")) {
-            output = output.concat("%")
+            output = output + "%"
             consumed = 2
         } else if (remaining.startsWith("%1$s") or remaining.startsWith("%1$c")) {
-            output = output.concat(first)
+            output = output + first
             consumed = 4
         } else if (remaining.startsWith("%2$s") or remaining.startsWith("%2$c")) {
-            output = output.concat(second)
+            output = output + second
             consumed = 4
         } else if (remaining.startsWith("%3$s") or remaining.startsWith("%3$c")) {
-            output = output.concat(third)
+            output = output + third
             consumed = 4
         } else if (remaining.startsWith("%s") or remaining.startsWith("%c")) {
-            if (nextArgument == 0) { output = output.concat(first) }
-            else if (nextArgument == 1) { output = output.concat(second) }
-            else { output = output.concat(third) }
+            if (nextArgument == 0) { output = output + first }
+            else if (nextArgument == 1) { output = output + second }
+            else { output = output + third }
             nextArgument = nextArgument + 1
             consumed = 2
         } else {
-            output = output.concat("%")
+            output = output + "%"
         }
         remaining = remaining.substring(consumed, remaining.length - consumed)
     }

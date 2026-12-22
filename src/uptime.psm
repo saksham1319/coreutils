@@ -1,4 +1,4 @@
-// GNU coreutils uptime behavior. Apache-2.0.
+// uptime, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.timeutil
@@ -29,13 +29,12 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
-        .concat(translate("Print the current time, the length of time the system has been up,\nthe number of users on the system, and the average number of jobs\nin the run queue over the last 1, 5 and 15 minutes.\n\n"))
-        .concat(translate("      --help     display this help and exit\n"))
-        .concat(translate("      --version  output version information and exit\n"))
-        .concat(ancillaryInfo("uptime"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]\nShow how long the system has been running.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
+}
+
+// GNU writes the hours two columns wide, space filled.
+fn twoWide(n: I64) -> String {
+    return if (n < (10 as I64)) { " ".concat(n.toString()) } else { n.toString() }
 }
 
 fn fmtLoad(v: F64) -> String {
@@ -56,7 +55,7 @@ fn main() -> Int {
     if (argc == 2) {
         if (process.args[1] == "--help") { return usage() }
         if (process.args[1] == "--version") {
-            return emitVersionWithStatus("uptime", "Joseph Arceneaux, David MacKenzie, Kaveh Ghazi", 1)
+            return emitVersionWithStatus("uptime", 1)
         }
     }
     if (argc > 2) {
@@ -85,6 +84,9 @@ fn main() -> Int {
         }
     }
     endutxent()
+    if (bootSec == (0 as I64) and argc < 2) {
+        if let up = secondsSinceBoot() { bootSec = now - up }
+    }
 
     let nowStr = formatEpoch(now, 0 as I64, " %H:%M:%S", false)
     let mut out = nowStr
@@ -97,15 +99,16 @@ fn main() -> Int {
         let minPad = if (mins < (10 as I64)) { "0".concat(mins.toString()) } else { mins.toString() }
         if (days > (0 as I64)) {
             let dayWord = if (days == (1 as I64)) { "day" } else { "days" }
-            out = out.concat("  up ", days.toString(), " ", dayWord, " ", hours.toString(), ":", minPad)
+            out = out + ("  up " + days.toString() + " " + dayWord)
+            out = out + (" " + twoWide(hours) + ":" + minPad)
         } else {
-            out = out.concat("  up ", hours.toString(), ":", minPad)
+            out = out + ("  up " + twoWide(hours) + ":" + minPad)
         }
     } else {
-        out = out.concat("  up ???? days ??:??")
+        out = out + "  up ???? days ??:??"
     }
     let userWord = if (userCount == 1) { "user" } else { "users" }
-    out = out.concat(",  ", userCount.toString(), " ", userWord)
+    out = out + (",  " + userCount.toString() + " " + userWord)
 
     let loads = Buffer.new(24)
     let n = getloadavg(loads.address, 3)
@@ -113,8 +116,9 @@ fn main() -> Int {
         let l0 = loads.readF64LE(0)
         let l1 = if (n > 1) { loads.readF64LE(8) } else { 0.0 }
         let l2 = if (n > 2) { loads.readF64LE(16) } else { 0.0 }
-        out = out.concat(",  load average: ", fmtLoad(l0), ", ", fmtLoad(l1), ", ", fmtLoad(l2))
+        out = out + (",  load average: " + fmtLoad(l0))
+        out = out + (", " + fmtLoad(l1) + ", " + fmtLoad(l2))
     }
-    out = out.concat("\n")
+    out = out + "\n"
     return writeMessage(out, 1)
 }

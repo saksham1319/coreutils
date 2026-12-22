@@ -1,9 +1,10 @@
-// GNU coreutils cp behavior. Apache-2.0.
+// cp, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
 import core.timeutil
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
@@ -14,7 +15,6 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn unlink(path: String borrow) -> Int
-private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn mkdir(path: String borrow, mode: Int) -> Int
 private extern fn chmod(path: String borrow, mode: Int) -> Int
 private extern fn chown(path: String borrow, owner: U32, group: U32) -> Int
@@ -31,29 +31,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"), prog, prog, prog)
-        .concat(translate("Copy SOURCE to DEST, or multiple SOURCE(s) to DIRECTORY.\n\n"))
-        .concat(translate("  -a, --archive                same as -dR --preserve=all\n"))
-        .concat(translate("  -d                           same as --no-dereference --preserve=links\n"))
-        .concat(translate("  -f, --force                  if an existing destination file cannot be\n                                 opened, remove it and try again\n"))
-        .concat(translate("  -H                           follow command-line symbolic links in SOURCE\n"))
-        .concat(translate("  -i, --interactive            prompt before overwrite\n"))
-        .concat(translate("  -l, --link                   hard link files instead of copying\n"))
-        .concat(translate("  -L, --dereference            always follow symbolic links in SOURCE\n"))
-        .concat(translate("  -n, --no-clobber             do not overwrite an existing file\n"))
-        .concat(translate("  -P, --no-dereference         never follow symbolic links in SOURCE\n"))
-        .concat(translate("  -p                           same as --preserve=mode,ownership,timestamps\n"))
-        .concat(translate("  -R, -r, --recursive          copy directories recursively\n"))
-        .concat(translate("  -s, --symbolic-link          make symbolic links instead of copying\n"))
-        .concat(translate("  -t, --target-directory=DIR   copy all SOURCE arguments into DIR\n"))
-        .concat(translate("  -T, --no-target-directory    treat DEST as a normal file\n"))
-        .concat(translate("  -u, --update                 copy only when SOURCE is newer than DEST\n"))
-        .concat(translate("  -v, --verbose                explain what is being done\n"))
-        .concat(translate("      --help                   display this help and exit\n"))
-        .concat(translate("      --version                output version information and exit\n"))
-        .concat(ancillaryInfo("cp"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [-T] SOURCE DEST\n   or: @ [OPTION]... SOURCE... DIRECTORY\n   or: @ [OPTION]... -t DIRECTORY SOURCE...\nCopy files and directories.\n\n  -a, --archive              copy trees keeping links and attributes\n  -d                         copy links as links, keeping hard links\n  -f, --force                remove a destination that cannot be opened\n  -H                         follow command-line links\n  -i, --interactive          ask before overwriting\n  -l, --link                 make hard links instead of copying\n  -L, --dereference          always follow links in SOURCE\n  -n, --no-clobber           never overwrite\n  -P, --no-dereference       never follow links in SOURCE\n  -p                         keep mode, ownership and times\n  -R, -r, --recursive        copy directories and their contents\n  -s, --symbolic-link        make symbolic links instead of copying\n  -t, --target-directory=DIR\n                             copy every SOURCE into DIR\n  -T, --no-target-directory  treat DEST as a file\n  -u, --update               copy only when SOURCE is newer or DEST is missing\n  -v, --verbose              name each file as it is copied\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct CpCfg {
@@ -365,7 +343,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 13) { return usage() }
             if (idx == 14) {
-                return emitVersionWithStatus("cp", "Torbjorn Granlund, David MacKenzie, Jim Meyering", 1)
+                return emitVersionWithStatus("cp", 1)
             }
             if (idx == 0) {
                 cfg.recursive = true

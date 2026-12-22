@@ -1,4 +1,4 @@
-// GNU coreutils mktemp behavior. Apache-2.0.
+// mktemp, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -36,18 +36,7 @@ linux {
 const ERR_EXIST = 17
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [TEMPLATE]\n"), programName())
-        .concat(translate("Create a temporary file or directory, safely, and print its name.\nTEMPLATE must contain at least 3 consecutive 'X's in last component.\nIf TEMPLATE is not specified, use tmp.XXXXXXXXXX, and --tmpdir is implied.\nFiles are created u+rw, and directories u+rwx, minus umask restrictions.\n\n"))
-        .concat(translate("  -d, --directory\n         create a directory, not a file\n"))
-        .concat(translate("  -u, --dry-run\n         do not create anything; merely print a name (unsafe)\n"))
-        .concat(translate("  -q, --quiet\n         suppress diagnostics about file/dir-creation failure\n"))
-        .concat(translate("      --suffix=SUFF\n         append SUFF to TEMPLATE; SUFF must not contain a slash.\n         This option is implied if TEMPLATE does not end in X\n"))
-        .concat(translate("  -p DIR, --tmpdir[=DIR]\n         interpret TEMPLATE relative to DIR;\n         if DIR is not specified, use $TMPDIR if set, else /tmp.\n         With this option, TEMPLATE must not be an absolute name;\n         unlike with -t, TEMPLATE may contain slashes,\n         but mktemp creates only the final component\n"))
-        .concat(translate("  -t\n         interpret TEMPLATE as a single file name component,\n         relative to a directory: $TMPDIR, if set;\n         else the directory specified via -p; else /tmp [deprecated]\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("mktemp"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [TEMPLATE]\nCreate a temporary file or directory safely and print its name.\n\n  -d, --directory            create a directory\n  -u, --dry-run              only print a name (unsafe)\n  -q, --quiet                no error messages\n      --suffix=SUFF          append SUFF to the template\n  -p DIR, --tmpdir[=DIR]     create it under DIR\n  -t                         interpret TEMPLATE under the temporary directory\n      --help                 show this help and exit\n      --version              show the version and exit\n\nTEMPLATE needs at least three consecutive X at its end.\n", 1)
 }
 
 fn countTrailingX(text: String, end: Int) -> Int {
@@ -73,7 +62,7 @@ fn randomName(prefix: String, xCount: Int, suffix: String) -> String {
     let mut i = 0
     while (i < xCount) {
         let idx = (randBuf.readU8(i) as Int) % 62
-        mid = mid.concat(alphabet.substring(idx, 1))
+        mid = mid + alphabet.substring(idx, 1)
         i = i + 1
     }
     return prefix.concat(mid, suffix)
@@ -139,7 +128,7 @@ fn main() -> Int {
             else if (matched == 1) { quiet = true }
             else if (matched == 2) { dryRun = true }
             else if (matched == 5) { return usage() }
-            else if (matched == 6) { return emitVersion("mktemp", "Jim Meyering and Eric Blake") }
+            else if (matched == 6) { return emitVersion("mktemp") }
             i = i + 1
             continue
         }
@@ -151,7 +140,7 @@ fn main() -> Int {
                 else if (flag == "q") { quiet = true }
                 else if (flag == "u") { dryRun = true }
                 else if (flag == "t") { useDestDir = true deprecatedT = true }
-                else if (flag == "V") { return emitVersion("mktemp", "Jim Meyering and Eric Blake") }
+                else if (flag == "V") { return emitVersion("mktemp") }
                 else if (flag == "p") {
                     useDestDir = true
                     if (j + 1 < arg.length) {
@@ -200,7 +189,7 @@ fn main() -> Int {
         }
         suff = suffixArg
         prefixEnd = template.length
-        template = template.concat(suff)
+        template = template + suff
     } else {
         let lastX = template.lastIndexOf("X")
         if (lastX < 0) {

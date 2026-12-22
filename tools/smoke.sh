@@ -4,12 +4,19 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 BIN="$ROOT/.prismio/build/release"
 
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK:?}"' EXIT
+cd "$WORK"
+export LC_ALL=C
+TAB=$(printf '\t')
+
 test "$("$BIN/true")" = ""
 test "$("$BIN/echo" prismio)" = "prismio"
 test "$("$BIN/echo" -n prismio)" = "prismio"
 test "$("$BIN/dirname" /tmp/a /var/b)" = "/tmp
 /var"
-test "$("$BIN/ls" -a /tmp | grep -q prismio-base64-input)" = ""
+test "$("$BIN/ls" -a .)" = ".
+.."
 test "$("$BIN/printf" '%s' prismio)" = "prismio"
 test "$("$BIN/printf" '%d\n' 42)" = "42"
 test "$("$BIN/cat" -n <<'EOF'
@@ -53,8 +60,8 @@ a
 a
 b
 EOF
-)" = "2 a
-1 b"
+)" = "      2 a
+      1 b"
 test "$("$BIN/uniq" -d <<'EOF'
 a
 a
@@ -74,7 +81,7 @@ b
 EOF
 )" = "a
 b"
-test "$("$BIN/cut" -d , <<'EOF'
+test "$("$BIN/cut" -d , -f 1 <<'EOF'
 a,b
 c,d
 EOF
@@ -99,21 +106,22 @@ EOF
 test "$("$BIN/basename" -a /tmp/one.txt /tmp/two.txt)" = "one.txt
 two.txt"
 test "$("$BIN/expr" 7 + 5)" = "12"
-test "$("$BIN/expr" lengthhello)" = "5"
+test "$("$BIN/expr" length hello)" = "5"
 test "$("$BIN/file" /tmp)" = "/tmp: directory"
-rm -rf /tmp/prismio-mkdir-tree
-test "$("$BIN/mkdir" -p /tmp/prismio-mkdir-tree/a/b; echo "$?")" = "0"
-test -d /tmp/prismio-mkdir-tree/a/b
-test "$("$BIN/rmdir" -p /tmp/prismio-mkdir-tree/a/b; echo "$?")" = "0"
-test ! -e /tmp/prismio-mkdir-tree
-test "$("$BIN/rm" -f /tmp/prismio-no-such-file; echo "$?")" = "0"
-mkdir -p /tmp/prismio-rm-tree/a
-touch /tmp/prismio-rm-tree/a/file
-test "$("$BIN/rm" -rf /tmp/prismio-rm-tree; echo "$?")" = "0"
-test ! -e /tmp/prismio-rm-tree
-test "$("$BIN/du" -s /tmp | wc -l | tr -d ' ')" = "1"
-test "$("$BIN/find" /tmp -name prismio-base64-input)" = "/tmp/prismio-base64-input"
-test "$("$BIN/find" /tmp -type f -name prismio-base64-input)" = "/tmp/prismio-base64-input"
+rm -rf prismio-mkdir-tree
+test "$("$BIN/mkdir" -p prismio-mkdir-tree/a/b; echo "$?")" = "0"
+test -d prismio-mkdir-tree/a/b
+test "$("$BIN/rmdir" -p prismio-mkdir-tree/a/b; echo "$?")" = "0"
+test ! -e prismio-mkdir-tree
+test "$("$BIN/rm" -f prismio-no-such-file; echo "$?")" = "0"
+mkdir -p prismio-rm-tree/a
+touch prismio-rm-tree/a/file
+test "$("$BIN/rm" -rf prismio-rm-tree; echo "$?")" = "0"
+test ! -e prismio-rm-tree
+test "$("$BIN/du" -s "$WORK" | wc -l | tr -d ' ')" = "1"
+touch prismio-find-me
+test "$("$BIN/find" . -name prismio-find-me)" = "./prismio-find-me"
+test "$("$BIN/find" . -type f -name prismio-find-me)" = "./prismio-find-me"
 test "$("$BIN/base64" <<'EOF'
 hello
 EOF
@@ -123,12 +131,13 @@ aGVsbG8K
 EOF
 )" = "hello"
 printf 'file input
-' > /tmp/prismio-base64-input
-test "$("$BIN/base64" /tmp/prismio-base64-input)" = "ZmlsZSBpbnB1dAo="
+' > prismio-base64-input
+test "$("$BIN/base64" prismio-base64-input)" = "ZmlsZSBpbnB1dAo="
 test "$("$BIN/od" <<'EOF'
 ABC
 EOF
-)" = "41 42 43 0a"
+)" = "0000000 041101 005103
+0000004"
 test "$("$BIN/wc" -l <<'EOF'
 a
 b
@@ -150,8 +159,8 @@ test "$("$BIN/nl" <<'EOF'
 a
 b
 EOF
-)" = "     1  a
-     2  b"
+)" = "     1${TAB}a
+     2${TAB}b"
 test "$("$BIN/rev" <<'EOF'
 abc
 EOF
@@ -166,11 +175,12 @@ a
 b
 EOF
 )" = "b"
-printf 'a\nb\n' >/tmp/prismio-head-a
-printf 'c\nd\n' >/tmp/prismio-head-b
-test "$("$BIN/head" -n 1 /tmp/prismio-head-a /tmp/prismio-head-b)" = "==> /tmp/prismio-head-a <==
+printf 'a\nb\n' >prismio-head-a
+printf 'c\nd\n' >prismio-head-b
+test "$("$BIN/head" -n 1 prismio-head-a prismio-head-b)" = "==> prismio-head-a <==
 a
-==> /tmp/prismio-head-b <==
+
+==> prismio-head-b <==
 c"
 test "$(printf 'a
 b
@@ -179,13 +189,13 @@ b"
 test "$("$BIN/sum" <<'EOF'
 ABC
 EOF
-)" = "208 4 -"
+)" = "08260     1"
 test "$("$BIN/cksum" <<'EOF'
 ABC
 EOF
-)" = "1798804270 4 -"
+)" = "2429377640 4"
 test "$("$BIN/test" hello = hello; echo "$?")" = "0"
-test "$("$BIN/bracket" hello = hello ']'; echo "$?")" = "0"
+test "$("$BIN/[" hello = hello ']'; echo "$?")" = "0"
 test "$(printf 'c
 a
 b
@@ -217,7 +227,7 @@ FOO
 bar
 EOF
 )" = "FOO"
-test "$("$BIN/grep" -l foo /tmp/prismio-base64-input || echo "$?")" = "1"
+test "$("$BIN/grep" -l foo prismio-base64-input || echo "$?")" = "1"
 test "$("$BIN/grep" -q foo <<'EOF'
 foo
 EOF

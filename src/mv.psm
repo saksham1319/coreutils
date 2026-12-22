@@ -1,14 +1,14 @@
-// GNU coreutils mv behavior. Apache-2.0.
+// mv, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
 import std.string
 
-private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn unlink(path: String borrow) -> Int
 private extern fn rmdir(path: String borrow) -> Int
 private extern fn mkdir(path: String borrow, mode: U32) -> Int
@@ -29,26 +29,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Rename SOURCE to DEST, or move SOURCE(s) to DIRECTORY.\n\n"))
-        .concat(translate("  -b                           like --backup but does not accept an argument\n"))
-        .concat(translate("  -f, --force                  do not prompt before overwriting\n"))
-        .concat(translate("  -i, --interactive            prompt before overwrite\n"))
-        .concat(translate("  -n, --no-clobber             do not overwrite an existing file\n"))
-        .concat(translate("      --strip-trailing-slashes  remove any trailing slashes from each SOURCE\n"))
-        .concat(translate("  -S, --suffix=SUFFIX          override the usual backup suffix\n"))
-        .concat(translate("  -t, --target-directory=DIRECTORY  move all SOURCE arguments into DIRECTORY\n"))
-        .concat(translate("  -T, --no-target-directory    treat DEST as a normal file\n"))
-        .concat(translate("  -u, --update                 move only when the SOURCE file is newer\n"))
-        .concat(translate("  -v, --verbose                explain what is being done\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("mv"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [-T] SOURCE DEST\n   or: @ [OPTION]... SOURCE... DIRECTORY\n   or: @ [OPTION]... -t DIRECTORY SOURCE...\nRename SOURCE, or move several into DIRECTORY.\n\n  -b                         back up each file that would be replaced\n  -S, --suffix=SUFFIX        suffix for backups (~)\n  -f, --force                never ask\n  -i, --interactive          ask before overwriting\n  -n, --no-clobber           never overwrite\n      --strip-trailing-slashes\n                             drop trailing slashes from sources\n  -t, --target-directory=DIRECTORY\n                             move every SOURCE into DIRECTORY\n  -T, --no-target-directory  treat DEST as a file\n  -u, --update               move only when SOURCE is newer or DEST is missing\n  -v, --verbose              name each file\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn stripSlashes(path: String) -> String {
@@ -228,7 +209,7 @@ fn doMove(srcRaw: String, dst: String, opts: MvOpts) -> Bool {
         if (opts.backup) {
             let bname = dst.concat(opts.suffix)
             setErrno(0)
-            if (rename(dst.clone(), bname) != 0) {
+            if (rename(dst.clone(), bname) == false) {
                 emitErrnoError(formatOne(translate("cannot backup %s"), quoteArg(dst)), currentErrno())
                 return false
             }
@@ -236,8 +217,10 @@ fn doMove(srcRaw: String, dst: String, opts: MvOpts) -> Bool {
     }
 
     setErrno(0)
-    if (rename(src.clone(), dst.clone()) != 0) {
-        let e = currentErrno()
+    if (rename(src.clone(), dst.clone()) == false) {
+        // std.fs.rename refuses an empty path itself and leaves errno clear: that is ENOENT.
+        let mut e = currentErrno()
+        if (e == 0) { e = 2 }
         if (e == errExdev()) {
             if (copyAndRemoveRecursive(src.clone(), dst.clone()) == false) {
                 return false
@@ -323,7 +306,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("mv", "Mike Parker, David MacKenzie, and Jim Meyering")
+                return emitVersion("mv")
             }
             if (matched == 0) {
                 backup = true

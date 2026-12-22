@@ -1,4 +1,4 @@
-// GNU coreutils chroot behavior. Apache-2.0.
+// chroot, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.identity
@@ -17,16 +17,7 @@ private extern fn execvp(file: String borrow, argv: Usize) -> Int
 private extern fn _exit(status: Int)
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPTION] NEWROOT [COMMAND [ARG]...]\n  or:  %s OPTION\n"), prog, prog)
-        .concat(translate("Run COMMAND with root directory set to NEWROOT.\n\n"))
-        .concat(translate("      --groups=G_LIST   specify supplementary groups as g1,g2,..,gN\n"))
-        .concat(translate("      --userspec=USER:GROUP  specify user and group (ID or name) to use\n"))
-        .concat(translate("      --skip-chdir      do not change working directory to '/'\n"))
-        .concat(translate("      --help            display this help and exit\n"))
-        .concat(translate("      --version         output version information and exit\n"))
-        .concat(ancillaryInfo("chroot"))
-    return writeMessage(message, 125)
+    return showHelp("Usage: @ [OPTION] NEWROOT [COMMAND [ARG]...]\n   or: @ OPTION\nRun COMMAND with NEWROOT as its root directory.\n\n      --groups=G_LIST        supplementary groups, comma separated\n      --userspec=USER:GROUP  run as this user and group\n      --skip-chdir           stay in the current directory; only when NEWROOT is \"/\"\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWithout COMMAND, the shell in $SHELL is started.\n", 125)
 }
 
 fn makeCStr(s: String) -> Buffer {
@@ -75,7 +66,7 @@ fn main() -> Int {
             if (idx == -2) { return 125 }
             if (idx == 3) { return usage() }
             if (idx == 4) {
-                return emitVersionWithStatus("chroot", "Roland McGrath", 125)
+                return emitVersionWithStatus("chroot", 125)
             }
             if (idx == 0) { skipChdir = true }
             else if (idx == 1 or idx == 2) {

@@ -1,4 +1,4 @@
-// GNU coreutils install behavior. Apache-2.0.
+// install, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -6,6 +6,7 @@ import core.identity
 import core.mode
 import core.timeutil
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
@@ -16,7 +17,6 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, buf: Usize, count: Usize) -> I64
 private extern fn unlink(path: String borrow) -> Int
-private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn mkdir(path: String borrow, mode: Int) -> Int
 private extern fn chmod(path: String borrow, mode: Int) -> Int
 private extern fn chown(path: String borrow, owner: U32, group: U32) -> Int
@@ -30,24 +30,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(translate("Usage: %s [OPTION]... [-T] SOURCE DEST\n  or:  %s [OPTION]... SOURCE... DIRECTORY\n  or:  %s [OPTION]... -t DIRECTORY SOURCE...\n"), prog, prog, prog)
-        .concat(formatOne(translate("  or:  %s [OPTION]... -d DIRECTORY...\n"), prog))
-        .concat(translate("Copy files and set attributes.\n\n"))
-        .concat(translate("  -C, --compare             compare content of source and destination files\n"))
-        .concat(translate("  -d, --directory           treat all arguments as directory names\n"))
-        .concat(translate("  -D                        create all leading components of DEST except the last\n"))
-        .concat(translate("  -g, --group=GROUP         set group ownership\n"))
-        .concat(translate("  -m, --mode=MODE           set permission mode (as in chmod), instead of rwxr-xr-x\n"))
-        .concat(translate("  -o, --owner=OWNER         set ownership (super-user only)\n"))
-        .concat(translate("  -p, --preserve-timestamps apply access/modification times of SOURCE files\n"))
-        .concat(translate("  -t, --target-directory=DIR  copy all SOURCE arguments into DIR\n"))
-        .concat(translate("  -T, --no-target-directory treat DEST as a normal file\n"))
-        .concat(translate("  -v, --verbose             print the name of each directory as it is created\n"))
-        .concat(translate("      --help                display this help and exit\n"))
-        .concat(translate("      --version             output version information and exit\n"))
-        .concat(ancillaryInfo("install"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [-T] SOURCE DEST\n   or: @ [OPTION]... SOURCE... DIRECTORY\n   or: @ [OPTION]... -t DIRECTORY SOURCE...\n   or: @ [OPTION]... -d DIRECTORY...\nCopy files into place and set their attributes.\n\n  -C, --compare              leave DEST alone when nothing would change\n  -d, --directory            create directories\n  -D                         create the parents of DEST\n  -g, --group=GROUP          set the group\n  -m, --mode=MODE            set the permissions (rwxr-xr-x)\n  -o, --owner=OWNER          set the owner\n  -p, --preserve-timestamps  keep the source's times\n  -t, --target-directory=DIR\n                             install every SOURCE into DIR\n  -T, --no-target-directory  treat DEST as a file\n  -v, --verbose              name each file\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn mkdirP(path: String, mode: Int, verbose: Bool) -> Bool {
@@ -265,7 +248,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 9) { return usage() }
             if (idx == 10) {
-                return emitVersionWithStatus("install", "David MacKenzie", 1)
+                return emitVersionWithStatus("install", 1)
             }
             if (idx == 0) { compare = true }
             else if (idx == 1) { dirMode = true }

@@ -1,4 +1,4 @@
-// GNU coreutils mkfifo behavior. Apache-2.0.
+// mkfifo, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.mode
@@ -12,16 +12,7 @@ private extern fn chmod(path: String borrow, mode: Int) -> Int
 private extern fn umask(mask: Int) -> Int
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... NAME...\n"), programName())
-        .concat(translate("Create named pipes (FIFOs) with the given NAMEs.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -m, --mode=MODE\n         set file permission bits to MODE, not a=rw - umask\n"))
-        .concat(translate("  -Z\n         set the SELinux security context to default type\n"))
-        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("mkfifo"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... NAME...\nCreate named pipes.\n\n  -m, --mode=MODE            set the permissions\n  -Z                         set the default security context\n      --context[=CTX]        set the security context to CTX\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn main() -> Int {
@@ -76,7 +67,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 2) { return usage() }
-            if (matched == 3) { return emitVersion("mkfifo", "David MacKenzie") }
+            if (matched == 3) { return emitVersion("mkfifo") }
             i = i + 1
             continue
         }

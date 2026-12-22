@@ -1,4 +1,4 @@
-// GNU coreutils sha384sum behavior. Apache-2.0.
+// sha384sum, compatible with GNU coreutils. Apache-2.0.
 import core.digest
 
 fn main() -> Int {

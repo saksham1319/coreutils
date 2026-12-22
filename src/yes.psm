@@ -26,6 +26,8 @@
 // as GNU. Linux and macOS can use GNU gettext catalogs for the messages
 // translated below; remaining messages and Windows localization are pending.
 
+import std.fs
+import core.cli
 import core.i18n
 import std.core.vec
 import std.io
@@ -43,61 +45,16 @@ let BUFSIZ = 8192
 // Its public Stream.write method only accepts child-pipe descriptors, so bind the
 // same runtime helper here for stdout. `bytes` preserves embedded NULs and avoids
 // requiring a terminator.
-private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
 private extern fn strerror(error: Int) -> Ptr
 
-macos {
-    private extern fn __error() -> Ptr<Int>
-    fn currentErrno() -> Int { return __error().load() }
-}
-linux {
-    private extern fn __errno_location() -> Ptr<Int>
-    fn currentErrno() -> Int { return __errno_location().load() }
-}
-windows {
-    private extern fn _errno() -> Ptr<Int>
-    fn currentErrno() -> Int { return _errno().load() }
-}
 
-fn programName() -> String {
-    return process.args[0]
-}
-
-
-fn tryHelp() {
-    let message = translate("Try '%s --help' for more information.\n")
-    eprint(formatOne(message, programName()))
-}
-
-// GNU reports failures while writing help/version as well as the repeated output.
-fn writeMessage(message: String) -> Int {
-    if (fullWrite(message) == message.length) { return 0 }
-    let error = currentErrno()
-    eprintln(programName().concat(": ", translate("write error"), ": ", stringFromCString(strerror(error))))
-    return 1
-}
 
 fn usage() -> Int {
-    let name = programName()
-    let text = formatTwo(translate("Usage: %s [STRING]...\n  or:  %s OPTION\n"), name, name)
-        .concat(translate("Repeatedly output a line with all specified STRING(s), or 'y'.\n\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat("\n", formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
-        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
-        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
-        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", "yes"))
-        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), "yes", translate(" invocation")))
-    return writeMessage(text)
+    return showHelp("Usage: @ [STRING]...\n   or: @ OPTION\nWrite the STRINGs, or \"y\", over and over.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn version() -> Int {
-    let text = "yes (Prismio coreutils) 0.1.0\n"
-        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
-        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
-        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
-        .concat(formatOne(translate("Written by %s.\n"), "David MacKenzie"))
-    return writeMessage(text)
+    return emitVersion("yes")
 }
 
 // Whether `arg` is `--name` or an unambiguous prefix of it, as getopt_long accepts.
@@ -110,8 +67,8 @@ fn isLongOption(arg: String, name: String) -> Bool {
 // Writes all of `text` to standard output. The runtime helper retries interrupted
 // and short writes, returning a short count only when the descriptor fails or stops
 // accepting bytes.
-fn fullWrite(text: String) -> Int {
-    return proc_write(1, text, text.length)
+fn fullWrite(text: String) -> Bool {
+    return File.stdout().writeText(text)
 }
 
 // `count` copies of `line`, built by doubling as repeat_pattern fills its buffer.
@@ -121,7 +78,7 @@ fn repeatLine(line: String, count: Int) -> String {
     while (copies < count) {
         let mut take = copies
         if (count - copies < take) { take = count - copies }
-        filled = filled.concat(filled.substring(0, take * line.length))
+        filled = filled + filled.substring(0, take * line.length)
         copies = copies + take
     }
     return filled
@@ -343,10 +300,10 @@ fn main() -> Int {
     if (operands.length > 0) {
         line = operands[0].clone()
         for k in 1..<operands.length {
-            line = line.concat(" ", operands[k])
+            line = line + (" " + operands[k])
         }
     }
-    line = line.concat("\n")
+    line = line + "\n"
     let copySize = line.length
 
     // Raise lines up to 32 KiB into a 64 KiB buffer so each write moves multiple whole copies.
@@ -355,12 +312,12 @@ fn main() -> Int {
 
     // A minimal write first, which checks the output before the buffer is built.
     let mut writeError = 0
-    if (fullWrite(line) == copySize) {
+    if (fullWrite(line)) {
         linux { writeError = linuxSpliceWrite(line, copySize) }
         if (writeError == 0) {
             let buffer = repeatLine(line, bufAlloc / copySize)
             let size = buffer.length
-            while (fullWrite(buffer) == size) {}
+            while (fullWrite(buffer)) {}
             writeError = currentErrno()
         }
     } else {

@@ -1,4 +1,4 @@
-// GNU coreutils tee behavior. Apache-2.0.
+// tee, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -30,17 +30,7 @@ fn errPipe() -> Int { return 32 }
 fn errIntr() -> Int { return 4 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Copy standard input to each FILE, and also to standard output.\n\n"))
-        .concat(translate("  -a, --append\n         append to the given FILEs, do not overwrite\n"))
-        .concat(translate("  -i, --ignore-interrupts\n         ignore interrupt signals\n"))
-        .concat(translate("  -p\n         operate in a more appropriate MODE with pipes\n"))
-        .concat(translate("      --output-error[=MODE]\n         set behavior on write error.  See MODE below\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nMODE determines behavior with write errors on the outputs:\n  warn           diagnose errors writing to any output\n  warn-nopipe    diagnose errors writing to any output not a pipe\n  exit           exit on error writing to any output\n  exit-nopipe    exit on error writing to any output not a pipe\nThe default MODE for the -p option is 'warn-nopipe'.\nWith \"nopipe\" MODEs, exit immediately if all outputs become broken pipes.\nThe default operation when --output-error is not specified, is to\nexit immediately on error writing to a pipe, and diagnose errors\nwriting to non pipe outputs.\n"))
-        .concat(ancillaryInfo("tee"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nCopy standard input to standard output and to each FILE.\n\n  -a, --append               add to files instead of replacing them\n  -i, --ignore-interrupts    ignore SIGINT\n  -p                         keep going when a pipe closes\n      --output-error[=MODE]  warn, warn-nopipe, exit or exit-nopipe\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn writeAllFd(fd: Int, buf: Buffer, count: Int) -> Bool {
@@ -132,7 +122,7 @@ fn main() -> Int {
             if (matched == 0) { append = true }
             else if (matched == 1) { ignoreInterrupts = true }
             else if (matched == 3) { return usage() }
-            else if (matched == 4) { return emitVersion("tee", "Mike Parker, Richard M. Stallman, and David MacKenzie") }
+            else if (matched == 4) { return emitVersion("tee") }
             i = i + 1
             continue
         }

@@ -1,4 +1,4 @@
-// GNU coreutils nohup behavior. Apache-2.0.
+// nohup, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -26,16 +26,7 @@ linux {
 }
 
 fn usage(internalFailure: Int) -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s COMMAND [ARG]...\n  or:  %s OPTION\n"), name, name)
-        .concat(translate("Run COMMAND, ignoring hangup signals.\n\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(formatOne(translate("\nIf standard input is a terminal, redirect it from an unreadable file.\nIf standard output is a terminal, append output to 'nohup.out' if possible,\n'$HOME/nohup.out' otherwise.\nIf standard error is a terminal, redirect it to standard output.\nTo save output to FILE, use '%s COMMAND > FILE'.\n"), name))
-        .concat(builtinWarning("nohup"))
-        .concat(translate("\nExit status:\n  125  if the nohup command itself fails\n  126  if COMMAND is found but cannot be invoked\n  127  if COMMAND cannot be found\n  -    the exit status of COMMAND otherwise\n"))
-        .concat(ancillaryInfo("nohup"))
-    return writeMessage(message, internalFailure)
+    return showHelp("Usage: @ COMMAND [ARG]...\n   or: @ OPTION\nRun COMMAND so that it survives the terminal closing; output goes to nohup.out.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", internalFailure)
 }
 
 fn execCommand(args: Vec<String>) -> Int {
@@ -81,7 +72,7 @@ fn main() -> Int {
                 return internalFailure
             }
             if (matched == 0) { return usage(internalFailure) }
-            if (matched == 1) { return emitVersionWithStatus("nohup", "Jim Meyering", internalFailure) }
+            if (matched == 1) { return emitVersionWithStatus("nohup", internalFailure) }
         }
         if (arg.startsWith("-") and arg.length > 1) {
             emitInvalidOption(arg.substring(1, 1))

@@ -1,4 +1,4 @@
-// GNU coreutils chown behavior. Apache-2.0.
+// chown, compatible with GNU coreutils. Apache-2.0.
 import core.chown_core
 
 fn main() -> Int {

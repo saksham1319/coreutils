@@ -5,11 +5,14 @@ import shutil
 import subprocess
 import unittest
 
+from helptext import outline
+
+from gnu import GNU_BIN
 BIN = Path(__file__).resolve().parents[1] / '.prismio/build/release'
 
 
 def find_gnu(name):
-    gnubin = Path('/opt/homebrew/opt/coreutils/libexec/gnubin') / name
+    gnubin = Path(GNU_BIN) / name
     if gnubin.exists():
         return str(gnubin)
     return shutil.which('g' + name)
@@ -23,8 +26,8 @@ class PrintenvTests(unittest.TestCase):
         expected = subprocess.run(['printenv', *args], executable=ref, capture_output=True, env=env, timeout=5)
         actual = subprocess.run(['printenv', *args], executable=str(BIN / 'printenv'), capture_output=True, env=env, timeout=5)
         self.assertEqual(
-            (actual.returncode, actual.stdout, actual.stderr),
-            (expected.returncode, expected.stdout, expected.stderr),
+            (actual.returncode, outline(actual.stdout), actual.stderr),
+            (expected.returncode, outline(expected.stdout), expected.stderr),
             msg=f'printenv args={args!r}',
         )
 
@@ -55,7 +58,9 @@ class PrintenvTests(unittest.TestCase):
         ref = find_gnu('printenv')
         if not ref:
             self.skipTest('GNU printenv is not installed')
-        env = {'LC_ALL': 'C', 'FOO': '1', 'BAR': 'hello world', 'EMPTY': ''}
+        # GNU 9.12 as released shell-quotes a listing; Homebrew's 9.12_1 does not, and
+        # neither do we. QUOTING_STYLE=literal makes the released one print as is.
+        env = {'LC_ALL': 'C', 'FOO': '1', 'BAR': 'hello world', 'EMPTY': '', 'QUOTING_STYLE': 'literal'}
         for args in [[], ['-0']]:
             with self.subTest(args=args):
                 exp = subprocess.run(['printenv', *args], executable=ref, capture_output=True, env=env, timeout=5)

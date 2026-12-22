@@ -1,0 +1,178 @@
+// SHA-224 and SHA-256 (FIPS 180-4). Apple Silicon has instructions for the
+// compression, used there through `asm`; every other target runs it in Prismio.
+// Apache-2.0.
+import std.mem
+import std.sys
+
+public fn sha256Init(inout state: Buffer, is224: Bool) {
+    if (is224) {
+        state.writeU32LE(0, 0xc1059ed8 as U32)
+        state.writeU32LE(4, 0x367cd507 as U32)
+        state.writeU32LE(8, 0x3070dd17 as U32)
+        state.writeU32LE(12, 0xf70e5939 as U32)
+        state.writeU32LE(16, 0xffc00b31 as U32)
+        state.writeU32LE(20, 0x68581511 as U32)
+        state.writeU32LE(24, 0x64f98fa7 as U32)
+        state.writeU32LE(28, 0xbefa4fa4 as U32)
+    } else {
+        state.writeU32LE(0, 0x6a09e667 as U32)
+        state.writeU32LE(4, 0xbb67ae85 as U32)
+        state.writeU32LE(8, 0x3c6ef372 as U32)
+        state.writeU32LE(12, 0xa54ff53a as U32)
+        state.writeU32LE(16, 0x510e527f as U32)
+        state.writeU32LE(20, 0x9b05688c as U32)
+        state.writeU32LE(24, 0x1f83d9ab as U32)
+        state.writeU32LE(28, 0x5be0cd19 as U32)
+    }
+}
+
+// The 64 round constants, four bytes each.
+public fn sha256Constants() -> Buffer {
+    let mut table = Buffer.new(256)
+    table.writeU32LE(0, 0x428a2f98 as U32)
+    table.writeU32LE(4, 0x71374491 as U32)
+    table.writeU32LE(8, 0xb5c0fbcf as U32)
+    table.writeU32LE(12, 0xe9b5dba5 as U32)
+    table.writeU32LE(16, 0x3956c25b as U32)
+    table.writeU32LE(20, 0x59f111f1 as U32)
+    table.writeU32LE(24, 0x923f82a4 as U32)
+    table.writeU32LE(28, 0xab1c5ed5 as U32)
+    table.writeU32LE(32, 0xd807aa98 as U32)
+    table.writeU32LE(36, 0x12835b01 as U32)
+    table.writeU32LE(40, 0x243185be as U32)
+    table.writeU32LE(44, 0x550c7dc3 as U32)
+    table.writeU32LE(48, 0x72be5d74 as U32)
+    table.writeU32LE(52, 0x80deb1fe as U32)
+    table.writeU32LE(56, 0x9bdc06a7 as U32)
+    table.writeU32LE(60, 0xc19bf174 as U32)
+    table.writeU32LE(64, 0xe49b69c1 as U32)
+    table.writeU32LE(68, 0xefbe4786 as U32)
+    table.writeU32LE(72, 0x0fc19dc6 as U32)
+    table.writeU32LE(76, 0x240ca1cc as U32)
+    table.writeU32LE(80, 0x2de92c6f as U32)
+    table.writeU32LE(84, 0x4a7484aa as U32)
+    table.writeU32LE(88, 0x5cb0a9dc as U32)
+    table.writeU32LE(92, 0x76f988da as U32)
+    table.writeU32LE(96, 0x983e5152 as U32)
+    table.writeU32LE(100, 0xa831c66d as U32)
+    table.writeU32LE(104, 0xb00327c8 as U32)
+    table.writeU32LE(108, 0xbf597fc7 as U32)
+    table.writeU32LE(112, 0xc6e00bf3 as U32)
+    table.writeU32LE(116, 0xd5a79147 as U32)
+    table.writeU32LE(120, 0x06ca6351 as U32)
+    table.writeU32LE(124, 0x14292967 as U32)
+    table.writeU32LE(128, 0x27b70a85 as U32)
+    table.writeU32LE(132, 0x2e1b2138 as U32)
+    table.writeU32LE(136, 0x4d2c6dfc as U32)
+    table.writeU32LE(140, 0x53380d13 as U32)
+    table.writeU32LE(144, 0x650a7354 as U32)
+    table.writeU32LE(148, 0x766a0abb as U32)
+    table.writeU32LE(152, 0x81c2c92e as U32)
+    table.writeU32LE(156, 0x92722c85 as U32)
+    table.writeU32LE(160, 0xa2bfe8a1 as U32)
+    table.writeU32LE(164, 0xa81a664b as U32)
+    table.writeU32LE(168, 0xc24b8b70 as U32)
+    table.writeU32LE(172, 0xc76c51a3 as U32)
+    table.writeU32LE(176, 0xd192e819 as U32)
+    table.writeU32LE(180, 0xd6990624 as U32)
+    table.writeU32LE(184, 0xf40e3585 as U32)
+    table.writeU32LE(188, 0x106aa070 as U32)
+    table.writeU32LE(192, 0x19a4c116 as U32)
+    table.writeU32LE(196, 0x1e376c08 as U32)
+    table.writeU32LE(200, 0x2748774c as U32)
+    table.writeU32LE(204, 0x34b0bcb5 as U32)
+    table.writeU32LE(208, 0x391c0cb3 as U32)
+    table.writeU32LE(212, 0x4ed8aa4a as U32)
+    table.writeU32LE(216, 0x5b9cca4f as U32)
+    table.writeU32LE(220, 0x682e6ff3 as U32)
+    table.writeU32LE(224, 0x748f82ee as U32)
+    table.writeU32LE(228, 0x78a5636f as U32)
+    table.writeU32LE(232, 0x84c87814 as U32)
+    table.writeU32LE(236, 0x8cc70208 as U32)
+    table.writeU32LE(240, 0x90befffa as U32)
+    table.writeU32LE(244, 0xa4506ceb as U32)
+    table.writeU32LE(248, 0xbef9a3f7 as U32)
+    table.writeU32LE(252, 0xc67178f2 as U32)
+    return table
+}
+
+macos {
+    arm64 {
+        // Folds `blocks` (at least one) 64-byte blocks at `data` into `state`.
+        public fn sha256Compress(inout state: Buffer, data: Usize, blocks: Int, constants: Buffer) {
+            asmOps(".arch_extension sha2\nmov x9, $1\nmov x10, $2\nld1 {v0.4s, v1.4s}, [$0]\n1:\nld1 {v2.16b, v3.16b, v4.16b, v5.16b}, [x9], #64\nmov v6.16b, v0.16b\nmov v7.16b, v1.16b\nrev32 v2.16b, v2.16b\nrev32 v3.16b, v3.16b\nrev32 v4.16b, v4.16b\nrev32 v5.16b, v5.16b\nmov x11, $3\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v2.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v2.4s, v3.4s\nsha256su1 v2.4s, v4.4s, v5.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v3.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v3.4s, v4.4s\nsha256su1 v3.4s, v5.4s, v2.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v4.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v4.4s, v5.4s\nsha256su1 v4.4s, v2.4s, v3.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v5.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v5.4s, v2.4s\nsha256su1 v5.4s, v3.4s, v4.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v2.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v2.4s, v3.4s\nsha256su1 v2.4s, v4.4s, v5.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v3.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v3.4s, v4.4s\nsha256su1 v3.4s, v5.4s, v2.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v4.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v4.4s, v5.4s\nsha256su1 v4.4s, v2.4s, v3.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v5.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v5.4s, v2.4s\nsha256su1 v5.4s, v3.4s, v4.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v2.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v2.4s, v3.4s\nsha256su1 v2.4s, v4.4s, v5.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v3.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v3.4s, v4.4s\nsha256su1 v3.4s, v5.4s, v2.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v4.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v4.4s, v5.4s\nsha256su1 v4.4s, v2.4s, v3.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v5.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nsha256su0 v5.4s, v2.4s\nsha256su1 v5.4s, v3.4s, v4.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v2.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v3.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v4.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nld1 {v16.4s}, [x11], #16\nadd v16.4s, v16.4s, v5.4s\nmov v17.16b, v0.16b\nsha256h q0, q1, v16.4s\nsha256h2 q1, q17, v16.4s\nadd v0.4s, v0.4s, v6.4s\nadd v1.4s, v1.4s, v7.4s\nsubs x10, x10, #1\nb.ne 1b\nst1 {v0.4s, v1.4s}, [$0]",
+                   "x9,x10,x11,v0,v1,v2,v3,v4,v5,v6,v7,v16,v17,cc",
+                   state.address, data, blocks as I64, constants.address)
+        }
+    }
+    x86_64 {
+        public fn sha256Compress(inout state: Buffer, data: Usize, blocks: Int, constants: Buffer) {
+            sha256Portable(state, data, blocks, constants)
+        }
+    }
+}
+linux {
+    public fn sha256Compress(inout state: Buffer, data: Usize, blocks: Int, constants: Buffer) {
+        sha256Portable(state, data, blocks, constants)
+    }
+}
+windows {
+    public fn sha256Compress(inout state: Buffer, data: Usize, blocks: Int, constants: Buffer) {
+        sha256Portable(state, data, blocks, constants)
+    }
+}
+
+fn rotateRight(x: U32, n: U32) -> U32 { return (x >> n) | (x << ((32 as U32) - n)) }
+
+fn sha256Portable(inout state: Buffer, data: Usize, blocks: Int, constants: Buffer) {
+    let mut schedule = Buffer.new(256)
+    let mut block = 0
+    while (block < blocks) {
+        let at = data + ((block * 64) as Usize)
+        for i in 0..<16 {
+            let word = loadU32(at + ((i * 4) as Usize))
+            let swapped = (word << (24 as U32)) | ((word & (0xff00 as U32)) << (8 as U32))
+                | ((word >> (8 as U32)) & (0xff00 as U32)) | (word >> (24 as U32))
+            schedule.writeU32LE(i * 4, swapped)
+        }
+        for i in 16..<64 {
+            let w15 = schedule.readU32LE((i - 15) * 4)
+            let w2 = schedule.readU32LE((i - 2) * 4)
+            let s0 = rotateRight(w15, 7 as U32) ^ rotateRight(w15, 18 as U32) ^ (w15 >> (3 as U32))
+            let s1 = rotateRight(w2, 17 as U32) ^ rotateRight(w2, 19 as U32) ^ (w2 >> (10 as U32))
+            schedule.writeU32LE(i * 4, schedule.readU32LE((i - 16) * 4) + s0 + schedule.readU32LE((i - 7) * 4) + s1)
+        }
+        let mut a = state.readU32LE(0)
+        let mut b = state.readU32LE(4)
+        let mut c = state.readU32LE(8)
+        let mut d = state.readU32LE(12)
+        let mut e = state.readU32LE(16)
+        let mut f = state.readU32LE(20)
+        let mut g = state.readU32LE(24)
+        let mut h = state.readU32LE(28)
+        for i in 0..<64 {
+            let big1 = rotateRight(e, 6 as U32) ^ rotateRight(e, 11 as U32) ^ rotateRight(e, 25 as U32)
+            let choose = g ^ (e & (f ^ g))
+            let t1 = h + big1 + choose + constants.readU32LE(i * 4) + schedule.readU32LE(i * 4)
+            let big0 = rotateRight(a, 2 as U32) ^ rotateRight(a, 13 as U32) ^ rotateRight(a, 22 as U32)
+            let majority = (a & b) ^ (c & (a ^ b))
+            h = g
+            g = f
+            f = e
+            e = d + t1
+            d = c
+            c = b
+            b = a
+            a = t1 + big0 + majority
+        }
+        state.writeU32LE(0, state.readU32LE(0) + a)
+        state.writeU32LE(4, state.readU32LE(4) + b)
+        state.writeU32LE(8, state.readU32LE(8) + c)
+        state.writeU32LE(12, state.readU32LE(12) + d)
+        state.writeU32LE(16, state.readU32LE(16) + e)
+        state.writeU32LE(20, state.readU32LE(20) + f)
+        state.writeU32LE(24, state.readU32LE(24) + g)
+        state.writeU32LE(28, state.readU32LE(28) + h)
+        block = block + 1
+    }
+}

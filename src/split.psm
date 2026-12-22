@@ -1,4 +1,4 @@
-// GNU coreutils split behavior. Apache-2.0.
+// split, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -20,25 +20,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE [PREFIX]]\n"), prog)
-        .concat(translate("Output pieces of FILE to PREFIXaa, PREFIXab, ...;\ndefault size is 1000 lines, and default PREFIX is 'x'.\n\n"))
-        .concat(translate("  -a, --suffix-length=N      generate suffixes of length N (default 2)\n"))
-        .concat(translate("      --additional-suffix=SUFFIX  append an additional SUFFIX to file names\n"))
-        .concat(translate("  -b, --bytes=SIZE           put SIZE bytes per output file\n"))
-        .concat(translate("  -d                         use numeric suffixes starting at 0, not alphabetic\n"))
-        .concat(translate("      --numeric-suffixes[=FROM]  same as -d, but allow setting the start value\n"))
-        .concat(translate("  -x                         use hex suffixes starting at 0, not alphabetic\n"))
-        .concat(translate("      --hex-suffixes[=FROM]  same as -x, but allow setting the start value\n"))
-        .concat(translate("  -e, --elide-empty-files    do not generate empty output files with '-n'\n"))
-        .concat(translate("  -l, --lines=NUMBER         put NUMBER lines/records per output file\n"))
-        .concat(translate("  -n, --number=CHUNKS        generate CHUNKS output files\n"))
-        .concat(translate("  -t, --separator=SEP        use SEP instead of newline as the record separator\n"))
-        .concat(translate("      --verbose              print a diagnostic just before each output file is opened\n"))
-        .concat(translate("      --help                 display this help and exit\n"))
-        .concat(translate("      --version              output version information and exit\n"))
-        .concat(ancillaryInfo("split"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE [PREFIX]]\nSplit FILE into files named PREFIXaa, PREFIXab and so on.\n\n  -a, --suffix-length=N      suffix width (2)\n      --additional-suffix=SUFFIX\n                             append SUFFIX to each name\n  -b, --bytes=SIZE           SIZE bytes per file\n  -l, --lines=NUMBER         NUMBER lines per file (1000)\n  -n, --number=CHUNKS        a set number of files\n  -d                         numeric suffixes\n      --numeric-suffixes[=FROM]\n                             numeric suffixes starting at FROM\n  -x                         hexadecimal suffixes\n      --hex-suffixes[=FROM]  hexadecimal suffixes starting at FROM\n  -e, --elide-empty-files    create no empty files\n  -t, --separator=SEP        record separator\n      --verbose              name each file as it is opened\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseSize(raw: String) -> I64? {
@@ -197,7 +179,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 10) { return usage() }
             if (idx == 11) {
-                return emitVersionWithStatus("split", "Torbjorn Granlund, Richard M. Stallman", 1)
+                return emitVersionWithStatus("split", 1)
             }
             if (idx == 5) {
                 elideEmpty = true

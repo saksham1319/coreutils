@@ -138,7 +138,7 @@ fn padLeft(s: String, w: Int) -> String {
     let mut pad = w - s.length
     let mut out = ""
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out.concat(s)
@@ -148,7 +148,7 @@ fn padRight(s: String, w: Int) -> String {
     let mut pad = w - s.length
     let mut out = s
     while (pad > 0) {
-        out = out.concat(" ")
+        out = out + " "
         pad = pad - 1
     }
     return out
@@ -361,31 +361,31 @@ fn printEntries(items: Vec<LsEntry>, showTotal: Bool, cfg: LsCfg) {
             let e = items[i]
             let mut line = ""
             if (cfg.showInode) {
-                line = line.concat(padLeft(e.st.ino.toString(), wIno), " ")
+                line = line + (padLeft(e.st.ino.toString(), wIno) + " ")
             }
             if (cfg.showBlocks) {
                 let blkS = ((e.st.blocks + (1 as I64)) / (2 as I64)).toString()
-                line = line.concat(padLeft(blkS, wBlk), " ")
+                line = line + (padLeft(blkS, wBlk) + " ")
             }
-            line = line.concat(fileTypeChar(e.st.mode), formatPerm9(e.st.mode))
-            line = line.concat(" ", padLeft(e.st.nlink.toString(), wLink))
+            line = line + (fileTypeChar(e.st.mode) + formatPerm9(e.st.mode))
+            line = line + (" " + padLeft(e.st.nlink.toString(), wLink))
             if (!cfg.omitOwner) {
-                line = line.concat(" ", padRight(ownerLabel(e.st.uid, cfg.numericId), wOwn))
+                line = line + (" " + padRight(ownerLabel(e.st.uid, cfg.numericId), wOwn))
             }
             if (!cfg.omitGroup) {
-                line = line.concat(" ", padRight(groupLabel(e.st.gid, cfg.numericId), wGrp))
+                line = line + (" " + padRight(groupLabel(e.st.gid, cfg.numericId), wGrp))
             }
             let szS = if (cfg.human) { formatHumanSize(e.st.size) } else { e.st.size.toString() }
-            line = line.concat(" ", padLeft(szS, wSize))
-            line = line.concat(" ", formatLongTime(e.st.mtimeSec))
+            line = line + (" " + padLeft(szS, wSize))
+            line = line + (" " + formatLongTime(e.st.mtimeSec))
             let mut disp = colorizeLsName(quoteLsName(e.name.clone(), cfg.quotingStyle), e.st.mode, cfg.colorEnabled)
             if (cfg.classify) {
-                disp = disp.concat(classifySuffix(e.st.mode))
+                disp = disp + classifySuffix(e.st.mode)
             }
             if (isSymlinkMode(e.st.mode)) {
-                disp = disp.concat(" -> ", readSymlinkTarget(e.fullPath.clone()))
+                disp = disp + (" -> " + readSymlinkTarget(e.fullPath.clone()))
             }
-            line = line.concat(" ", disp, "\n")
+            line = line + (" " + disp + "\n")
             let _ = writeStdout(line)
             i = i + 1
         }
@@ -398,7 +398,7 @@ fn printEntries(items: Vec<LsEntry>, showTotal: Bool, cfg: LsCfg) {
         for k in 0..<items.length {
             let e = items[k]
             let mut lbl = quoteLsName(e.name.clone(), cfg.quotingStyle)
-            if (cfg.classify) { lbl = lbl.concat(classifySuffix(e.st.mode)) }
+            if (cfg.classify) { lbl = lbl + classifySuffix(e.st.mode) }
             if (lbl.length > maxW) { maxW = lbl.length }
             labels.push(lbl)
         }
@@ -414,9 +414,9 @@ fn printEntries(items: Vec<LsEntry>, showTotal: Bool, cfg: LsCfg) {
                 let e = items[idx]
                 let disp = colorizeLsName(labels[idx].clone(), e.st.mode, cfg.colorEnabled)
                 if (c + 1 < cols and (c + 1) * rows + r < items.length) {
-                    line = line.concat(disp, makeSpaces(colW - labels[idx].length))
+                    line = line + (disp + makeSpaces(colW - labels[idx].length))
                 } else {
-                    line = line.concat(disp)
+                    line = line + disp
                 }
             }
             let _ = writeStdout(line.concat("\n"))
@@ -429,17 +429,17 @@ fn printEntries(items: Vec<LsEntry>, showTotal: Bool, cfg: LsCfg) {
         let e = items[i]
         let mut line = ""
         if (cfg.showInode) {
-            line = line.concat(e.st.ino.toString(), " ")
+            line = line + (e.st.ino.toString() + " ")
         }
         if (cfg.showBlocks) {
             let blkS = ((e.st.blocks + (1 as I64)) / (2 as I64)).toString()
-            line = line.concat(blkS, " ")
+            line = line + (blkS + " ")
         }
-        line = line.concat(colorizeLsName(quoteLsName(e.name.clone(), cfg.quotingStyle), e.st.mode, cfg.colorEnabled))
+        line = line + colorizeLsName(quoteLsName(e.name.clone(), cfg.quotingStyle), e.st.mode, cfg.colorEnabled)
         if (cfg.classify) {
-            line = line.concat(classifySuffix(e.st.mode))
+            line = line + classifySuffix(e.st.mode)
         }
-        line = line.concat("\n")
+        line = line + "\n"
         let _ = writeStdout(line)
         i = i + 1
     }
@@ -497,30 +497,7 @@ fn listDir(path: String, printHeader: Bool, inout cfg: LsCfg) {
 }
 
 fn usage(prog: String) -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
-        .concat(translate("List information about the FILEs (the current directory by default).\n\n"))
-        .concat(translate("  -a, --all                  do not ignore entries starting with .\n"))
-        .concat(translate("  -A, --almost-all           do not list implied . and ..\n"))
-        .concat(translate("  -d, --directory            list directories themselves, not their contents\n"))
-        .concat(translate("  -f                         do not sort, enable -aU\n"))
-        .concat(translate("  -F, --classify             append indicator (one of */=>@|) to entries\n"))
-        .concat(translate("  -g                         like -l, but do not list owner\n"))
-        .concat(translate("  -h, --human-readable       with -l and -s, print sizes like 1K 234M 2G etc.\n"))
-        .concat(translate("  -i, --inode                print the index number of each file\n"))
-        .concat(translate("  -l                         use a long listing format\n"))
-        .concat(translate("  -L, --dereference          show info for the file a symlink references\n"))
-        .concat(translate("  -n, --numeric-uid-gid      like -l, but list numeric user and group IDs\n"))
-        .concat(translate("  -o                         like -l, but do not list group information\n"))
-        .concat(translate("  -r, --reverse              reverse order while sorting\n"))
-        .concat(translate("  -R, --recursive            list subdirectories recursively\n"))
-        .concat(translate("  -s, --size                 print the allocated size of each file, in blocks\n"))
-        .concat(translate("  -S                         sort by file size, largest first\n"))
-        .concat(translate("  -t                         sort by time, newest first\n"))
-        .concat(translate("  -1                         list one file per line\n"))
-        .concat(translate("      --help                 display this help and exit\n"))
-        .concat(translate("      --version              output version information and exit\n"))
-        .concat(ancillaryInfo(prog))
-    return writeMessage(message, 2)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nList directory contents and file information.\n\n  -a, --all                  include names that start with a dot\n  -A, --almost-all           like -a without . and ..\n  -d, --directory            list directories themselves\n  -f                         do not sort, and include all names\n  -F, --classify             append a mark showing each file's kind\n  -g                         long format without the owner\n  -h, --human-readable       sizes such as 1K or 234M\n  -i, --inode                print inode numbers\n  -l                         long format\n  -L, --dereference          describe what links point to\n  -n, --numeric-uid-gid      long format with numeric ids\n  -o                         long format without the group\n  -r, --reverse              reverse the order\n  -R, --recursive            list subdirectories too\n  -s, --size                 print allocated blocks\n  -S                         sort by size, largest first\n  -t                         sort by time, newest first\n  -1                         one name per line\n      --help                 show this help and exit\n      --version              show the version and exit\n", 2)
 }
 
 public fn runLs(prog: String, defaultLong: Bool) -> Int {
@@ -587,7 +564,7 @@ public fn runLs(prog: String, defaultLong: Bool) -> Int {
             if (idx == -2) { return 2 }
             if (idx == 11) { return usage(prog) }
             if (idx == 12) {
-                return emitVersionWithStatus(prog, "Richard M. Stallman, David MacKenzie", 2)
+                return emitVersionWithStatus(prog, 2)
             }
             if (idx == 0) { cfg.showAll = true }
             else if (idx == 1) { cfg.almostAll = true }

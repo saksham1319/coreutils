@@ -1,7 +1,9 @@
-// GNU coreutils uniq behavior. Apache-2.0.
+// uniq, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.expand_common
 import core.i18n
+import core.uniq_count
+import std.fs
 import std.core.vec
 import std.io
 import std.mem
@@ -14,30 +16,10 @@ private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn memchr(buf: Usize, ch: Int, n: Usize) -> Usize
 private extern fn memcmp(a: Usize, b: Usize, n: Usize) -> Int
 private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
-private extern fn prismio_uniq_count_fast(inFd: Int, outFd: Int, delim: Int) -> Int
 private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [INPUT [OUTPUT]]\n"), programName())
-        .concat(translate("Filter adjacent matching lines from INPUT (or standard input),\nwriting to OUTPUT (or standard output).\n\nWith no options, matching lines are merged to the first occurrence.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -c, --count\n         prefix lines by the number of occurrences\n"))
-        .concat(translate("  -d, --repeated\n         only print duplicate lines, one for each group\n"))
-        .concat(translate("  -D\n         print all duplicate lines\n"))
-        .concat(translate("      --all-repeated[=METHOD]\n         like -D, but allow separating groups with an empty line;\n         METHOD={none(default),prepend,separate}\n"))
-        .concat(translate("  -f, --skip-fields=N\n         avoid comparing the first N fields\n"))
-        .concat(translate("      --group[=METHOD]\n         show all items, separating groups with an empty line;\n         METHOD={separate(default),prepend,append,both}\n"))
-        .concat(translate("  -i, --ignore-case\n         ignore differences in case when comparing\n"))
-        .concat(translate("  -s, --skip-chars=N\n         avoid comparing the first N characters\n"))
-        .concat(translate("  -u, --unique\n         only print unique lines\n"))
-        .concat(translate("  -z, --zero-terminated\n         line delimiter is NUL, not newline\n"))
-        .concat(translate("  -w, --check-chars=N\n         compare no more than N characters in lines\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nA field is a run of blanks (usually spaces and/or TABs), then non-blank\ncharacters.  Fields are skipped before chars.\n"))
-        .concat(translate("\n'uniq' does not detect repeated lines unless they are adjacent.\nYou may want to sort the input first, or use 'sort -u' without 'uniq'.\n"))
-        .concat(ancillaryInfo("uniq"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [INPUT [OUTPUT]]\nFilter out repeated lines that are next to each other.\n\n  -c, --count                prefix each line with how often it occurred\n  -d, --repeated             only repeated lines, once each\n  -D                         every copy of repeated lines\n      --all-repeated[=METHOD]\n                             like -D with groups: none, prepend, separate\n      --group[=METHOD]       all lines with groups: separate, prepend, append, both\n  -u, --unique               only lines that occur once\n  -i, --ignore-case          compare without case\n  -f, --skip-fields=N        skip N fields before comparing\n  -s, --skip-chars=N         skip N characters before comparing\n  -w, --check-chars=N        compare at most N characters\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn uniqMaxI64() -> I64 { return 9223372036854775807 as I64 }
@@ -293,7 +275,7 @@ fn matchEnumArg(optName: String, val: String, options: Vec<String>) -> Int {
     let mut valid = translate("Valid arguments are:")
     let mut k = 0
     while (k < options.length) {
-        valid = valid.concat("\n  - ", quoteArg(options[k].clone()))
+        valid = valid + ("\n  - " + quoteArg(options[k].clone()))
         k = k + 1
     }
     eprintln(valid)
@@ -412,7 +394,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("uniq", "Richard M. Stallman and David MacKenzie")
+                return emitVersion("uniq")
             }
             if (matched == 0) {
                 if (hasEq) {
@@ -682,26 +664,15 @@ fn main() -> Int {
             out.push(delim)
         }
     } else {
-        // Native C99 fast path for plain `uniq -c` (no fields/chars/icase/delimit).
+        // Plain `uniq -c`: nothing decides a repeat but the line's bytes.
         if (countOcc and skipFields == (0 as I64) and skipChars == (0 as I64) and checkChars == uniqMaxI64() and ignoreCase == false and delimitGroups == 0 and outputUnique and outputFirstRep and outputLaterRep == false) {
-            let frc = prismio_uniq_count_fast(inFd, outFd, delim as Int)
-            if (frc == -1) {
-                emitErrnoError(formatOne(translate("error reading %s"), quoteArg(inPath)), currentErrno())
-                if (inFd != 0) { close(inFd) }
-                if (outFd != 1) { close(outFd) }
-                return 1
-            }
-            if (frc == -2) {
-                reportWriteError(1)
-                if (inFd != 0) { close(inFd) }
-                if (outFd != 1) { close(outFd) }
-                return 1
-            }
+            let outcome = countUniqueLines(File { descriptor: inFd }, File { descriptor: outFd }, delim)
+            if (outcome == 1) { emitErrnoError(formatOne(translate("error reading %s"), quoteArg(inPath)), File.lastError()) }
+            if (outcome == 2) { reportWriteError(1) }
             if (inFd != 0) { close(inFd) }
             if (outFd != 1) { close(outFd) }
-            return 0
+            return if (outcome == 0) { 0 } else { 1 }
         }
-
         let mut st0 = readLine(inFd, inPath, reader, delim, line1)
         if (st0 < 0) { return 1 }
         if (st0 == 1) {

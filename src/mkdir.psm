@@ -1,4 +1,4 @@
-// GNU coreutils mkdir behavior. Apache-2.0.
+// mkdir, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.mode
@@ -28,18 +28,7 @@ linux {
 fn errExist() -> Int { return 17 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... DIRECTORY...\n"), programName())
-        .concat(translate("Create the DIRECTORY(ies), if they do not already exist.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -m, --mode=MODE\n         set file mode (as in chmod), not a=rwx - umask\n"))
-        .concat(translate("  -p, --parents\n         no error if existing, make parent directories as needed,\n         with their file modes unaffected by any -m option\n"))
-        .concat(translate("  -v, --verbose\n         print a message for each created directory\n"))
-        .concat(translate("  -Z\n         set SELinux security context of each created directory\n         to the default type\n"))
-        .concat(translate("      --context[=CTX]\n         like -Z, or if CTX is specified then set the\n         SELinux or SMACK security context to CTX\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("mkdir"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... DIRECTORY...\nCreate directories.\n\n  -p, --parents              create missing parents; an existing directory is fine\n  -v, --verbose              name each directory\n  -m, --mode=MODE            set the permissions\n  -Z                         set the default security context\n      --context[=CTX]        set the security context to CTX\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isExistingDir(path: String) -> Bool {
@@ -173,7 +162,7 @@ fn main() -> Int {
             if (matched == 2) { parents = true }
             else if (matched == 3) { verbose = true }
             else if (matched == 4) { return usage() }
-            else if (matched == 5) { return emitVersion("mkdir", "David MacKenzie") }
+            else if (matched == 5) { return emitVersion("mkdir") }
             i = i + 1
             continue
         }

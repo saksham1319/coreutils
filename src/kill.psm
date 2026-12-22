@@ -1,4 +1,4 @@
-// GNU coreutils kill behavior. Apache-2.0.
+// kill, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -25,22 +25,7 @@ fn readCStringAt(addr: Usize) -> String {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [-s SIGNAL | -SIGNAL] PID...\n  or:  %s -l [SIGNAL]...\n  or:  %s -t [SIGNAL]...\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Send signals to processes, or list signals.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -s, --signal=SIGNAL, -SIGNAL\n         specify the name or number of the signal to be sent\n"))
-        .concat(translate("  -l, --list\n         list signal names, or convert signal names to/from numbers\n"))
-        .concat(translate("  -t, --table\n         print a table of signal information\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nSIGNAL may be a signal name like 'HUP', or a signal number like '1',\nor the exit status of a process terminated by a signal.\nPID is an integer; if negative it identifies a process group.\n"))
-        .concat(builtinWarning("kill"))
-        .concat(ancillaryInfo("kill"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [-s SIGNAL | -SIGNAL] PID...\n   or: @ -l [SIGNAL]...\n   or: @ -t [SIGNAL]...\nSend a signal to processes, or list signals.\n\n  -s, --signal=SIGNAL, -SIGNAL\n                             the signal to send (TERM)\n  -l, --list                 translate between signal names and numbers\n  -t, --table                print a table of signals\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 macos {
@@ -281,7 +266,7 @@ fn padLeft(text: String, width: Int) -> String {
     let mut out = ""
     let mut i = text.length
     while (i < width) {
-        out = out.concat(" ")
+        out = out + " "
         i = i + 1
     }
     return out.concat(text)
@@ -291,7 +276,7 @@ fn padRight(text: String, width: Int) -> String {
     let mut out = text
     let mut i = out.length
     while (i < width) {
-        out = out.concat(" ")
+        out = out + " "
         i = i + 1
     }
     return out
@@ -484,7 +469,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("kill", "Paul Eggert")
+                return emitVersion("kill")
             }
             if (matched == 0 or matched == 2) {
                 if (hasEq) {

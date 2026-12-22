@@ -449,12 +449,7 @@ fn evalPosix(inout st: TestState, nargs: Int) -> Bool {
 }
 
 fn testUsage() -> Int {
-    let message = translate("Usage: test EXPRESSION\n  or:  test\n  or:  [ EXPRESSION ]\n  or:  [ ]\n  or:  [ OPTION\n")
-        .concat(translate("Exit with the status determined by EXPRESSION.\n\n"))
-        .concat(translate("      --help        display this help and exit\n"))
-        .concat(translate("      --version     output version information and exit\n"))
-        .concat(ancillaryInfo("test"))
-    return writeMessage(message, 2)
+    return showHelp("Usage: test EXPRESSION\n   or: test\n   or: [ EXPRESSION ]\n   or: [ ]\nEvaluate EXPRESSION and report it through the exit status.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n\n( E )  ! E  E1 -a E2  E1 -o E2\n-n S  -z S  S1 = S2  S1 != S2\nN1 -eq -ne -gt -ge -lt -le N2\nF1 -ef F2  F1 -nt F2  F1 -ot F2\n-b -c -d -e -f -g -G -h -k -L -N -O -p -r -s -S -u -w -x FILE, -t FD\n", 2)
 }
 
 public fn runTest(isBracket: Bool) -> Int {
@@ -467,7 +462,7 @@ public fn runTest(isBracket: Bool) -> Int {
                 return testUsage()
             }
             if (process.args[1] == "--version") {
-                return emitVersionWithStatus("[", "Kevin Braunsdorf, Matthew Bradburn", 2)
+                return emitVersionWithStatus("[", 2)
             }
         }
         if (argc < 2 or process.args[argc - 1] != "]") {

@@ -5,7 +5,7 @@ fn main() -> Int {
         let mut output = ""
         let mut index = line.length - 1
         while (index >= 0) {
-            output = output.concat(line.charAt(index).toString())
+            output = output + line.charAt(index).toString()
             index = index - 1
         }
         println(output)

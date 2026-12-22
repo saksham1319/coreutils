@@ -1,6 +1,8 @@
 // Shared RFC 4648 Base64/Base32 codec for base64 and base32. Apache-2.0.
 import core.cli
 import core.i18n
+import core.base64_encode
+import std.fs
 import std.core.vec
 import std.mem
 import std.process
@@ -8,7 +10,6 @@ import std.string
 
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
-private extern fn prismio_base64_encode_fast(inFd: Int, outFd: Int, wrapCol: I64) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn parseWrap(text: String) -> I64? {
@@ -158,118 +159,16 @@ fn encodeBase64Chunk(src: Buffer, clen: Int, wrapCol: I64, lut: Buffer, inout ou
 }
 
 fn encodeBase64Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
-    let frc = prismio_base64_encode_fast(fd, 1, wrapCol)
-    if (frc == 0) { return true }
-    if (frc == -1) {
-        emitErrnoError(quotefArg(path), currentErrno())
+    // A column past any line this could write means no wrapping at all.
+    let wrap = if (wrapCol <= (0 as I64) or wrapCol > (1000000000 as I64)) { 0 } else { wrapCol as Int }
+    let outcome = encodeBase64Stream(File { descriptor: fd }, File.stdout(), wrap)
+    if (outcome == 0) { return true }
+    if (outcome == 1) {
+        emitErrnoError(quotefArg(path), File.lastError())
         return false
     }
     reportWriteError(1)
     return false
-}
-
-fn encodeBase64FdSlow(fd: Int, path: String, wrapCol: I64) -> Bool {
-    let lut = b64AlphabetTable()
-    let input = Buffer.new(262144)
-    let mut carry = Buffer.withCapacity(262144 + 8)
-    let mut out = Buffer.new(262144)
-    let mut ws = WrapState { col: 0 as I64, outLen: 0 }
-    let mut eof = false
-
-    loop {
-        let mut useInput = false
-        let mut clen = 0
-        if (eof == false) {
-            setErrno(0)
-            let n = read(fd, input.address, 262144)
-            if (n < (0 as I64)) {
-                if (currentErrno() == 4) { continue }
-                emitErrnoError(quotefArg(path), currentErrno())
-                return false
-            }
-            if (n == (0 as I64)) {
-                eof = true
-                clen = carry.length
-            } else if (carry.length == 0) {
-                useInput = true
-                clen = n as Int
-            } else {
-                carry.append(input.slice(0, n as Int))
-                clen = carry.length
-            }
-        } else {
-            clen = carry.length
-        }
-
-        let pos = if (useInput) {
-            encodeBase64Chunk(input, clen, wrapCol, lut, out, ws)
-        } else {
-            encodeBase64Chunk(carry, clen, wrapCol, lut, out, ws)
-        }
-        if (pos < 0) { return false }
-
-        if (eof) {
-            if (ws.outLen >= 262120) {
-                if (writeStdoutBytes(out, ws.outLen) == false) {
-                    reportWriteError(1)
-                    return false
-                }
-                ws.outLen = 0
-            }
-            let rem = clen - pos
-            if (rem == 1 or rem == 2) {
-                let b0 = (if (useInput) { input.readU8(pos) } else { carry.readU8(pos) }) as Int
-                let mut c0 = lut.readU8(b0 >> 2)
-                let mut c1 = lut.readU8((b0 & 3) << 4)
-                let mut c2 = 61 as U8
-                let c3 = 61 as U8
-                if (rem == 2) {
-                    let b1 = (if (useInput) { input.readU8(pos + 1) } else { carry.readU8(pos + 1) }) as Int
-                    c1 = lut.readU8(((b0 & 3) << 4) | (b1 >> 4))
-                    c2 = lut.readU8((b1 & 15) << 2)
-                }
-                let mut k = 0
-                while (k < 4) {
-                    let ch = if (k == 0) { c0 } else if (k == 1) { c1 } else if (k == 2) { c2 } else { c3 }
-                    out.writeU8(ws.outLen, ch)
-                    ws.outLen = ws.outLen + 1
-                    if (wrapCol > (0 as I64)) {
-                        ws.col = ws.col + (1 as I64)
-                        if (ws.col == wrapCol) {
-                            out.writeU8(ws.outLen, 10 as U8)
-                            ws.outLen = ws.outLen + 1
-                            ws.col = 0 as I64
-                        }
-                    }
-                    k = k + 1
-                }
-            }
-            if (wrapCol > (0 as I64) and ws.col > (0 as I64)) {
-                out.writeU8(ws.outLen, 10 as U8)
-                ws.outLen = ws.outLen + 1
-            }
-            break
-        }
-
-        if (pos < clen) {
-            let left = clen - pos
-            if (useInput) {
-                carry.append(input.slice(pos, left))
-            } else {
-                let tail = carry.slice(pos, left)
-                carry.clear()
-                carry.append(tail)
-            }
-        } else if (carry.length > 0) {
-            carry.clear()
-        }
-    }
-
-    if (ws.outLen > 0 and writeStdoutBytes(out, ws.outLen) == false) {
-        reportWriteError(1)
-        return false
-    }
-    return true
 }
 
 fn encodeBase32Fd(fd: Int, path: String, wrapCol: I64) -> Bool {
@@ -637,21 +536,9 @@ fn decodeBase32Fd(fd: Int, path: String, ignoreGarbage: Bool) -> Bool {
 }
 
 fn baseUsage(baseType: Int, name: String) -> Int {
-    let baseLabel = "Base".concat(baseType.toString())
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), programName())
-        .concat(baseLabel, translate(" encode or decode FILE, or standard input, to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -d, --decode\n         decode data\n"))
-        .concat(translate("  -i, --ignore-garbage\n         when decoding, ignore non-alphabet characters\n"))
-        .concat(translate("  -w, --wrap=COLS\n         wrap encoded lines after COLS character (default 76).\n         Use 0 to disable line wrapping\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat("\n")
-        .concat(formatOne(translate("The data are encoded as described for the %s alphabet in RFC 4648.\n"), name))
-        .concat(formatOne(translate("When decoding, the input may contain newlines in addition to the bytes of\nthe formal %s alphabet.  Use --ignore-garbage to attempt to recover\nfrom any other non-alphabet bytes in the encoded stream.\n"), name))
-        .concat(ancillaryInfo(name))
-    return writeMessage(message, 1)
+    if (name == "basenc") { return showHelp("Usage: @ [OPTION]... [FILE]\nEncode or decode FILE in a chosen base.\n\n      --base64               RFC 4648 base64\n      --base64url            base64 with the URL-safe alphabet\n      --base32               RFC 4648 base32\n      --base32hex            base32 with the extended hex alphabet\n      --base16               hexadecimal\n      --base2msbf            bits, most significant first\n      --base2lsbf            bits, least significant first\n      --z85                  Z85; input length must suit 4-byte groups\n  -d, --decode               turn encoded text back into bytes\n  -i, --ignore-garbage       when decoding, skip bytes outside the alphabet\n  -w, --wrap=COLS            break output after COLS characters (76); 0 never breaks\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1) }
+    if (baseType == 32) { return showHelp("Usage: @ [OPTION]... [FILE]\nEncode or decode FILE, or standard input, in base32.\n\n  -d, --decode               turn encoded text back into bytes\n  -i, --ignore-garbage       when decoding, skip bytes outside the alphabet\n  -w, --wrap=COLS            break output after COLS characters (76); 0 never breaks\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1) }
+    return showHelp("Usage: @ [OPTION]... [FILE]\nEncode or decode FILE, or standard input, in base64.\n\n  -d, --decode               turn encoded text back into bytes\n  -i, --ignore-garbage       when decoding, skip bytes outside the alphabet\n  -w, --wrap=COLS            break output after COLS characters (76); 0 never breaks\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1)
 }
 
 public fn runBaseCodec(baseType: Int, name: String) -> Int {
@@ -705,7 +592,7 @@ public fn runBaseCodec(baseType: Int, name: String) -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion(name, "Simon Josefsson")
+                return emitVersion(name)
             }
             if (matched == 0) {
                 if (hasEq) {

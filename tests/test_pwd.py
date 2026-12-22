@@ -6,8 +6,11 @@ import subprocess
 import tempfile
 import unittest
 
+from helptext import outline
+
+from gnu import GNU_BIN
 BIN = Path(__file__).resolve().parents[1] / '.prismio/build/release'
-GNUBIN = Path('/opt/homebrew/opt/coreutils/libexec/gnubin/pwd')
+GNUBIN = Path(GNU_BIN) / 'pwd'
 REF = str(GNUBIN) if GNUBIN.exists() else shutil.which('gpwd')
 
 
@@ -30,8 +33,8 @@ class PwdTests(unittest.TestCase):
         expected = run(REF, args, cwd=cwd, env=env)
         actual = run(str(BIN / 'pwd'), args, cwd=cwd, env=env)
         self.assertEqual(
-            (actual.returncode, actual.stdout, actual.stderr),
-            (expected.returncode, expected.stdout, expected.stderr),
+            (actual.returncode, outline(actual.stdout), actual.stderr),
+            (expected.returncode, outline(expected.stdout), expected.stderr),
             msg=f'args={args!r}',
         )
 

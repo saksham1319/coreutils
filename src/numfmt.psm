@@ -1,4 +1,4 @@
-// GNU coreutils numfmt behavior. Apache-2.0.
+// numfmt, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,22 +12,7 @@ private extern fn strtod(s: Usize, endptr: Usize) -> F64
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [NUMBER]...\n"), prog)
-        .concat(translate("Reformat NUMBER(s), or the numbers from standard input if none are specified.\n\n"))
-        .concat(translate("      --from=UNIT     auto-scale input numbers to UNITs; see UNIT below\n"))
-        .concat(translate("      --to=UNIT       auto-scale output numbers to UNITs; see UNIT below\n"))
-        .concat(translate("      --format=FORMAT use printf style floating-point FORMAT\n"))
-        .concat(translate("      --padding=N     pad the output to N characters\n"))
-        .concat(translate("      --round=METHOD  use METHOD for rounding (up, down, from-zero, towards-zero, nearest)\n"))
-        .concat(translate("      --suffix=SUFFIX add SUFFIX to output numbers\n"))
-        .concat(translate("      --field=FIELDS  replace the numbers in these input fields\n"))
-        .concat(translate("      --header[=N]    print (without converting) the first N header lines\n"))
-        .concat(translate("      --grouping      use locale-defined grouping of digits\n"))
-        .concat(translate("      --help          display this help and exit\n"))
-        .concat(translate("      --version       output version information and exit\n"))
-        .concat(ancillaryInfo("numfmt"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [NUMBER]...\nRewrite numbers between plain and human-readable units.\n\n      --from=UNIT            unit of the input: auto, si, iec, iec-i\n      --to=UNIT              unit of the output\n      --format=FORMAT        printf style floating-point format\n      --padding=N            pad to N columns\n      --round=METHOD         up, down, from-zero, towards-zero or nearest\n      --suffix=SUFFIX        add SUFFIX to each number\n      --field=FIELDS         which input fields to convert\n      --header[=N]           copy the first N lines unchanged\n      --grouping             group digits as the locale does\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn suffixScale(ch: Int, unitBase: F64) -> F64 {
@@ -106,12 +91,12 @@ fn formatValue(val: F64, toMode: Int, suffix: String, padding: Int) -> String {
         }
         s = out.toString().concat(units[u])
     }
-    if (suffix.length > 0) { s = s.concat(suffix) }
+    if (suffix.length > 0) { s = s + suffix }
     if (padding > 0 and s.length < padding) {
         let mut p = padding - s.length
         let mut pad = ""
         while (p > 0) {
-            pad = pad.concat(" ")
+            pad = pad + " "
             p = p - 1
         }
         return pad.concat(s)
@@ -120,7 +105,7 @@ fn formatValue(val: F64, toMode: Int, suffix: String, padding: Int) -> String {
         let mut p = (-padding) - s.length
         let mut out = s
         while (p > 0) {
-            out = out.concat(" ")
+            out = out + " "
             p = p - 1
         }
         return out
@@ -185,7 +170,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 4) { return usage() }
             if (idx == 5) {
-                return emitVersionWithStatus("numfmt", "Assaf Gordon", 1)
+                return emitVersionWithStatus("numfmt", 1)
             }
             if (idx == 10) {
                 i = i + 1
@@ -312,9 +297,9 @@ fn main() -> Int {
                 if let num = v {
                     let mut outLine = ""
                     for pi in 0..<parts.length {
-                        if (pi > 0) { outLine = outLine.concat(" ") }
-                        if (pi == fieldIdx) { outLine = outLine.concat(formatValue(num, toMode, suffix.clone(), padding)) }
-                        else { outLine = outLine.concat(parts[pi].clone()) }
+                        if (pi > 0) { outLine = outLine + " " }
+                        if (pi == fieldIdx) { outLine = outLine + formatValue(num, toMode, suffix.clone(), padding) }
+                        else { outLine = outLine + parts[pi].clone() }
                     }
                     let _ = writeStdout(outLine.concat("\n"))
                 } else {

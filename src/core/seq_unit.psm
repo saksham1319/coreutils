@@ -1,0 +1,86 @@
+// Consecutive integers, one a line: the number is kept as decimal text and
+// counted up in place, so nothing is ever divided after the first.
+// Apache-2.0.
+import std.fs
+import std.mem
+
+// A line of up to sixteen bytes is two word stores whatever its length: both
+// buffers have the room, and a call to copy it would cost more than the line.
+fn seqPut(to: Usize, from: Usize, size: Int) {
+    if (size <= 16) {
+        storeU64(to, loadU64(from))
+        storeU64(to + (8 as Usize), loadU64(from + (8 as Usize)))
+    } else {
+        copy(to, from, size as Usize)
+    }
+}
+
+// The line being counted sits right-aligned in `line`, its newline at byte 31.
+// Adds one to the digit at `at` and carries leftwards; answers the new length.
+fn seqCarry(line: Usize, at: Int, length: Int) -> Int {
+    let mut p = at
+    let mut digits = length
+    loop {
+        if (p < 31 - digits) {
+            storeU8(line + (p as Usize), 49 as U8)
+            return digits + 1
+        }
+        let digit = loadU8(line + (p as Usize))
+        if (digit < (57 as U8)) {
+            storeU8(line + (p as Usize), digit + (1 as U8))
+            return digits
+        }
+        storeU8(line + (p as Usize), 48 as U8)
+        p = p - 1
+    }
+}
+
+// Writes `first` through `last` to `target`. False when a write fails.
+public fn writeUnitSequence(target: File, first: U64, last: U64) -> Bool {
+    if (first > last) { return true }
+    let capacity = 262144
+    let out = Buffer.new(capacity)
+    let base = out.address
+    let number = Buffer.new(64)
+    let line = number.address
+    storeU8(line + (31 as Usize), 10 as U8)
+    let mut length = 0
+    let mut rest = first
+    loop {
+        length = length + 1
+        storeU8(line + ((31 - length) as Usize), ((rest % (10 as U64)) as U8) + (48 as U8))
+        rest = rest / (10 as U64)
+        if (rest == (0 as U64)) { break }
+    }
+    let mut used = 0
+    let mut value = first
+    loop {
+        let size = length + 1
+        let from = line + ((31 - length) as Usize)
+        // Ten lines at once while the last digit runs 0 to 9: only it differs.
+        if (loadU8(line + (30 as Usize)) == (48 as U8) and last - value >= (9 as U64)
+                and used + size * 10 + 32 <= capacity) {
+            let mut to = base + (used as Usize)
+            for k in 0..<10 {
+                seqPut(to, from, size)
+                storeU8(to + ((length - 1) as Usize), (48 + k) as U8)
+                to = to + (size as Usize)
+            }
+            used = used + size * 10
+            if (last - value == (9 as U64)) { break }
+            value = value + (10 as U64)
+            length = seqCarry(line, 29, length)
+            continue
+        }
+        if (used + size > capacity) {
+            if (target.write(out, 0, used) == false) { return false }
+            used = 0
+        }
+        seqPut(base + (used as Usize), from, size)
+        used = used + size
+        if (value == last) { break }
+        value = value + (1 as U64)
+        length = seqCarry(line, 30, length)
+    }
+    return used == 0 or target.write(out, 0, used)
+}

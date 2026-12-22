@@ -235,14 +235,14 @@ public fn relativePath(target: String, base: String) -> String {
     let mut out = ""
     let mut i = common
     while (i < bParts.length) {
-        if (out.length > 0) { out = out.concat("/") }
-        out = out.concat("..")
+        if (out.length > 0) { out = out + "/" }
+        out = out + ".."
         i = i + 1
     }
     i = common
     while (i < tParts.length) {
-        if (out.length > 0) { out = out.concat("/") }
-        out = out.concat(tParts[i])
+        if (out.length > 0) { out = out + "/" }
+        out = out + tParts[i]
         i = i + 1
     }
     if (out.length == 0) { return "." }

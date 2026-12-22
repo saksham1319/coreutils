@@ -1,4 +1,4 @@
-// GNU coreutils date behavior. Apache-2.0.
+// date, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -16,21 +16,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn clock_getres(clkId: Int, res: Usize) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPTION]... [+FORMAT]\n  or:  %s [-u|--utc|--universal] [MMDDhhmm[[CC]YY][.ss]]\n"), prog, prog)
-        .concat(translate("Display date and time in the given FORMAT.\n\n"))
-        .concat(translate("  -d, --date=STRING          display time described by STRING, not 'now'\n"))
-        .concat(translate("  -f, --file=DATEFILE        like --date; once for each line of DATEFILE\n"))
-        .concat(translate("  -I[FMT], --iso-8601[=FMT]  output date/time in ISO 8601 format\n"))
-        .concat(translate("      --resolution           output the available resolution of timestamps\n"))
-        .concat(translate("  -R, --rfc-email            output date and time in RFC 5322 format\n"))
-        .concat(translate("      --rfc-3339=FMT         output date/time in RFC 3339 format\n"))
-        .concat(translate("  -r, --reference=FILE       display the last modification time of FILE\n"))
-        .concat(translate("  -u, --utc, --universal     print or set Coordinated Universal Time (UTC)\n"))
-        .concat(translate("      --help                 display this help and exit\n"))
-        .concat(translate("      --version              output version information and exit\n"))
-        .concat(ancillaryInfo("date"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [+FORMAT]\n   or: @ [-u] [MMDDhhmm[[CC]YY][.ss]]\nPrint the date and time in FORMAT, or set the system clock.\n\n  -d, --date=STRING          show the time STRING describes\n  -f, --file=DATEFILE        like -d for each line of DATEFILE\n  -I[FMT], --iso-8601[=FMT]  ISO 8601 output\n      --resolution           print the clock resolution\n  -R, --rfc-email            RFC 5322 output\n      --rfc-3339=FMT         RFC 3339 output\n  -r, --reference=FILE       show when FILE was last modified\n  -u, --utc, --universal     work in UTC\n      --help                 show this help and exit\n      --version              show the version and exit\n\nFORMAT uses the strftime conversions.\n", 1)
 }
 
 fn isoFormat(spec: String) -> String {
@@ -193,7 +179,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 12) { return usage() }
             if (idx == 13) {
-                return emitVersionWithStatus("date", "David MacKenzie", 1)
+                return emitVersionWithStatus("date", 1)
             }
             if (idx == 4) {
                 showResolution = true
@@ -384,10 +370,10 @@ fn main() -> Int {
         let mut pad = 9 - nsStr.length
         let mut out = rSec.toString().concat(".")
         while (pad > 0) {
-            out = out.concat("0")
+            out = out + "0"
             pad = pad - 1
         }
-        out = out.concat(nsStr, "\n")
+        out = out + (nsStr + "\n")
         return writeMessage(out, 1)
     }
 

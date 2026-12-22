@@ -1,6 +1,8 @@
-// GNU coreutils seq behavior. Apache-2.0.
+// seq, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
+import core.seq_unit
+import std.fs
 import std.core.vec
 import std.mem
 import std.process
@@ -8,26 +10,10 @@ import std.string
 
 private extern fn strtod(text: Usize, endptr: Usize) -> F64
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
-private extern fn prismio_seq_fast_unit(outFd: Int, first: U64, last: U64) -> Int
 private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... LAST\n  or:  %s [OPTION]... FIRST LAST\n  or:  %s [OPTION]... FIRST INCREMENT LAST\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Print numbers from FIRST to LAST, in steps of INCREMENT.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -f, --format=FORMAT\n         use printf style floating-point FORMAT\n"))
-        .concat(translate("  -s, --separator=STRING\n         use STRING to separate numbers (default: \\n)\n"))
-        .concat(translate("  -w, --equal-width\n         equalize width by padding with leading zeroes\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nIf FIRST or INCREMENT is omitted, it defaults to 1.  That is, an\nomitted INCREMENT defaults to 1 even when LAST is smaller than FIRST.\nThe sequence of numbers ends when the sum of the current number and\nINCREMENT would become greater than LAST.\nFIRST, INCREMENT, and LAST are interpreted as floating point values.\nINCREMENT is usually positive if FIRST is smaller than LAST, and\nINCREMENT is usually negative if FIRST is greater than LAST.\nINCREMENT must not be 0; none of FIRST, INCREMENT and LAST may be NaN.\n"))
-        .concat(translate("FORMAT must be suitable for printing one argument of type 'double';\nit defaults to %.PRECf if FIRST, INCREMENT, and LAST are all fixed point\ndecimal numbers with maximum precision PREC, and to %g otherwise.\n"))
-        .concat(ancillaryInfo("seq"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... LAST\n   or: @ [OPTION]... FIRST LAST\n   or: @ [OPTION]... FIRST INCREMENT LAST\nPrint the numbers from FIRST to LAST in steps of INCREMENT.\n\n  -f, --format=FORMAT        printf style floating-point format\n  -s, --separator=STRING     text between numbers (newline)\n  -w, --equal-width          pad with zeros to one width\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isFiniteF64(x: F64) -> Bool {
@@ -232,6 +218,69 @@ fn isAllDigitsSeq(text: String) -> Bool {
     return true
 }
 
+// Nineteen digits or fewer, so it fits a U64 exactly -- a Float would round past 2^53.
+fn exactDigits(text: String) -> U64? {
+    if (text.length > 19 or isAllDigitsSeq(text.clone()) == false) { return none }
+    let mut value: U64 = 0 as U64
+    for i in 0..<text.length {
+        value = value * (10 as U64) + ((text.byteAt(i) - 48) as U64)
+    }
+    return value
+}
+
+fn withoutLeadingZeros(text: String) -> String {
+    let mut at = 0
+    while (at + 1 < text.length and text.byteAt(at) == 48) { at = at + 1 }
+    return text.substring(at, text.length - at)
+}
+
+// Counts from `first` to `last` by `step` on the digits themselves, so the numbers have no
+// largest size. The number is right-aligned in `number`; `length` grows as it carries.
+fn writeDigitSequence(first: String, step: Int, last: String, separator: String, inout out: Buffer) -> Bool {
+    let low = withoutLeadingZeros(first)
+    let high = withoutLeadingZeros(last)
+    let mut room = high.length
+    if (low.length > room) { room = low.length }
+    room = room + 4
+    let mut number = Buffer.new(room)
+    for i in 0..<room { number.writeU8(i, 48 as U8) }
+    let mut length = low.length
+    for i in 0..<length { number.writeU8(room - length + i, low.byteAt(i) as U8) }
+    let mut printed = false
+    loop {
+        let mut past = length > high.length
+        if (length == high.length) {
+            let mut i = 0
+            while (i < length and (number.readU8(room - length + i) as Int) == high.byteAt(i)) { i = i + 1 }
+            past = i < length and (number.readU8(room - length + i) as Int) > high.byteAt(i)
+        }
+        if (past) { break }
+        if (printed) { appendStrSeq(out, separator) }
+        for i in (room - length)..<room { out.push(number.readU8(i)) }
+        printed = true
+        if (flushSeqOut(out, false) == false) { return false }
+        let mut carry = step
+        let mut at = room - 1
+        while (carry > 0) {
+            let digit = (number.readU8(at) as Int) - 48 + carry
+            number.writeU8(at, (48 + digit % 10) as U8)
+            carry = digit / 10
+            if (room - at > length) { length = room - at }
+            at = at - 1
+        }
+    }
+    if (printed) { out.push(10 as U8) }
+    return flushSeqOut(out, true)
+}
+
+// The operand as an I64, when it is plain digits and small enough that stepping cannot overflow.
+fn smallInteger(text: String) -> I64? {
+    let plain = withoutLeadingZeros(text)
+    if (plain.length > 18) { return none }
+    if let value = exactDigits(plain) { return value as I64 }
+    return none
+}
+
 fn isNegativeNumArg(arg: String) -> Bool {
     if (arg.length < 2 or arg.byteAt(0) != 45) { return false }
     let c = arg.byteAt(1)
@@ -342,7 +391,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("seq", "Ulrich Drepper")
+                return emitVersion("seq")
             }
             if (matched == 0) {
                 if (hasEq) {
@@ -476,15 +525,42 @@ fn main() -> Int {
 
     let mut out = Buffer.withCapacity(65536)
 
+    // Counting by one, one integer a line: exact, and counted up as text.
+    if (hasFormat == false and equalWidth == false and sepStr == "\n" and stepOp.raw == "1") {
+        if let from = exactDigits(firstOp.raw.clone()) {
+            if let to = exactDigits(lastOp.raw.clone()) {
+                if (writeUnitSequence(File.stdout(), from, to) == false) {
+                    reportWriteError(1)
+                    return 1
+                }
+                return 0
+            }
+        }
+    }
+
+    // Integers too long for an I64, counted exactly, as GNU does for steps up to 200.
+    if (hasFormat == false and equalWidth == false and sepStr.length == 1
+            and isAllDigitsSeq(firstOp.raw.clone()) and isAllDigitsSeq(stepOp.raw.clone())
+            and isAllDigitsSeq(lastOp.raw.clone())
+            and (withoutLeadingZeros(firstOp.raw).length > 18 or withoutLeadingZeros(lastOp.raw).length > 18)) {
+        if let stride = smallInteger(stepOp.raw) {
+            if (stride >= (1 as I64) and stride <= (200 as I64)) {
+                if (writeDigitSequence(firstOp.raw, stride as Int, lastOp.raw, sepStr, out) == false) { return 1 }
+                return 0
+            }
+        }
+    }
+
     // Fast path for non-negative integer sequences without -f and with default separator.
     let fastOk = hasFormat == false and firstOp.precision == 0 and stepOp.precision == 0 and lastOp.precision == 0
         and isFiniteF64(firstOp.value) and isFiniteF64(stepOp.value) and isFiniteF64(lastOp.value)
         and isAllDigitsSeq(firstOp.raw.clone()) and isAllDigitsSeq(stepOp.raw.clone()) and isAllDigitsSeq(lastOp.raw.clone())
+        and smallInteger(firstOp.raw) != none and smallInteger(stepOp.raw) != none and smallInteger(lastOp.raw) != none
 
     if (fastOk) {
-        let mut fv = firstOp.value as I64
-        let sv = stepOp.value as I64
-        let lv = lastOp.value as I64
+        let mut fv = smallInteger(firstOp.raw) ?? (0 as I64)
+        let sv = smallInteger(stepOp.raw) ?? (0 as I64)
+        let lv = smallInteger(lastOp.raw) ?? (0 as I64)
         let mut maxW = firstOp.width
         if (lastOp.width > maxW) { maxW = lastOp.width }
         if (sv > (0 as I64) and fv <= lv) {
@@ -492,14 +568,6 @@ fn main() -> Int {
             let mut printed = false
             let nlSep = sepStr == "\n"
             let padW = if (equalWidth) { maxW } else { 0 }
-            // Fast path: unpadded integer sequence with step 1 and newline separator via native C99 emitter.
-            if (padW == 0 and nlSep and sv == (1 as I64)) {
-                if (prismio_seq_fast_unit(1, fv as U64, lv as U64) != 0) {
-                    reportWriteError(1)
-                    return 1
-                }
-                return 0
-            }
             // Fast path: unpadded integer sequence with newline separator using 2-digit table.
             if (padW == 0 and nlSep) {
                 let mut pairs = Buffer.new(200)

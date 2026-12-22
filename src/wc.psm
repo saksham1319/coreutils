@@ -39,7 +39,6 @@ struct WcCounts {
 }
 
 private extern fn wcwidth(value: U32) -> Int
-private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
 private extern fn strerror(error: Int) -> Ptr
 
 let WC_IO_BUFSIZE = 262144
@@ -340,51 +339,35 @@ fn paddedCount(value: I64, width: Int) -> String {
     let digits = value.toString()
     let mut out = ""
     let mut padding = width - digits.length
-    while (padding > 0) { out = out.concat(" ") padding = padding - 1 }
+    while (padding > 0) { out = out + " " padding = padding - 1 }
     return out.concat(digits)
 }
 
 fn countLine(counts: WcCounts, width: Int, lines: Bool, words: Bool,
              chars: Bool, bytes: Bool, maxWidth: Bool) -> String {
     let mut out = ""
-    if (lines) { out = out.concat(paddedCount(counts.lines, width)) }
+    if (lines) { out = out + paddedCount(counts.lines, width) }
     if (words) {
-        if (out != "") { out = out.concat(" ") }
-        out = out.concat(paddedCount(counts.words, width))
+        if (out != "") { out = out + " " }
+        out = out + paddedCount(counts.words, width)
     }
     if (chars) {
-        if (out != "") { out = out.concat(" ") }
-        out = out.concat(paddedCount(counts.chars, width))
+        if (out != "") { out = out + " " }
+        out = out + paddedCount(counts.chars, width)
     }
     if (bytes) {
-        if (out != "") { out = out.concat(" ") }
-        out = out.concat(paddedCount(counts.bytes, width))
+        if (out != "") { out = out + " " }
+        out = out + paddedCount(counts.bytes, width)
     }
     if (maxWidth) {
-        if (out != "") { out = out.concat(" ") }
-        out = out.concat(paddedCount(counts.maxWidth, width))
+        if (out != "") { out = out + " " }
+        out = out + paddedCount(counts.maxWidth, width)
     }
     return out
 }
 
 fn wcUsage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPTION]... [FILE]...\n  or:  %s [OPTION]... --files0-from=F\n"), prog, prog)
-        .concat(translate("Print newline, word, and byte counts for each FILE, and a total line if\nmore than one FILE is specified.  A word is a nonempty sequence of non white\nspace delimited by white space characters or by start or end of input.\n\n"))
-        .concat(translate("With no FILE, or when FILE is -, read standard input.\n\n"))
-        .concat(translate("The options below may be used to select which counts are printed, always in\nthe following order: newline, word, character, byte, maximum line length.\n"))
-        .concat(translate("  -c, --bytes\n         print the byte counts\n"))
-        .concat(translate("  -m, --chars\n         print the character counts\n"))
-        .concat(translate("  -l, --lines\n         print the newline counts\n"))
-        .concat(translate("      --debug\n         indicate what line count acceleration is used\n"))
-        .concat(translate("      --files0-from=F\n         read input from the files specified by\n         NUL-terminated names in file F;\n         If F is -, read names from standard input\n"))
-        .concat(translate("  -L, --max-line-length\n         print the maximum display width\n"))
-        .concat(translate("  -w, --words\n         print the word counts\n"))
-        .concat(translate("      --total=WHEN\n         when to print a line with total counts;\n         WHEN can be: auto, always, only, never\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("wc"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\n   or: @ [OPTION]... --files0-from=F\nCount lines, words and bytes.\n\n  -l, --lines                newlines\n  -w, --words                words\n  -c, --bytes                bytes\n  -m, --chars                characters\n  -L, --max-line-length      width of the longest line\n      --files0-from=F        read NUL-terminated file names from F\n      --total=WHEN           auto, always, only or never\n      --debug                report which counting code is used\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn readFiles0From(source: String) -> Vec<String>? {
@@ -512,7 +495,7 @@ fn main() -> Int {
                 else if (matched == 5) { maxWidth = true }
                 else if (matched == 6) { words = true }
                 else if (matched == 8) { return wcUsage() }
-                else if (matched == 9) { return emitVersion("wc", "Paul Rubin and David MacKenzie") }
+                else if (matched == 9) { return emitVersion("wc") }
             }
         } else {
             let mut j = 1
@@ -614,18 +597,18 @@ fn main() -> Int {
     let mut output = ""
     for entry in entries {
         if (totalMode == 2) { continue }
-        output = output.concat(countLine(entry.counts, width, lines, words, chars, bytes, maxWidth))
-        if (entry.named) { output = output.concat(" ", entry.path) }
-        output = output.concat("\n")
+        output = output + countLine(entry.counts, width, lines, words, chars, bytes, maxWidth)
+        if (entry.named) { output = output + (" " + entry.path) }
+        output = output + "\n"
     }
     if (totalMode == 1 or totalMode == 2 or (totalMode == 0 and files.length > 1)) {
         if (totalMode == 2) {
-            output = output.concat(countLine(total, 1, lines, words, chars, bytes, maxWidth), "\n")
+            output = output + (countLine(total, 1, lines, words, chars, bytes, maxWidth) + "\n")
         } else {
-            output = output.concat(countLine(total, width, lines, words, chars, bytes, maxWidth), " total\n")
+            output = output + (countLine(total, width, lines, words, chars, bytes, maxWidth) + " total\n")
         }
     }
-    if (proc_write(1, output, output.length) != output.length) {
+    if (File.stdout().writeText(output) == false) {
         perror("wc: write error")
         return 1
     }

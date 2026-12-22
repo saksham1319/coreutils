@@ -1,4 +1,4 @@
-// GNU coreutils dd behavior. Apache-2.0.
+// dd, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -26,24 +26,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPERAND]...\n  or:  %s OPTION\n"), prog, prog)
-        .concat(translate("Copy a file, converting and formatting according to the operands.\n\n"))
-        .concat(translate("  bs=BYTES        read and write up to BYTES bytes at a time (default: 512)\n"))
-        .concat(translate("  cbs=BYTES       convert BYTES bytes at a time\n"))
-        .concat(translate("  conv=CONVS      convert the file as per the comma separated symbol list\n"))
-        .concat(translate("  count=N         copy only N input blocks\n"))
-        .concat(translate("  ibs=BYTES       read up to BYTES bytes at a time (default: 512)\n"))
-        .concat(translate("  if=FILE         read from FILE instead of stdin\n"))
-        .concat(translate("  obs=BYTES       write BYTES bytes at a time (default: 512)\n"))
-        .concat(translate("  of=FILE         write to FILE instead of stdout\n"))
-        .concat(translate("  seek=N          skip N obs-sized output blocks\n"))
-        .concat(translate("  skip=N          skip N ibs-sized input blocks\n"))
-        .concat(translate("  status=LEVEL    'none' suppresses everything, 'noxfer' suppresses transfer stats\n"))
-        .concat(translate("      --help      display this help and exit\n"))
-        .concat(translate("      --version   output version information and exit\n"))
-        .concat(ancillaryInfo("dd"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPERAND]...\n   or: @ OPTION\nCopy blocks of data, converting them on the way.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n\nOperands:\n  if=FILE   read from FILE          of=FILE   write to FILE\n  bs=N      block size both ways    ibs=N     input block size\n  obs=N     output block size       cbs=N     conversion block size\n  count=N   copy N input blocks     skip=N    skip N input blocks\n  seek=N    skip N output blocks    conv=LIST conversions\n  iflag=LIST, oflag=LIST            status=none|noxfer|progress\n", 1)
 }
 
 fn parseDdNum(raw: String) -> I64? {
@@ -101,7 +84,7 @@ fn main() -> Int {
         let arg = process.args[i].clone()
         if (arg == "--help") { return usage() }
         if (arg == "--version") {
-            return emitVersionWithStatus("dd", "Paul Rubin, David MacKenzie, Stuart Kemp", 1)
+            return emitVersionWithStatus("dd", 1)
         }
         let eq = arg.indexOf("=")
         if (eq < 0) {

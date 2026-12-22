@@ -1,4 +1,4 @@
-// GNU coreutils nice behavior. Apache-2.0.
+// nice, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -15,16 +15,7 @@ private extern fn strdup(text: String borrow) -> Ptr
 private extern fn free(ptr: Ptr)
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION] [COMMAND [ARG]...]\n"), programName())
-        .concat(translate("Run COMMAND with an adjusted niceness, which affects process scheduling.\nWith no COMMAND, print the current niceness.  Niceness values range from\n-20 (most favorable to the process) to 19 (least favorable to the process).\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -n, --adjustment=N\n         add integer N to the niceness (default 10)\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(builtinWarning("nice"))
-        .concat(translate("\nExit status:\n  125  if the nice command itself fails\n  126  if COMMAND is found but cannot be invoked\n  127  if COMMAND cannot be found\n  -    the exit status of COMMAND otherwise\n"))
-        .concat(ancillaryInfo("nice"))
-    return writeMessage(message, 125)
+    return showHelp("Usage: @ [OPTION] [COMMAND [ARG]...]\nRun COMMAND at an adjusted priority, or print the current niceness.\n\n  -n, --adjustment=N         add N to the niceness (10)\n      --help                 show this help and exit\n      --version              show the version and exit\n", 125)
 }
 
 fn isDigitByte(ch: Int) -> Bool {
@@ -127,7 +118,7 @@ fn main() -> Int {
                     return 125
                 }
                 if (matched == 1) { return usage() }
-                if (matched == 2) { return emitVersionWithStatus("nice", "David MacKenzie", 125) }
+                if (matched == 2) { return emitVersionWithStatus("nice", 125) }
             }
             let flag = arg.substring(1, 1)
             if (flag == "n") {

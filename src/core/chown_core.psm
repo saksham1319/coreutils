@@ -235,29 +235,8 @@ fn applyOwner(path: String, isRootLevel: Bool, opts: ChownOpts) -> Bool {
 }
 
 fn chownUsage(isChgrp: Bool) -> Int {
-    let prog = programName()
-    let name = if (isChgrp) { "chgrp" } else { "chown" }
-    let target = if (isChgrp) { "GROUP" } else { "[OWNER][:[GROUP]]" }
-    let message = formatTwo(translate("Usage: %s [OPTION]... %s FILE...\n"), prog, target)
-        .concat(formatOne(translate("  or:  %s [OPTION]... --reference=RFILE FILE...\n"), prog))
-        .concat(translate("Change the owner and/or group of each FILE.\n"))
-        .concat(translate("  -c, --changes          like verbose but report only when a change is made\n"))
-        .concat(translate("  -f, --silent, --quiet  suppress most error messages\n"))
-        .concat(translate("  -v, --verbose          output a diagnostic for every file processed\n"))
-        .concat(translate("      --dereference      affect the referent of each symbolic link (default)\n"))
-        .concat(translate("  -h, --no-dereference   affect symbolic links instead of any referenced file\n"))
-        .concat(translate("      --from=CURRENT_OWNER:CURRENT_GROUP  change only if current owner/group match\n"))
-        .concat(translate("      --no-preserve-root do not treat '/' specially (the default)\n"))
-        .concat(translate("      --preserve-root    fail to operate recursively on '/'\n"))
-        .concat(translate("      --reference=RFILE  use RFILE's owner and/or group\n"))
-        .concat(translate("  -R, --recursive        operate on files and directories recursively\n"))
-        .concat(translate("  -H                     traverse command-line symlink to directory\n"))
-        .concat(translate("  -L                     traverse every symbolic link to a directory\n"))
-        .concat(translate("  -P                     do not traverse any symbolic links (default)\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo(name))
-    return writeMessage(message, 1)
+    if (isChgrp) { return showHelp("Usage: @ [OPTION]... GROUP FILE...\n   or: @ [OPTION]... --reference=RFILE FILE...\nChange the group of each FILE.\n\n  -c, --changes              report only the files that changed\n  -f, --silent, --quiet      leave out most error messages\n  -v, --verbose              report every file processed\n      --dereference          change what a symbolic link points to (default)\n  -h, --no-dereference       change the link itself\n      --no-preserve-root     allow recursion on \"/\" (default)\n      --preserve-root        refuse to recurse on \"/\"\n      --reference=RFILE      copy the setting from RFILE\n  -R, --recursive            descend into directories\n  -H                         follow a command-line link to a directory\n  -L                         follow every link to a directory\n  -P                         follow no links (default)\n      --from=OWNER:GROUP     change only files that currently match\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1) }
+    return showHelp("Usage: @ [OPTION]... [OWNER][:[GROUP]] FILE...\n   or: @ [OPTION]... --reference=RFILE FILE...\nChange the owner, the group, or both, of each FILE.\n\n  -c, --changes              report only the files that changed\n  -f, --silent, --quiet      leave out most error messages\n  -v, --verbose              report every file processed\n      --dereference          change what a symbolic link points to (default)\n  -h, --no-dereference       change the link itself\n      --no-preserve-root     allow recursion on \"/\" (default)\n      --preserve-root        refuse to recurse on \"/\"\n      --reference=RFILE      copy the setting from RFILE\n  -R, --recursive            descend into directories\n  -H                         follow a command-line link to a directory\n  -L                         follow every link to a directory\n  -P                         follow no links (default)\n      --from=OWNER:GROUP     change only files that currently match\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 public fn runChownOrChgrp(isChgrp: Bool) -> Int {
@@ -328,7 +307,7 @@ public fn runChownOrChgrp(isChgrp: Bool) -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion(name, "David MacKenzie and Jim Meyering")
+                return emitVersion(name)
             }
             if (matched == 3 or matched == 9) {
                 let mut sval = ""

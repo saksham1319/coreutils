@@ -1,4 +1,4 @@
-// GNU coreutils expand behavior. Apache-2.0.
+// expand, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.expand_common
 import core.i18n
@@ -8,17 +8,7 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Convert tabs in each FILE to spaces, writing to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -i, --initial\n         do not convert tabs after non blanks\n"))
-        .concat(translate("  -t, --tabs=N\n         have tabs N characters apart, not 8\n"))
-        .concat(emitTabListInfo())
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("expand"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nReplace tabs with spaces.\n\n  -i, --initial              only tabs before the first non-blank\n  -t, --tabs=N               tab stops every N columns (8)\n  -t, --tabs=LIST            tab stops at these columns\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct ExpandState {
@@ -197,7 +187,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("expand", "David MacKenzie")
+                return emitVersion("expand")
             }
             if (matched == 1) {
                 if (hasEq) {

@@ -1,4 +1,4 @@
-// GNU coreutils tac behavior. Apache-2.0.
+// tac, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -28,18 +28,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Write each FILE to standard output, last line first.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -b, --before             attach the separator before instead of after\n"))
-        .concat(translate("  -r, --regex              interpret the separator as a regular expression\n"))
-        .concat(translate("  -s, --separator=STRING   use STRING as the separator instead of newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nNon-seekable input is buffered to $TMPDIR, defaulting to /tmp.\n"))
-        .concat(ancillaryInfo("tac"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nWrite each FILE with its last record first.\n\n  -b, --before               the separator begins a record\n  -r, --regex                the separator is a regular expression\n  -s, --separator=STRING     separator instead of newline\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn appendRange(inout out: Buffer, data: Buffer, start: Int, end: Int) -> Bool {
@@ -349,7 +338,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("tac", "Jay Lepreau and David MacKenzie")
+                return emitVersion("tac")
             }
             if (matched == 0) {
                 if (hasEq) {

@@ -1,4 +1,4 @@
-// GNU coreutils cksum behavior. Apache-2.0.
+// cksum, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.digest
 import core.i18n
@@ -116,18 +116,7 @@ fn computePosixCrc32(fd: Int, path: String) -> CrcResult {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Print or verify checksums.\nBy default use the 32 bit CRC algorithm.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("  -a, --algorithm=TYPE  select digest type (crc, md5, sha1, sha224, sha256, sha384, sha512)\n"))
-        .concat(translate("      --raw             emit a raw binary digest, not hexadecimal\n"))
-        .concat(translate("      --tag             create a BSD-style checksum (the default with -a)\n"))
-        .concat(translate("      --untagged        create a reversed style checksum, without digest type\n"))
-        .concat(translate("  -z, --zero            end each output line with NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("cksum"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nPrint or check checksums; CRC unless another algorithm is chosen.\n\n  -a, --algorithm=TYPE       sysv, bsd, crc, md5, sha1, sha224, sha256, sha384, sha512 and others\n      --raw                  write the digest as raw bytes\n      --tag                  BSD style output (default)\n      --untagged             digest then file name\n  -z, --zero                 end records with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseAlgo(name: String) -> Int {
@@ -219,7 +208,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("cksum", "Q. Frank Xia")
+                return emitVersion("cksum")
             }
             if (matched == 0) {
                 let mut sval = ""
@@ -324,9 +313,9 @@ fn main() -> Int {
             } else {
                 let mut line = (res.crc as U64).toString().concat(" ", res.len.toString())
                 if (isStdin == false or (files.length > 1 and hasAlgo == false)) {
-                    if (isStdin == false) { line = line.concat(" ", path.clone()) }
+                    if (isStdin == false) { line = line + (" " + path.clone()) }
                 }
-                if (zero == false) { line = line.concat("\n") }
+                if (zero == false) { line = line + "\n" }
                 if (writeStdout(line) == false) {
                     reportWriteError(1)
                     if (isStdin == false) { close(fd) }
@@ -359,7 +348,7 @@ fn main() -> Int {
                     } else {
                         line = encoded.concat("  ", path.clone())
                     }
-                    if (zero == false) { line = line.concat("\n") }
+                    if (zero == false) { line = line + "\n" }
                     if (writeStdout(line) == false) {
                         reportWriteError(1)
                         if (isStdin == false) { close(fd) }

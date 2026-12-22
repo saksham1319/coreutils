@@ -15,21 +15,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(
-        translate("Usage: %s CONTEXT COMMAND [args]\n  or:  %s [ -c ] [-u USER] [-r ROLE] [-t TYPE] [-l RANGE] COMMAND [args]\n"),
-        prog, prog
-    )
-        .concat(translate("Run a program in a different SELinux security context.\n\n"))
-        .concat(translate("  -c, --compute      compute process transition context before modifying\n"))
-        .concat(translate("  -t, --type=TYPE    type (for same role as parent)\n"))
-        .concat(translate("  -u, --user=USER    user identity\n"))
-        .concat(translate("  -r, --role=ROLE    role\n"))
-        .concat(translate("  -l, --range=RANGE  levelrange\n"))
-        .concat(translate("      --help         display this help and exit\n"))
-        .concat(translate("      --version      output version information and exit\n"))
-        .concat(ancillaryInfo("runcon"))
-    return writeMessage(message, 125)
+    return showHelp("Usage: @ CONTEXT COMMAND [args]\n   or: @ [ -c ] [-u USER] [-r ROLE] [-t TYPE] [-l RANGE] COMMAND [args]\nRun COMMAND in an SELinux security context.\n\n  -c, --compute              compute the transition context first\n  -u, --user=USER            set the user\n  -r, --role=ROLE            set the role\n  -t, --type=TYPE            set the type\n  -l, --range=RANGE          set the level range\n      --help                 show this help and exit\n      --version              show the version and exit\n", 125)
 }
 
 fn makeCStr(s: String) -> Buffer {
@@ -63,7 +49,7 @@ fn main() -> Int {
             }
             if (idx == -2) { return 125 }
             if (idx == 5) { return usage() }
-            if (idx == 6) { return emitVersionWithStatus("runcon", "Russell Coker", 125) }
+            if (idx == 6) { return emitVersionWithStatus("runcon", 125) }
             if (idx >= 1 and idx <= 4 and !hasEq) {
                 if (i + 1 >= argc) {
                     emitOptionRequiresArgLong(name)

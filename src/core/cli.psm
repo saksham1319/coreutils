@@ -1,5 +1,6 @@
 // Shared CLI, output, diagnostic, and quoting helpers for GNU coreutils ports.
 // Apache-2.0.
+import std.fs
 import core.i18n
 import std.core.vec
 import std.io
@@ -7,7 +8,6 @@ import std.mem
 import std.process
 import std.string
 
-private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
 private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn strerror(error: Int) -> Ptr
 private extern fn isatty(fd: Int) -> Int
@@ -51,7 +51,7 @@ public fn posixlyCorrect() -> Bool {
 
 public fn writeStdout(text: String) -> Bool {
     if (text.length == 0) { return true }
-    return proc_write(1, text, text.length) == text.length
+    return File.stdout().writeText(text)
 }
 
 public fn writeStdoutBytes(data: Buffer, length: Int) -> Bool {
@@ -120,7 +120,7 @@ public fn emitAmbiguousOption(prefix: String, possibilities: Vec<String>) {
     let mut line = formatTwo(translate("%s: option '--%s' is ambiguous; possibilities:"), programName(), prefix)
     let mut i = 0
     while (i < possibilities.length) {
-        line = line.concat(" '--", possibilities[i], "'")
+        line = line + (" '--" + possibilities[i] + "'")
         i = i + 1
     }
     eprintln(line)
@@ -180,33 +180,17 @@ public fn optionValuePart(arg: String) -> String {
     return arg.substring(eq + 1, arg.length - eq - 1)
 }
 
-public fn builtinWarning(program: String) -> String {
-    return formatOne(
-        translate("\nYour shell may have its own version of %s, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n"),
-        program
-    )
+// A tool's help, with `@` standing for the name it was run by.
+public fn showHelp(text: String, failureStatus: Int) -> Int {
+    return writeMessage(text.replace("@", programName()), failureStatus)
 }
 
-public fn ancillaryInfo(program: String) -> String {
-    return "\n"
-        .concat(formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
-        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
-        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
-        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", program))
-        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), program, translate(" invocation")))
+public fn emitVersionWithStatus(program: String, failureStatus: Int) -> Int {
+    return writeMessage(program.concat(" (Prismio coreutils) 0.1.0\nApache License 2.0. No warranty.\n"), failureStatus)
 }
 
-public fn emitVersionWithStatus(program: String, authors: String, failureStatus: Int) -> Int {
-    let text = program.concat(" (Prismio coreutils) 0.1.0\n")
-        .concat(formatOne(translate("License Apache-2.0: Apache License 2.0 <%s>.\n"), "https://www.apache.org/licenses/LICENSE-2.0"))
-        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
-        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
-        .concat(formatOne(translate("Written by %s.\n"), authors))
-    return writeMessage(text, failureStatus)
-}
-
-public fn emitVersion(program: String, authors: String) -> Int {
-    return emitVersionWithStatus(program, authors, 1)
+public fn emitVersion(program: String) -> Int {
+    return emitVersionWithStatus(program, 1)
 }
 
 fn isUtf8Locale() -> Bool {
@@ -232,13 +216,13 @@ public fn quoteArg(text: String) -> String {
     while (i < text.length) {
         let ch = text.byteAt(i)
         if (ch == 39) {
-            out = out.concat("'\\''")
+            out = out + "'\\''"
         } else if (ch >= 0 and ch < 32) {
-            out = out.concat("\\x", hexByte(ch))
+            out = out + ("\\x" + hexByte(ch))
         } else if (ch == 127) {
-            out = out.concat("\\x7f")
+            out = out + "\\x7f"
         } else {
-            out = out.concat(text.substring(i, 1))
+            out = out + text.substring(i, 1)
         }
         i = i + 1
     }
@@ -302,43 +286,43 @@ public fn shellEscape(text: String) -> String {
         let b = text.byteAt(i)
         if (isPrintableAscii(b)) {
             if (inDollar) {
-                out = out.concat("'")
+                out = out + "'"
                 inDollar = false
             }
             if (b == 39) {
                 if (inSingle) {
-                    out = out.concat("'")
+                    out = out + "'"
                     inSingle = false
                 }
-                out = out.concat("\\'")
+                out = out + "\\'"
             } else {
                 if (inSingle == false) {
-                    out = out.concat("'")
+                    out = out + "'"
                     inSingle = true
                 }
-                out = out.concat(text.substring(i, 1))
+                out = out + text.substring(i, 1)
             }
         } else {
             if (inSingle) {
-                out = out.concat("'")
+                out = out + "'"
                 inSingle = false
             }
             if (inDollar == false) {
-                out = out.concat("$'")
+                out = out + "$'"
                 inDollar = true
             }
-            if (b == 7) { out = out.concat("\\a") }
-            else if (b == 8) { out = out.concat("\\b") }
-            else if (b == 9) { out = out.concat("\\t") }
-            else if (b == 10) { out = out.concat("\\n") }
-            else if (b == 11) { out = out.concat("\\v") }
-            else if (b == 12) { out = out.concat("\\f") }
-            else if (b == 13) { out = out.concat("\\r") }
-            else { out = out.concat("\\", octalThree(b)) }
+            if (b == 7) { out = out + "\\a" }
+            else if (b == 8) { out = out + "\\b" }
+            else if (b == 9) { out = out + "\\t" }
+            else if (b == 10) { out = out + "\\n" }
+            else if (b == 11) { out = out + "\\v" }
+            else if (b == 12) { out = out + "\\f" }
+            else if (b == 13) { out = out + "\\r" }
+            else { out = out + ("\\" + octalThree(b)) }
         }
         i = i + 1
     }
-    if (inSingle or inDollar) { out = out.concat("'") }
+    if (inSingle or inDollar) { out = out + "'" }
     return out
 }
 

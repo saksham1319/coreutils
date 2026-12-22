@@ -1,8 +1,9 @@
-// GNU coreutils shred behavior. Apache-2.0.
+// shred, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
 import std.core.vec
+import std.fs
 import std.io
 import std.mem
 import std.process
@@ -16,24 +17,11 @@ private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
 private extern fn fsync(fd: Int) -> Int
 private extern fn ftruncate(fd: Int, length: I64) -> Int
 private extern fn chmod(path: String borrow, mode: U32) -> Int
-private extern fn rename(oldpath: String borrow, newpath: String borrow) -> Int
 private extern fn unlink(path: String borrow) -> Int
 private extern fn arc4random_buf(buf: Usize, nbytes: Usize)
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), prog)
-        .concat(translate("Overwrite the specified FILE(s) repeatedly, in order to make it harder\nfor even very expensive hardware probing to recover the data.\n\n"))
-        .concat(translate("  -f, --force    change permissions to allow writing if necessary\n"))
-        .concat(translate("  -n, --iterations=N  overwrite N times instead of the default (3)\n"))
-        .concat(translate("  -u             deallocate and remove file after overwriting\n"))
-        .concat(translate("  -v, --verbose  show progress\n"))
-        .concat(translate("  -x, --exact    do not round file sizes up to the next full block\n"))
-        .concat(translate("  -z, --zero     add a final overwrite with zeros to hide shredding\n"))
-        .concat(translate("      --help     display this help and exit\n"))
-        .concat(translate("      --version  output version information and exit\n"))
-        .concat(ancillaryInfo("shred"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE...\nOverwrite files so their contents are hard to recover.\n\n  -f, --force                make files writable if needed\n  -n, --iterations=N         overwrite N times (3)\n  -u                         remove the file afterwards\n  -v, --verbose              show progress\n  -x, --exact                do not round the size up\n  -z, --zero                 finish with zeros\n      --help                 show this help and exit\n      --version              show the version and exit\n\nJournalling and copy-on-write file systems can keep old copies anyway.\n", 1)
 }
 
 fn overwritePass(fd: Int, size: I64, zeroPass: Bool, randFd: Int) -> Bool {
@@ -85,11 +73,11 @@ fn wipeNameAndUnlink(path: String, removeMode: Int, verbose: Bool) -> Bool {
             let mut name = ""
             let mut k = 0
             while (k < len) {
-                name = name.concat("0")
+                name = name + "0"
                 k = k + 1
             }
             let nextPath = dir.concat(name)
-            if (rename(cur.clone(), nextPath.clone()) == 0) {
+            if (rename(cur.clone(), nextPath.clone())) {
                 if (verbose) {
                     eprintln(formatTwo("%s: renamed to %s", cur, nextPath))
                 }
@@ -207,7 +195,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 5) { return usage() }
             if (idx == 6) {
-                return emitVersionWithStatus("shred", "Colin Plumb", 1)
+                return emitVersionWithStatus("shred", 1)
             }
             if (idx == 0) { force = true }
             else if (idx == 2) { verbose = true }

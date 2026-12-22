@@ -1,4 +1,4 @@
-// GNU coreutils tsort behavior. Apache-2.0.
+// tsort, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,13 +12,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION] [FILE]\n"), programName())
-        .concat(translate("Write totally ordered list consistent with the partial ordering in FILE.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("tsort"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION] [FILE]\nOrder the items so that each pair in FILE comes out in order.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn findOrAddNode(name: String, inout names: Vec<String>, inout indeg: Vec<Int>, inout adj: Vec<Vec<Int>>, inout printed: Vec<Bool>) -> Int {
@@ -77,7 +71,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 0) { return usage() }
-            if (matched == 1) { return emitVersion("tsort", "Mark Kettenis") }
+            if (matched == 1) { return emitVersion("tsort") }
         }
         emitInvalidOption(arg.substring(1, 1))
         return 1

@@ -344,22 +344,22 @@ public fn formatOctal4(value: Int) -> String {
 // Formats the 9 permission characters matching GNU strmode(mode) + 1.
 public fn formatPerm9(mode: Int) -> String {
     let mut s = ""
-    if ((mode & 256) != 0) { s = s.concat("r") } else { s = s.concat("-") }
-    if ((mode & 128) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 256) != 0) { s = s + "r" } else { s = s + "-" }
+    if ((mode & 128) != 0) { s = s + "w" } else { s = s + "-" }
     if ((mode & 2048) != 0) {
-        if ((mode & 64) != 0) { s = s.concat("s") } else { s = s.concat("S") }
-    } else if ((mode & 64) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+        if ((mode & 64) != 0) { s = s + "s" } else { s = s + "S" }
+    } else if ((mode & 64) != 0) { s = s + "x" } else { s = s + "-" }
 
-    if ((mode & 32) != 0) { s = s.concat("r") } else { s = s.concat("-") }
-    if ((mode & 16) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 32) != 0) { s = s + "r" } else { s = s + "-" }
+    if ((mode & 16) != 0) { s = s + "w" } else { s = s + "-" }
     if ((mode & 1024) != 0) {
-        if ((mode & 8) != 0) { s = s.concat("s") } else { s = s.concat("S") }
-    } else if ((mode & 8) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+        if ((mode & 8) != 0) { s = s + "s" } else { s = s + "S" }
+    } else if ((mode & 8) != 0) { s = s + "x" } else { s = s + "-" }
 
-    if ((mode & 4) != 0) { s = s.concat("r") } else { s = s.concat("-") }
-    if ((mode & 2) != 0) { s = s.concat("w") } else { s = s.concat("-") }
+    if ((mode & 4) != 0) { s = s + "r" } else { s = s + "-" }
+    if ((mode & 2) != 0) { s = s + "w" } else { s = s + "-" }
     if ((mode & 512) != 0) {
-        if ((mode & 1) != 0) { s = s.concat("t") } else { s = s.concat("T") }
-    } else if ((mode & 1) != 0) { s = s.concat("x") } else { s = s.concat("-") }
+        if ((mode & 1) != 0) { s = s + "t" } else { s = s + "T" }
+    } else if ((mode & 1) != 0) { s = s + "x" } else { s = s + "-" }
     return s
 }

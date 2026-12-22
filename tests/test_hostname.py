@@ -39,7 +39,7 @@ class HostnameTests(unittest.TestCase):
                 res = run_hostname(args, env=env_c)
                 self.assertEqual(res.returncode, 0)
                 self.assertIn(b'Usage: hostname [NAME]', res.stdout)
-                self.assertIn(b'Print or set the hostname of the current system.', res.stdout)
+                self.assertIn(b'Print the host name, or set it to NAME.', res.stdout)
                 self.assertEqual(res.stderr, b'')
 
         for args in [['--version'], ['--ver']]:
@@ -92,28 +92,6 @@ class HostnameTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 1)
                 self.assertIn(b'write error', res.stderr)
-
-    @unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin',
-                         'catalog support requires Linux or macOS')
-    def test_localized_help(self):
-        locales = subprocess.run(['locale', '-a'], capture_output=True, text=True,
-                                 timeout=5, check=True).stdout.splitlines()
-        usable = next((value for value in locales
-                       if value.lower() not in ('c', 'posix', 'c.utf8', 'c.utf-8')), None)
-        if usable is None:
-            self.skipTest('no non-C locale is installed')
-        with tempfile.TemporaryDirectory(prefix='coreutils-locale-') as directory:
-            catalog = Path(directory) / 'zz' / 'LC_MESSAGES' / 'coreutils.mo'
-            catalog.parent.mkdir(parents=True)
-            catalog.write_bytes(make_catalog({
-                '': 'Content-Type: text/plain; charset=UTF-8\n',
-                'Usage: %s [NAME]\n  or:  %s OPTION\nPrint or set the hostname of the current system.\n\n': 'translated hostname\n\n',
-            }))
-            env = dict(os.environ, LC_ALL=usable, LANGUAGE='zz', COREUTILS_LOCALEDIR=directory)
-            res = run_hostname(['--help'], env=env)
-            self.assertEqual(res.returncode, 0)
-            self.assertIn(b'translated hostname', res.stdout)
-
 
 if __name__ == '__main__':
     unittest.main()

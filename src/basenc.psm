@@ -1,4 +1,4 @@
-// GNU coreutils basenc behavior. Apache-2.0.
+// basenc, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,24 +12,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]\n"), prog)
-        .concat(translate("basenc encode or decode FILE, or standard input, to standard output.\n\n"))
-        .concat(translate("      --base64          same as 'base64' program (RFC4648 section 4)\n"))
-        .concat(translate("      --base64url       file- and url-safe base64 (RFC4648 section 5)\n"))
-        .concat(translate("      --base32          same as 'base32' program (RFC4648 section 6)\n"))
-        .concat(translate("      --base32hex       extended hex alphabet base32 (RFC4648 section 7)\n"))
-        .concat(translate("      --base16          hex encoding (RFC4648 section 8)\n"))
-        .concat(translate("      --base2msbf       bit string with most significant bit (msb) first\n"))
-        .concat(translate("      --base2lsbf       bit string with least significant bit (lsb) first\n"))
-        .concat(translate("      --z85             ascii85-like encoding (ZeroMQ spec:32/Z85);\n                          when encoding, input length must be a multiple of 4;\n                          when decoding, input length must be a multiple of 5\n"))
-        .concat(translate("  -d, --decode          decode data\n"))
-        .concat(translate("  -i, --ignore-garbage  when decoding, ignore non-alphabet characters\n"))
-        .concat(translate("  -w, --wrap=COLS       wrap encoded lines after COLS character (default 76).\n                          Use 0 to disable line wrapping\n"))
-        .concat(translate("      --help            display this help and exit\n"))
-        .concat(translate("      --version         output version information and exit\n"))
-        .concat(ancillaryInfo("basenc"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]\nEncode or decode FILE in a chosen base.\n\n      --base64               RFC 4648 base64\n      --base64url            base64 with the URL-safe alphabet\n      --base32               RFC 4648 base32\n      --base32hex            base32 with the extended hex alphabet\n      --base16               hexadecimal\n      --base2msbf            bits, most significant first\n      --base2lsbf            bits, least significant first\n      --z85                  Z85; input length must suit 4-byte groups\n  -d, --decode               turn encoded text back into bytes\n  -i, --ignore-garbage       when decoding, skip bytes outside the alphabet\n  -w, --wrap=COLS            break output after COLS characters (76); 0 never breaks\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn pushWrapped(inout out: Buffer, ch: U8, wrap: Int, inout col: WrapCol) {
@@ -439,7 +422,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 10) { return usage() }
             if (idx == 11) {
-                return emitVersionWithStatus("basenc", "Simon Josefsson, Assaf Gordon", 1)
+                return emitVersionWithStatus("basenc", 1)
             }
             if (idx >= 0 and idx <= 6) { mode = idx + 1 }
             else if (idx == 12) { mode = 8 }

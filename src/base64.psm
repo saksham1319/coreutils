@@ -1,4 +1,4 @@
-// GNU coreutils base64 behavior. Apache-2.0.
+// base64, compatible with GNU coreutils. Apache-2.0.
 import core.base_codec
 
 fn main() -> Int {

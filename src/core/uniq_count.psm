@@ -1,0 +1,132 @@
+// `uniq -c` with nothing else asked: lines compared byte for byte.
+//
+// A repeat is recognised without looking for its end: the previous line, its
+// delimiter included, is compared with what comes next, and only a mismatch pays
+// for the search.
+// Apache-2.0.
+import std.fs
+import std.mem
+
+private extern fn memchr(address: Usize, byte: Int, count: Usize) -> Usize
+
+struct CountOutput {
+    bytes: Buffer,
+    used: Int,
+    target: File
+}
+
+fn countFlush(inout out: CountOutput) -> Bool {
+    if (out.used > 0 and out.target.write(out.bytes, 0, out.used) == false) { return false }
+    out.used = 0
+    return true
+}
+
+// The count right-aligned in seven columns, a space, and the line.
+fn countEmit(inout out: CountOutput, count: U64, line: Usize, length: Int) -> Bool {
+    if (out.used + 32 + length > out.bytes.length) {
+        if (countFlush(out) == false) { return false }
+        if (32 + length > out.bytes.length) { out.bytes = Buffer.new(length * 2 + 32) }
+    }
+    let mut digits = 1
+    let mut rest = count / (10 as U64)
+    while (rest > (0 as U64)) {
+        digits = digits + 1
+        rest = rest / (10 as U64)
+    }
+    let base = out.bytes.address + (out.used as Usize)
+    let width = if (digits < 7) { 7 } else { digits }
+    for i in 0..<(width - digits) { storeU8(base + (i as Usize), 32 as U8) }
+    let mut value = count
+    for i in 0..<digits {
+        storeU8(base + ((width - 1 - i) as Usize), ((value % (10 as U64)) as U8) + (48 as U8))
+        value = value / (10 as U64)
+    }
+    storeU8(base + (width as Usize), 32 as U8)
+    copy(base + ((width + 1) as Usize), line, length as Usize)
+    out.used = out.used + width + 1 + length
+    return true
+}
+
+fn sameLine(a: Usize, b: Usize, length: Int) -> Bool {
+    if (length >= 8) {
+        let tail = (length - 8) as Usize
+        if (loadU64(a) != loadU64(b) or loadU64(a + tail) != loadU64(b + tail)) { return false }
+        if (length <= 16) { return true }
+        return compare(a + (8 as Usize), b + (8 as Usize), (length - 16) as Usize) == 0
+    }
+    for i in 0..<length {
+        if (loadU8(a + (i as Usize)) != loadU8(b + (i as Usize))) { return false }
+    }
+    return true
+}
+
+// 0 done, 1 a read failed, 2 a write failed.
+public fn countUniqueLines(source: File, target: File, delimiter: U8) -> Int {
+    let capacity = 262144
+    // Unconsumed input sits at the front of `input`; a line longer than it grows it.
+    let mut input = Buffer.new(capacity)
+    let mut held = 0
+    let mut previous = Buffer.new(65536)
+    let mut previousLength = 0
+    let mut count: U64 = 0 as U64
+    let mut out = CountOutput { bytes: Buffer.new(capacity), used: 0, target: target }
+    loop {
+        if (input.length - held < capacity / 4) {
+            let mut larger = Buffer.new(input.length * 2)
+            copy(larger.address, input.address, held as Usize)
+            input = larger
+        }
+        let mut got = 0
+        if let count_ = source.read(input, held, input.length - held) { got = count_ }
+        else { return 1 }
+        let ended = got == 0
+        let mut end = held + got
+        if (ended) {
+            if (held == 0) { break }
+            // The last line had no delimiter; it is given one.
+            input.writeU8(end, delimiter)
+            end = end + 1
+        }
+        let base = input.address
+        let mut pos = 0
+        // The previous line: in `previous`, or still where it was read.
+        let mut reference = previous.address
+        let mut inInput = false
+        while (pos < end) {
+            if (count > (0 as U64) and pos + previousLength <= end
+                    and sameLine(base + (pos as Usize), reference, previousLength)) {
+                count = count + (1 as U64)
+                pos = pos + previousLength
+                continue
+            }
+            let line = base + (pos as Usize)
+            let hit = memchr(line, delimiter as Int, (end - pos) as Usize)
+            if (hit == (0 as Usize)) { break }
+            let length = ((hit - line) as Int) + 1
+            if (count > (0 as U64)) {
+                if (countEmit(out, count, reference, previousLength) == false) { return 2 }
+            }
+            count = 1 as U64
+            reference = line
+            inInput = true
+            previousLength = length
+            pos = pos + length
+        }
+        // The buffer is about to be overwritten.
+        if (inInput) {
+            if (previousLength > previous.length) { previous = Buffer.new(previousLength * 2) }
+            copy(previous.address, reference, previousLength as Usize)
+        }
+        held = end - pos
+        if (held > 0) {
+            let tail = input.slice(pos, held)
+            copy(input.address, tail.address, held as Usize)
+        }
+        if (ended) { break }
+    }
+    if (count > (0 as U64)) {
+        if (countEmit(out, count, previous.address, previousLength) == false) { return 2 }
+    }
+    if (countFlush(out) == false) { return 2 }
+    return 0
+}

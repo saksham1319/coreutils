@@ -1,4 +1,4 @@
-// GNU coreutils du behavior. Apache-2.0.
+// du, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.fsutil
 import core.i18n
@@ -12,26 +12,7 @@ private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> 
 private extern fn fnmatch(pattern: String borrow, str: String borrow, flags: Int) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), prog)
-        .concat(translate("Summarize device usage of the set of FILEs, recursively for directories.\n\n"))
-        .concat(translate("  -a, --all             write counts for all files, not just directories\n"))
-        .concat(translate("      --apparent-size   print apparent sizes rather than device usage\n"))
-        .concat(translate("  -b, --bytes           equivalent to '--apparent-size --block-size=1'\n"))
-        .concat(translate("  -c, --total           produce a grand total\n"))
-        .concat(translate("  -d, --max-depth=N     print the total for a directory only if it is N or\n                          fewer levels below the command line argument\n"))
-        .concat(translate("  -h, --human-readable  print sizes in human readable format (e.g., 1K 234M 2G)\n"))
-        .concat(translate("  -k                    like --block-size=1K\n"))
-        .concat(translate("  -L, --dereference     dereference all symbolic links\n"))
-        .concat(translate("  -m                    like --block-size=1M\n"))
-        .concat(translate("  -s, --summarize       display only a total for each argument\n"))
-        .concat(translate("  -S, --separate-dirs   for directories do not include size of subdirectories\n"))
-        .concat(translate("  -x, --one-file-system skip directories on different file systems\n"))
-        .concat(translate("  -0, --null            end each output line with NUL, not newline\n"))
-        .concat(translate("      --help            display this help and exit\n"))
-        .concat(translate("      --version         output version information and exit\n"))
-        .concat(ancillaryInfo("du"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nReport the disk space used by each FILE, descending into directories.\n\n  -a, --all                  list files as well as directories\n      --apparent-size        count file lengths, not blocks\n  -b, --bytes                apparent size in bytes\n  -c, --total                add a grand total\n  -d, --max-depth=N          list entries at most N levels down\n  -h, --human-readable       sizes such as 1K or 234M\n  -k                         1024-byte blocks\n  -m                         1048576-byte blocks\n  -L, --dereference          follow symbolic links\n  -s, --summarize            one total per argument\n  -S, --separate-dirs        leave subdirectories out of a directory's size\n  -x, --one-file-system      stay on one file system\n  -0, --null                 end each line with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 struct DuCfg {
@@ -249,7 +230,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 11) { return usage() }
             if (idx == 12) {
-                return emitVersionWithStatus("du", "Torbjorn Granlund, David MacKenzie, Paul Eggert, Jim Meyering", 1)
+                return emitVersionWithStatus("du", 1)
             }
             if (idx == 0) { cfg.showAll = true }
             else if (idx == 1) { cfg.apparentSize = true }

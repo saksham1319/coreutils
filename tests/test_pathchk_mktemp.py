@@ -7,11 +7,14 @@ import subprocess
 import tempfile
 import unittest
 
+from helptext import outline
+
+from gnu import GNU_BIN
 BIN = Path(__file__).resolve().parents[1] / '.prismio/build/release'
 
 
 def find_gnu(name):
-    gnubin = Path('/opt/homebrew/opt/coreutils/libexec/gnubin') / name
+    gnubin = Path(GNU_BIN) / name
     if gnubin.exists():
         return str(gnubin)
     return shutil.which('g' + name)
@@ -25,8 +28,8 @@ class PathchkMktempTests(unittest.TestCase):
         expected = subprocess.run([name, *args], executable=ref, capture_output=True, env=env, timeout=5)
         actual = subprocess.run([name, *args], executable=str(BIN / name), capture_output=True, env=env, timeout=5)
         self.assertEqual(
-            (actual.returncode, actual.stdout, actual.stderr),
-            (expected.returncode, expected.stdout, expected.stderr),
+            (actual.returncode, outline(actual.stdout), actual.stderr),
+            (expected.returncode, outline(expected.stdout), expected.stderr),
             msg=f'{name} args={args!r}',
         )
 

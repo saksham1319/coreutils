@@ -1,4 +1,4 @@
-// GNU coreutils id behavior. Apache-2.0.
+// id, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import core.identity
@@ -14,21 +14,7 @@ private extern fn getgid() -> U32
 private extern fn getegid() -> U32
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [USER]...\n"), programName())
-        .concat(translate("Print user and group information for each specified USER,\nor (when USER omitted) for the current process.\n\n"))
-        .concat(translate("  -a\n         ignore, for compatibility with other versions\n"))
-        .concat(translate("  -Z, --context\n         print only the security context of the process\n"))
-        .concat(translate("  -g, --group\n         print only the effective group ID\n"))
-        .concat(translate("  -G, --groups\n         print all group IDs\n"))
-        .concat(translate("  -n, --name\n         print a name instead of a number, for -u, -g, -G\n"))
-        .concat(translate("  -r, --real\n         print the real ID instead of the effective ID, with -u, -g, -G\n"))
-        .concat(translate("  -u, --user\n         print only the effective user ID\n"))
-        .concat(translate("  -z, --zero\n         delimit entries with NUL characters, not whitespace;\n         not permitted in default format\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nWithout any OPTION, print some useful set of identified information.\n"))
-        .concat(ancillaryInfo("id"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [USER]...\nPrint user and group identities.\n\n  -a                         accepted and ignored\n  -Z, --context              print the security context\n  -g, --group                the effective group id\n  -G, --groups               every group id\n  -u, --user                 the effective user id\n  -n, --name                 with -ugG, names instead of numbers\n  -r, --real                 with -ugG, real ids instead of effective\n  -z, --zero                 separate entries with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseNumericUid(text: String) -> U32? {
@@ -212,7 +198,7 @@ fn main() -> Int {
             else if (matched == 5) { justUser = true }
             else if (matched == 6) { optZero = true }
             else if (matched == 7) { return usage() }
-            else if (matched == 8) { return emitVersion("id", "Arnold Robbins and David MacKenzie") }
+            else if (matched == 8) { return emitVersion("id") }
             i = i + 1
             continue
         }

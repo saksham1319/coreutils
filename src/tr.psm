@@ -1,4 +1,4 @@
-// GNU coreutils tr behavior. Apache-2.0.
+// tr, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -24,18 +24,7 @@ private extern fn tolower(c: Int) -> Int
 private extern fn toupper(c: Int) -> Int
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... STRING1 [STRING2]\n"), programName())
-        .concat(translate("Translate, squeeze, and/or delete characters from standard input,\nwriting to standard output.  STRING1 and STRING2 specify arrays of\ncharacters ARRAY1 and ARRAY2 that control the action.\n"))
-        .concat(translate("  -c, -C, --complement    use the complement of ARRAY1\n"))
-        .concat(translate("  -d, --delete            delete characters in ARRAY1, do not translate\n"))
-        .concat(translate("  -s, --squeeze-repeats   replace each sequence of a repeated character\n                            that is listed in the last specified ARRAY,\n                            with a single occurrence of that character\n"))
-        .concat(translate("  -t, --truncate-set1     first truncate ARRAY1 to length of ARRAY2\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nARRAYs are specified as strings of characters.  Most represent themselves.\nInterpreted sequences are:\n"))
-        .concat(translate("  \\NNN            character with octal value NNN (1 to 3 octal digits)\n  \\\\              backslash\n  \\a              audible BEL\n  \\b              backspace\n  \\f              form feed\n  \\n              new line\n  \\r              return\n  \\t              horizontal tab\n  \\v              vertical tab\n  CHAR1-CHAR2     all characters from CHAR1 to CHAR2 in ascending order\n  [CHAR*]         in ARRAY2, copies of CHAR until length of ARRAY1\n  [CHAR*REPEAT]   REPEAT copies of CHAR, REPEAT octal if starting with 0\n  [:alnum:]       all letters and digits\n  [:alpha:]       all letters\n  [:blank:]       all horizontal whitespace\n  [:cntrl:]       all control characters\n  [:digit:]       all digits\n  [:graph:]       all printable characters, not including space\n  [:lower:]       all lower case letters\n  [:print:]       all printable characters, including space\n  [:punct:]       all punctuation characters\n  [:space:]       all horizontal or vertical whitespace\n  [:upper:]       all upper case letters\n  [:xdigit:]      all hexadecimal digits\n  [=CHAR=]        all characters which are equivalent to CHAR\n"))
-        .concat(ancillaryInfo("tr"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... STRING1 [STRING2]\nTranslate, squeeze or delete characters from standard input.\n\n  -c, -C, --complement       use the characters not in STRING1\n  -d, --delete               delete the characters in STRING1\n  -s, --squeeze-repeats      reduce runs of a character to one\n  -t, --truncate-set1        shorten STRING1 to the length of STRING2\n      --help                 show this help and exit\n      --version              show the version and exit\n\nSets take escapes (\\\\ \\n \\t \\NNN ...), ranges a-z, repeats [c*n],\nclasses [:alpha:] [:digit:] [:space:] ... and equivalents [=c=].\n", 1)
 }
 
 fn charInClass(clsId: Int, ch: Int) -> Bool {
@@ -439,7 +428,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("tr", "Jim Meyering")
+                return emitVersion("tr")
             }
             if (hasEq) {
                 emitOptionNoArg(longOpts[matched])

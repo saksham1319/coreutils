@@ -1,4 +1,4 @@
-// GNU coreutils ptx behavior. Apache-2.0.
+// ptx, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,17 +12,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [OPTION]... [INPUT]...  (without -G)\n"), prog)
-        .concat(translate("Output a permuted index, including context, of the words in the input files.\n\n"))
-        .concat(translate("  -f, --ignore-case          fold lower case to upper case for sorting\n"))
-        .concat(translate("  -g, --gap-size=NUMBER      gap size in columns between output fields\n"))
-        .concat(translate("  -w, --width=NUMBER         output width in columns, reference excluded\n"))
-        .concat(translate("  -t, --typeset-mode         not implemented\n"))
-        .concat(translate("      --help                 display this help and exit\n"))
-        .concat(translate("      --version              output version information and exit\n"))
-        .concat(ancillaryInfo("ptx"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [INPUT]...\nBuild a permuted index of the words in the input.\n\n  -f, --ignore-case          sort without case\n  -g, --gap-size=NUMBER      columns between fields\n  -w, --width=NUMBER         line width\n  -t, --typeset-mode         use a width of 100\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isWordChar(b: Int) -> Bool {
@@ -157,7 +147,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 3) { return usage() }
             if (idx == 4) {
-                return emitVersionWithStatus("ptx", "F. Pinard", 1)
+                return emitVersionWithStatus("ptx", 1)
             }
             if (idx == 0) { ignoreCase = true }
             else if (idx == 5) { hasRefs = true }

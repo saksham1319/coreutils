@@ -1,4 +1,4 @@
-// GNU coreutils base32 behavior. Apache-2.0.
+// base32, compatible with GNU coreutils. Apache-2.0.
 import core.base_codec
 
 fn main() -> Int {

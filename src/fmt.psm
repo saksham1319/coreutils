@@ -1,4 +1,4 @@
-// GNU coreutils fmt behavior. Apache-2.0.
+// fmt, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,20 +12,7 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, buf: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatOne(translate("Usage: %s [-WIDTH] [OPTION]... [FILE]...\n"), prog)
-        .concat(translate("Reformat each paragraph in the FILE(s), writing to standard output.\nThe option -WIDTH is an abbreviated form of --width=DIGITS.\n\n"))
-        .concat(translate("  -c, --crown-margin        preserve indentation of first two lines\n"))
-        .concat(translate("  -p, --prefix=STRING       reformat only lines beginning with STRING\n"))
-        .concat(translate("  -s, --split-only          split long lines, but do not refill\n"))
-        .concat(translate("  -t, --tagged-paragraph    indentation of first line different from second\n"))
-        .concat(translate("  -u, --uniform-spacing     one space between words, two after sentences\n"))
-        .concat(translate("  -w, --width=WIDTH         maximum line width (default of 75 columns)\n"))
-        .concat(translate("  -g, --goal=WIDTH          goal width (default of 93% of width)\n"))
-        .concat(translate("      --help                display this help and exit\n"))
-        .concat(translate("      --version             output version information and exit\n"))
-        .concat(ancillaryInfo("fmt"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [-WIDTH] [OPTION]... [FILE]...\nRefill paragraphs to an even width.\n\n  -c, --crown-margin         keep the indent of the first two lines\n  -p, --prefix=STRING        refill only lines that begin with STRING\n  -s, --split-only           break long lines but never join short ones\n  -t, --tagged-paragraph     first line indented differently from the rest\n  -u, --uniform-spacing      one space between words, two after sentences\n  -w, --width=WIDTH          longest line (75)\n  -g, --goal=WIDTH           preferred length\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn readAllFd(fd: Int) -> String {
@@ -117,21 +104,21 @@ fn emitWrappedWords(words: Vec<String>, firstIndent: String, otherIndent: String
         let w = words[i].clone()
         let gap = if (wordsOnLine == 0) { 0 } else if (uniform and prevEndSent) { 2 } else { 1 }
         if (wordsOnLine > 0 and curLen + gap + w.length > maxWidth) {
-            out = out.concat(cur, "\n")
+            out = out + (cur + "\n")
             cur = otherIndent.clone()
             curLen = otherIndent.length
             wordsOnLine = 0
-            cur = cur.concat(w)
+            cur = cur + w
             curLen = curLen + w.length
         } else {
             if (gap == 1) {
-                cur = cur.concat(" ")
+                cur = cur + " "
                 curLen = curLen + 1
             } else if (gap == 2) {
-                cur = cur.concat("  ")
+                cur = cur + "  "
                 curLen = curLen + 2
             }
-            cur = cur.concat(w)
+            cur = cur + w
             curLen = curLen + w.length
         }
         wordsOnLine = wordsOnLine + 1
@@ -139,7 +126,7 @@ fn emitWrappedWords(words: Vec<String>, firstIndent: String, otherIndent: String
         i = i + 1
     }
     if (wordsOnLine > 0) {
-        out = out.concat(cur, "\n")
+        out = out + (cur + "\n")
     }
     return out
 }
@@ -164,7 +151,7 @@ fn formatText(data: String, maxWidth: Int, crown: Bool, tagged: Bool, splitOnly:
         let line = lines[i].clone()
         let trimmed = line.trim()
         if (trimmed.length == 0) {
-            out = out.concat("\n")
+            out = out + "\n"
             i = i + 1
             continue
         }
@@ -172,7 +159,7 @@ fn formatText(data: String, maxWidth: Int, crown: Bool, tagged: Bool, splitOnly:
             let lead = countLeadSpaces(line)
             let afterLead = if (lead < line.length) { line.substring(lead, line.length - lead) } else { "" }
             if (!afterLead.startsWith(prefix)) {
-                out = out.concat(line, "\n")
+                out = out + (line + "\n")
                 i = i + 1
                 continue
             }
@@ -186,7 +173,7 @@ fn formatText(data: String, maxWidth: Int, crown: Bool, tagged: Bool, splitOnly:
             } else { trimmed }
             let pInd = if (hasPrefix) { indent.concat(prefix) } else { indent }
             let ws = splitWords(content)
-            out = out.concat(emitWrappedWords(ws, pInd, pInd, maxWidth, uniform))
+            out = out + emitWrappedWords(ws, pInd, pInd, maxWidth, uniform)
             i = i + 1
             continue
         }
@@ -228,7 +215,7 @@ fn formatText(data: String, maxWidth: Int, crown: Bool, tagged: Bool, splitOnly:
         }
         let firstInd = if (hasPrefix) { makeSpaces(firstLead).concat(prefix) } else { makeSpaces(firstLead) }
         let otherInd = if (hasPrefix) { makeSpaces(firstLead).concat(prefix) } else if (crown or tagged) { makeSpaces(secondLead) } else { makeSpaces(firstLead) }
-        out = out.concat(emitWrappedWords(pWords, firstInd, otherInd, maxWidth, uniform))
+        out = out + emitWrappedWords(pWords, firstInd, otherInd, maxWidth, uniform)
     }
     return out
 }
@@ -278,7 +265,7 @@ fn main() -> Int {
             if (idx == -2) { return 1 }
             if (idx == 7) { return usage() }
             if (idx == 8) {
-                return emitVersionWithStatus("fmt", "Ross Paterson", 1)
+                return emitVersionWithStatus("fmt", 1)
             }
             if (idx == 0) {
                 crown = true

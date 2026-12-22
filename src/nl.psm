@@ -1,4 +1,4 @@
-// GNU coreutils nl behavior. Apache-2.0.
+// nl, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -15,29 +15,7 @@ private extern fn regerror(errcode: Int, preg: Usize, errbuf: Usize, errbufSize:
 private extern fn regfree(preg: Usize)
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Write each FILE to standard output, with line numbers added.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -b, --body-numbering=STYLE      use STYLE for numbering body lines\n"))
-        .concat(translate("  -d, --section-delimiter=CC      use CC for logical page delimiters\n"))
-        .concat(translate("  -f, --footer-numbering=STYLE    use STYLE for numbering footer lines\n"))
-        .concat(translate("  -h, --header-numbering=STYLE    use STYLE for numbering header lines\n"))
-        .concat(translate("  -i, --line-increment=NUMBER     line number increment at each line\n"))
-        .concat(translate("  -l, --join-blank-lines=NUMBER   group of NUMBER empty lines counted as one\n"))
-        .concat(translate("  -n, --number-format=FORMAT      insert line numbers according to FORMAT\n"))
-        .concat(translate("  -p, --no-renumber               do not reset line numbers for each section\n"))
-        .concat(translate("  -s, --number-separator=STRING   add STRING after (possible) line number\n"))
-        .concat(translate("  -v, --starting-line-number=NUMBER  first line number for each section\n"))
-        .concat(translate("  -w, --number-width=NUMBER       use NUMBER columns for line numbers\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nDefault options are: -bt -d'\\:' -fn -hn -i1 -l1 -n'rn' -s<TAB> -v1 -w6\n"))
-        .concat(translate("\nCC are two delimiter characters used to construct logical page delimiters;\na missing second character implies ':'.  As a GNU extension one can specify\nmore than two characters, and also specifying the empty string (-d '')\ndisables section matching.\n"))
-        .concat(translate("\nSTYLE is one of:\n\n  a      number all lines\n  t      number only nonempty lines\n  n      number no lines\n  pBRE   number only lines that contain a match for the basic regular\n         expression, BRE\n"))
-        .concat(translate("\nFORMAT is one of:\n\n  ln     left justified, no leading zeros\n  rn     right justified, no leading zeros\n  rz     right justified, leading zeros\n\n"))
-        .concat(ancillaryInfo("nl"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nNumber the lines of each FILE.\n\n  -b, --body-numbering=STYLE\n                             which body lines (t)\n  -h, --header-numbering=STYLE\n                             which header lines (n)\n  -f, --footer-numbering=STYLE\n                             which footer lines (n)\n  -d, --section-delimiter=CC\n                             the characters that mark sections\n  -i, --line-increment=NUMBER\n                             step between numbers\n  -l, --join-blank-lines=NUMBER\n                             count NUMBER empty lines as one\n  -n, --number-format=FORMAT\n                             ln, rn or rz\n  -p, --no-renumber          do not restart at each section\n  -s, --number-separator=STRING\n                             text after the number (TAB)\n  -v, --starting-line-number=NUMBER\n                             first number\n  -w, --number-width=NUMBER  columns for the number (6)\n      --help                 show this help and exit\n      --version              show the version and exit\n\nSTYLE is a (all), t (non-empty), n (none) or pBRE (matching).\n", 1)
 }
 
 fn nlMaxI64() -> I64 { return 9223372036854775807 as I64 }
@@ -279,7 +257,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("nl", "Scott Bartram and David MacKenzie")
+                return emitVersion("nl")
             }
             if (matched == 5) {
                 if (hasEq) {
@@ -435,7 +413,7 @@ fn main() -> Int {
     let mut noLineFmt = ""
     let mut pi = 0
     while (pi < width + sepStr.length) {
-        noLineFmt = noLineFmt.concat(" ")
+        noLineFmt = noLineFmt + " "
         pi = pi + 1
     }
 

@@ -1,4 +1,4 @@
-// GNU coreutils printf behavior. Apache-2.0.
+// printf, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -14,13 +14,7 @@ private extern fn strtod(s: Usize, endptr: Usize) -> F64
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s FORMAT [ARGUMENT]...\n  or:  %s OPTION\n"), prog, prog)
-        .concat(translate("Print ARGUMENT(s) according to FORMAT, or execute according to OPTION:\n\n"))
-        .concat(translate("      --help        display this help and exit\n"))
-        .concat(translate("      --version     output version information and exit\n"))
-        .concat(ancillaryInfo("printf"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ FORMAT [ARGUMENT]...\n   or: @ OPTION\nPrint the ARGUMENTs as FORMAT directs, as in C.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n\nFORMAT takes C conversions plus %b (expand escapes) and %q (quote for a shell),\nand is reused until the arguments run out.\n", 1)
 }
 
 fn isOctDigit(b: Int) -> Bool { return b >= 48 and b <= 55 }
@@ -455,7 +449,7 @@ fn main() -> Int {
     if (argc == 2) {
         if (process.args[1] == "--help") { return usage() }
         if (process.args[1] == "--version") {
-            return emitVersionWithStatus("printf", "David MacKenzie", 1)
+            return emitVersionWithStatus("printf", 1)
         }
     }
     if (argc > 1 and process.args[1] == "--") {

@@ -12,6 +12,8 @@ private extern fn getpwnam(name: String borrow) -> Ptr
 private extern fn getgrgid(gid: U32) -> Ptr
 private extern fn getgrnam(name: String borrow) -> Ptr
 private extern fn getgroups(size: Int, list: Usize) -> Int
+private extern fn getgid() -> U32
+private extern fn getegid() -> U32
 private extern fn getgrouplist(user: String borrow, baseGid: U32, groups: Usize, ngroups: Usize) -> Int
 
 public struct UserInfo {
@@ -79,13 +81,14 @@ public struct UserExtra {
     public found: Bool
     public home: String
     public shell: String
+    public gecos: String
 }
 
 public fn lookupUserExtra(name: String) -> UserExtra {
     setErrno(0)
     let base = addressOf(getpwnam(name))
     if (base == 0) {
-        return UserExtra { found: false, home: "", shell: "" }
+        return UserExtra { found: false, home: "", shell: "", gecos: "" }
     }
     let mut dirOff: Usize = 32 as Usize
     let mut shellOff: Usize = 40 as Usize
@@ -95,6 +98,7 @@ public fn lookupUserExtra(name: String) -> UserExtra {
     }
     return UserExtra {
         found: true,
+        gecos: readCStringAt(loadU64(base + dirOff - (8 as Usize)) as Usize),
         home: readCStringAt(loadU64(base + dirOff) as Usize),
         shell: readCStringAt(loadU64(base + shellOff) as Usize)
     }
@@ -135,10 +139,16 @@ public fn processGroupIds() -> Vec<U32>? {
         setErrno(0)
         let count = getgroups(capacity, buffer.address)
         if (count >= 0) {
-            let mut out: Vec<U32> = []
+            // The real group first, then the effective one, then the rest, as GNU lists them.
+            // Linux's getgroups keeps numeric order and may or may not hold either.
+            let real = getgid()
+            let effective = getegid()
+            let mut out: Vec<U32> = [real]
+            if (effective != real) { out.push(effective) }
             let mut i = 0
             while (i < count) {
-                out.push(buffer.readU32LE(i * 4))
+                let group = buffer.readU32LE(i * 4)
+                if (group != real and group != effective) { out.push(group) }
                 i = i + 1
             }
             return out

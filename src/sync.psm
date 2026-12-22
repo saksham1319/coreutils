@@ -1,4 +1,4 @@
-// GNU coreutils sync behavior. Apache-2.0.
+// sync, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -26,14 +26,7 @@ linux {
 }
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION] [FILE]...\n"), programName())
-        .concat(translate("Synchronize cached writes to persistent storage\n\nIf one or more files are specified, sync only them,\nor their containing file systems.\n\n"))
-        .concat(translate("  -d, --data             sync only file data, no unneeded metadata\n"))
-        .concat(translate("  -f, --file-system      sync the file systems that contain the files\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("sync"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION] [FILE]...\nWrite cached data to disk, for everything or for the FILEs.\n\n  -d, --data                 file data only, not metadata\n  -f, --file-system          the file systems holding the FILEs\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 // mode: 1 = file (fsync), 2 = data (fdatasync), 3 = filesystem (syncfs).
@@ -112,7 +105,7 @@ fn main() -> Int {
             if (matched == 0) { argData = true }
             else if (matched == 1) { argFileSystem = true }
             else if (matched == 2) { return usage() }
-            else if (matched == 3) { return emitVersion("sync", "Jim Meyering and Giuseppe Scrivano") }
+            else if (matched == 3) { return emitVersion("sync") }
             i = i + 1
             continue
         }

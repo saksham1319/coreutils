@@ -9,19 +9,9 @@ import std.process
 import std.string
 
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
-private extern fn prismio_factor_u64_emit(n: U64, exponents: Int) -> Int
-private extern fn prismio_factor_str_emit(s: String borrow, len: Int, exponents: Int) -> Int
-private extern fn prismio_factor_flush() -> Int
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatTwo(translate("Usage: %s [OPTION] [NUMBER]...\n"), prog, prog)
-        .concat(translate("Print the prime factors of each specified integer NUMBER.  If none\nare specified on the command line, read them from standard input.\n\n"))
-        .concat(translate("  -h, --exponents   print repeated factors in form p^e unless e is 1\n"))
-        .concat(translate("      --help        display this help and exit\n"))
-        .concat(translate("      --version     output version information and exit\n"))
-        .concat(ancillaryInfo("factor"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION] [NUMBER]...\nPrint the prime factors of each NUMBER, or of numbers read from standard input.\n\n  -h, --exponents            write repeated factors as p^e\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn parseU64Factor(text: String) -> U64? {
@@ -395,6 +385,16 @@ fn factorOneFast(n: U64, exponents: Bool, inout out: Buffer, inout scratch: Buff
     return true
 }
 
+// Writes what `out` holds and empties it. False after reporting a failed write.
+fn flushOutput(inout out: Buffer) -> Bool {
+    if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {
+        reportWriteError(1)
+        return false
+    }
+    out.clear()
+    return true
+}
+
 fn factorOne(raw: String, exponents: Bool) -> Bool {
     if let n = parseU64Factor(raw.clone()) {
         let mut factors: Vec<U64> = []
@@ -432,20 +432,20 @@ fn factorOne(raw: String, exponents: Bool) -> Bool {
                 while (k + e < factors.length and factors[k + e] == f) {
                     e = e + 1
                 }
-                line = line.concat(" ", f.toString())
+                line = line + (" " + f.toString())
                 if (e > 1) {
-                    line = line.concat("^", e.toString())
+                    line = line + ("^" + e.toString())
                 }
                 k = k + e
             }
         } else {
             let mut k = 0
             while (k < factors.length) {
-                line = line.concat(" ", factors[k].toString())
+                line = line + (" " + factors[k].toString())
                 k = k + 1
             }
         }
-        line = line.concat("\n")
+        line = line + "\n"
         if (writeStdout(line) == false) {
             reportWriteError(1)
             return false
@@ -629,20 +629,20 @@ fn factorBig(n: BigInt, exponents: Bool) -> Bool {
             while (k + e < factors.length and factors[k + e] == f) {
                 e = e + 1
             }
-            line = line.concat(" ", f)
+            line = line + (" " + f)
             if (e > 1) {
-                line = line.concat("^", e.toString())
+                line = line + ("^" + e.toString())
             }
             k = k + e
         }
     } else {
         let mut k = 0
         while (k < factors.length) {
-            line = line.concat(" ", factors[k].clone())
+            line = line + (" " + factors[k].clone())
             k = k + 1
         }
     }
-    line = line.concat("\n")
+    line = line + "\n"
     if (writeStdout(line) == false) {
         reportWriteError(1)
         return false
@@ -690,7 +690,7 @@ fn main() -> Int {
             }
             if (matched == 0) { exponents = true }
             else if (matched == 1) { return usage() }
-            else if (matched == 2) { return emitVersion("factor", "Paul Rubin, Torbjorn Granlund, and Niels Moller") }
+            else if (matched == 2) { return emitVersion("factor") }
             i = i + 1
             continue
         }
@@ -745,28 +745,17 @@ fn main() -> Int {
     }
     if (operands.length > 0) {
         let mut k = 0
-        let expFlag = if (exponents) { 1 } else { 0 }
         while (k < operands.length) {
             let op = operands[k]
-            let frc = prismio_factor_str_emit(op, op.length, expFlag)
-            if (frc < 0) {
-                reportWriteError(1)
-                return 1
-            }
-            if (frc > 0) {
-                if (prismio_factor_flush() != 0) {
-                    reportWriteError(1)
+            if let n = parseU64Factor(op.clone()) {
+                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes, primeInvs, primeMaxQs) == false) {
                     return 1
                 }
-                if (factorOne(op.clone(), exponents) == false) {
-                    ok = false
-                }
+            } else {
+                if (flushOutput(out) == false) { return 1 }
+                if (factorOne(op.clone(), exponents) == false) { ok = false }
             }
             k = k + 1
-        }
-        if (prismio_factor_flush() != 0) {
-            reportWriteError(1)
-            return 1
         }
     } else {
         let chunk = Buffer.new(65536)
@@ -794,24 +783,15 @@ fn main() -> Int {
             }
             let op = data.slice(st, p - st).toString()
             if let n = parseU64Factor(op.clone()) {
-                let expFlag = if (exponents) { 1 } else { 0 }
-                if (prismio_factor_u64_emit(n, expFlag) != 0) {
-                    reportWriteError(1)
+                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes, primeInvs, primeMaxQs) == false) {
                     return 1
                 }
             } else {
-                if (prismio_factor_flush() != 0) {
-                    reportWriteError(1)
-                    return 1
-                }
+                if (flushOutput(out) == false) { return 1 }
                 if (factorOne(op, exponents) == false) {
                     ok = false
                 }
             }
-        }
-        if (prismio_factor_flush() != 0) {
-            reportWriteError(1)
-            return 1
         }
     }
     if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {

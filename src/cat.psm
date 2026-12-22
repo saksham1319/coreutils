@@ -1,3 +1,4 @@
+import core.cli
 import core.i18n
 import std.io
 import std.fs
@@ -23,11 +24,6 @@ macos {
     private extern fn munmap(addr: Usize, len: Usize) -> Int
     private extern fn madvise(addr: Usize, len: Usize, advice: Int) -> Int
     private extern fn __error() -> Ptr<Int>
-    fn currentErrno() -> Int { return __error().load() }
-}
-linux {
-    private extern fn __errno_location() -> Ptr<Int>
-    fn currentErrno() -> Int { return __errno_location().load() }
 }
 
 // GNU cat must not read a regular file that is also its output. Besides
@@ -333,48 +329,19 @@ fn catFormatted(operands: Vec<String>, number: Bool, nonblank: Bool, squeeze: Bo
     return failed
 }
 
-private extern fn proc_write(descriptor: Int, text: String bytes, length: Int) -> Int
-
 fn writeCatMessage(message: String) -> Int {
     let prefix = process.args[0].concat(": ", translate("write error"))
-    if (proc_write(1, message, message.length) == message.length) { return 0 }
+    if (File.stdout().writeText(message)) { return 0 }
     perror(prefix)
     return 1
 }
 
 fn catUsage() -> Int {
-    let name = process.args[0]
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), name)
-        .concat(translate("Concatenate FILE(s) to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("  -A, --show-all           equivalent to -vET\n"))
-        .concat(translate("  -b, --number-nonblank    number nonempty output lines, overrides -n\n"))
-        .concat(translate("  -e                       equivalent to -vE\n"))
-        .concat(translate("  -E, --show-ends          display $ or ^M$ at end of each line\n"))
-        .concat(translate("  -n, --number             number all output lines\n"))
-        .concat(translate("  -s, --squeeze-blank      suppress repeated empty output lines\n"))
-        .concat(translate("  -t                       equivalent to -vT\n"))
-        .concat(translate("  -T, --show-tabs          display TAB characters as ^I\n"))
-        .concat(translate("  -u                       (ignored)\n"))
-        .concat(translate("  -v, --show-nonprinting   use ^ and M- notation, except for LFD and TAB\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(formatTwo(translate("\nExamples:\n  %s f - g  Output f's contents, then standard input, then g's contents.\n  %s        Copy standard input to standard output.\n"), name, name))
-        .concat("\n", formatOne(translate("Report bugs to: <%s>.\n"), "bug-coreutils@gnu.org"))
-        .concat(formatTwo(translate("%s home page: <%s>\n"), "GNU coreutils", "https://www.gnu.org/software/coreutils/"))
-        .concat(formatOne(translate("General help using GNU software: <%s>\n"), "https://www.gnu.org/gethelp/"))
-        .concat(formatTwo(translate("Full documentation <%s%s>\n"), "https://www.gnu.org/software/coreutils/", "cat"))
-        .concat(formatTwo(translate("or available locally via: info '(coreutils) %s%s'\n"), "cat", translate(" invocation")))
-    return writeCatMessage(message)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nCopy each FILE, one after another, to standard output.\n\n  -A, --show-all             same as -vET\n  -b, --number-nonblank      number the lines that have content; wins over -n\n  -e                         same as -vE\n  -E, --show-ends            put $ at the end of each line\n  -n, --number               number every line\n  -s, --squeeze-blank        collapse runs of empty lines into one\n  -t                         same as -vT\n  -T, --show-tabs            show TAB as ^I\n  -u                         accepted and ignored\n  -v, --show-nonprinting     show control and high bytes as ^X and M-X\n      --help                 show this help and exit\n      --version              show the version and exit\n\nWith no FILE, or for \"-\", standard input is read.\n", 1)
 }
 
 fn catVersion() -> Int {
-    let message = "cat (Prismio coreutils) 0.1.0\n"
-        .concat(formatOne(translate("License GPLv3+: GNU GPL version 3 or later <%s>.\n"), "https://gnu.org/licenses/gpl.html"))
-        .concat(translate("This is free software: you are free to change and redistribute it.\n"))
-        .concat(translate("There is NO WARRANTY, to the extent permitted by law.\n\n"))
-        .concat(formatTwo(translate("Written by %s and %s.\n"), "Torbjorn Granlund", "Richard M. Stallman"))
-    return writeCatMessage(message)
+    return emitVersion("cat")
 }
 
 fn catTryHelp() {
@@ -426,7 +393,7 @@ fn main() -> Int {
                 if (candidate.startsWith(key)) {
                     selected = candidate
                     matches = matches + 1
-                    possibilities = possibilities.concat(" '--", candidate, "'")
+                    possibilities = possibilities + (" '--" + candidate + "'")
                 }
             }
             if (matches == 0) {

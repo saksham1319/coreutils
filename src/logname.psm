@@ -1,4 +1,4 @@
-// GNU coreutils logname behavior. Apache-2.0.
+// logname, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,12 +12,7 @@ import std.sys
 private extern fn getlogin() -> Ptr
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]\n"), programName())
-        .concat(translate("Print the user's login name.\n\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("logname"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]\nPrint the name the current user logged in with.\n\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn main() -> Int {
@@ -50,7 +45,7 @@ fn main() -> Int {
                 return 1
             }
             if (matched == 0) { return usage() }
-            if (matched == 1) { return emitVersion("logname", "David MacKenzie") }
+            if (matched == 1) { return emitVersion("logname") }
         }
         if (parseOptions and arg.startsWith("-") and arg.length > 1) {
             emitInvalidOption(arg.substring(1, 1))

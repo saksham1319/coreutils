@@ -8,7 +8,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, ".prismio", "build", "release")
-GNU_BIN = "/opt/homebrew/opt/coreutils/libexec/gnubin"
+from gnu import GNU_BIN
 
 
 def run_tool(path, args, data=b"", env=None):
@@ -59,6 +59,12 @@ class SeqEnvTests(unittest.TestCase):
             ["-f", "%d", "1", "3"],
             ["-f", "%g%", "1", "3"],
             ["-f", "%g %g", "1", "3"],
+            ["18446744073709551614", "18446744073709551617"],
+            ["99999999999999999999", "2", "100000000000000000003"],
+            ["-s", ",", "99999999999999999999", "100000000000000000001"],
+            ["100000000000000000001", "100000000000000000000"],
+            ["9223372036854775800", "3", "9223372036854775815"],
+            ["9007199254740991", "2", "9007199254740999"],
             ["-Z"],
         ]
         for args in cases:

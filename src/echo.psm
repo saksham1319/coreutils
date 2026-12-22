@@ -1,4 +1,4 @@
-// GNU coreutils echo behavior. Apache-2.0.
+// echo, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.io
@@ -7,21 +7,7 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let name = programName()
-    let message = formatTwo(translate("Usage: %s [SHORT-OPTION]... [STRING]...\n  or:  %s LONG-OPTION\n"), name, name)
-        .concat(translate("Echo the STRING(s) to standard output.\n\n"))
-        .concat(translate("  -n     do not output the trailing newline\n"))
-        .concat(translate("  -e     enable interpretation of backslash escapes\n"))
-        .concat(translate("  -E     disable interpretation of backslash escapes (default)\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(translate("\nIf -e is in effect, the following sequences are recognized:\n\n"))
-        .concat(translate("  \\\\      backslash\n  \\a      alert (bell)\n  \\b      backspace\n  \\c      produce no further output\n  \\e      escape\n  \\f      form feed\n  \\n      new line\n  \\r      carriage return\n  \\t      horizontal tab\n  \\v      vertical tab\n"))
-        .concat(translate("  \\0NNN   byte with octal value NNN (1 to 3 digits)\n  \\xHH    byte with hexadecimal value HH (1 to 2 digits)\n"))
-        .concat(builtinWarning("echo"))
-        .concat(translate("\nConsider using the printf(1) command instead,\nas it avoids problems when outputting option-like strings.\n"))
-        .concat(ancillaryInfo("echo"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [SHORT-OPTION]... [STRING]...\n   or: @ LONG-OPTION\nWrite the STRINGs, separated by spaces.\n\n  -n                         no trailing newline\n  -e                         interpret backslash escapes\n  -E                         print backslashes as they are (default)\n      --help                 show this help and exit\n      --version              show the version and exit\n\nEscapes under -e: \\\\ \\a \\b \\c \\e \\f \\n \\r \\t \\v \\0NNN \\xHH.\n", 1)
 }
 
 fn isHexDigit(byte: Int) -> Bool {
@@ -60,7 +46,7 @@ fn main() -> Int {
     // so abbreviations are not accepted and only a sole argument triggers them.
     if (allowOptions and argc == 2) {
         if (process.args[1] == "--help") { return usage() }
-        if (process.args[1] == "--version") { return emitVersion("echo", "Brian Fox and Chet Ramey") }
+        if (process.args[1] == "--version") { return emitVersion("echo") }
     }
 
     let mut argIndex = 1

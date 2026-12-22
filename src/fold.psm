@@ -1,4 +1,4 @@
-// GNU coreutils fold behavior. Apache-2.0.
+// fold, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -26,18 +26,7 @@ linux {
 const TAB_WIDTH: I64 = 8
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... [FILE]...\n"), programName())
-        .concat(translate("Wrap input lines in each FILE, writing to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -b, --bytes\n         count bytes rather than columns\n"))
-        .concat(translate("  -c, --characters\n         count characters rather than columns\n"))
-        .concat(translate("  -s, --spaces\n         break after blanks, or in words greater than WIDTH\n"))
-        .concat(translate("  -w, --width=WIDTH\n         use WIDTH columns instead of 80\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("fold"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]...\nBreak lines longer than a given width.\n\n  -b, --bytes                count bytes\n  -c, --characters           count characters\n  -s, --spaces               break after a blank where possible\n  -w, --width=WIDTH          the width (80)\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isAllDigits(text: String) -> Bool {
@@ -344,7 +333,7 @@ fn main() -> Int {
             else if (matched == 1) { countMode = 2 }
             else if (matched == 2) { breakSpaces = true }
             else if (matched == 4) { return usage() }
-            else if (matched == 5) { return emitVersion("fold", "David MacKenzie") }
+            else if (matched == 5) { return emitVersion("fold") }
             i = i + 1
             continue
         }

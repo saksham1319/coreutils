@@ -1,4 +1,4 @@
-// GNU coreutils tty behavior. Apache-2.0.
+// tty, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -11,13 +11,7 @@ import std.sys
 private extern fn ttyname(fd: Int) -> Ptr
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]...\n"), programName())
-        .concat(translate("Print the file name of the terminal connected to standard input.\n\n"))
-        .concat(translate("  -s, --silent, --quiet\n         print nothing, only return an exit status\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("tty"))
-    return writeMessage(message, 3)
+    return showHelp("Usage: @ [OPTION]...\nPrint the name of the terminal on standard input.\n\n  -s, --silent, --quiet      print nothing, only set the exit status\n      --help                 show this help and exit\n      --version              show the version and exit\n", 3)
 }
 
 fn main() -> Int {
@@ -50,7 +44,7 @@ fn main() -> Int {
             }
             if (matched == 0 or matched == 1) { silent = true }
             else if (matched == 2) { return usage() }
-            else if (matched == 3) { return emitVersionWithStatus("tty", "David MacKenzie", 3) }
+            else if (matched == 3) { return emitVersionWithStatus("tty", 3) }
             i = i + 1
             continue
         }

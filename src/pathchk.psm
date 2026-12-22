@@ -1,4 +1,4 @@
-// GNU coreutils pathchk behavior. Apache-2.0.
+// pathchk, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -24,15 +24,7 @@ const POSIX_NAME_MAX: I64 = 14
 const ERR_NOENT = 2
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... NAME...\n"), programName())
-        .concat(translate("Diagnose invalid or non-portable file names.\n\n"))
-        .concat(translate("  -p     check for most POSIX systems\n"))
-        .concat(translate("  -P     check for empty names and leading \"-\"\n"))
-        .concat(translate("      --portability\n         check for all POSIX systems (equivalent to -p -P)\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("pathchk"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... NAME...\nCheck that file names are valid and portable.\n\n  -p                         check against the POSIX minimums\n  -P                         reject empty names and leading hyphens\n      --portability          both checks\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn isPortableByte(b: Int) -> Bool {
@@ -213,7 +205,7 @@ fn main() -> Int {
             }
             if (matched == 0) { basic = true extra = true }
             else if (matched == 1) { return usage() }
-            else if (matched == 2) { return emitVersion("pathchk", "Paul Eggert, David MacKenzie, and Jim Meyering") }
+            else if (matched == 2) { return emitVersion("pathchk") }
             i = i + 1
             continue
         }

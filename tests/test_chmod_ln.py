@@ -8,7 +8,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, ".prismio", "build", "release")
-GNU_BIN = "/opt/homebrew/opt/coreutils/libexec/gnubin"
+from gnu import GNU_BIN
 
 
 def run_tool(path, args, data=b"", cwd=None):

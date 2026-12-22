@@ -1,4 +1,4 @@
-// GNU coreutils realpath behavior. Apache-2.0.
+// realpath, compatible with GNU coreutils. Apache-2.0.
 import core.canonicalize
 import core.cli
 import core.i18n
@@ -9,22 +9,7 @@ import std.process
 import std.string
 
 fn usage() -> Int {
-    let message = formatOne(translate("Usage: %s [OPTION]... FILE...\n"), programName())
-        .concat(translate("Print the resolved absolute file name.\n"))
-        .concat(translate("  -E, --canonicalize           all but the last component must exist (default)\n"))
-        .concat(translate("  -e, --canonicalize-existing  all components of the path must exist\n"))
-        .concat(translate("  -m, --canonicalize-missing   no path components need exist or be a directory\n"))
-        .concat(translate("  -L, --logical                resolve '..' components before symlinks\n"))
-        .concat(translate("  -P, --physical               resolve symlinks as encountered (default)\n"))
-        .concat(translate("  -q, --quiet                  suppress most error messages\n"))
-        .concat(translate("      --relative-to=DIR        print the resolved path relative to DIR\n"))
-        .concat(translate("      --relative-base=DIR      print absolute paths unless paths below DIR\n"))
-        .concat(translate("  -s, --strip, --no-symlinks   don't expand symlinks\n"))
-        .concat(translate("  -z, --zero                   end each output line with NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("realpath"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... FILE...\nPrint the absolute name of each FILE.\n\n  -E, --canonicalize         all but the last part must exist (default)\n  -e, --canonicalize-existing\n                             every part must exist\n  -m, --canonicalize-missing\n                             no part need exist\n  -L, --logical              resolve .. before links\n  -P, --physical             resolve links as met (default)\n  -q, --quiet                no error messages\n      --relative-to=DIR      print relative to DIR\n      --relative-base=DIR    relative only for paths below DIR\n  -s, --strip, --no-symlinks\n                             do not resolve links\n  -z, --zero                 end each result with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn appendBytes(inout out: Buffer, text: String) {
@@ -116,7 +101,7 @@ fn main() -> Int {
             else if (matched == 9) { canMode = canMode | CAN_NOLINKS logical = true }
             else if (matched == 10) { canMode = canMode & (0 - 1 - CAN_NOLINKS) logical = false }
             else if (matched == 11) { return usage() }
-            else if (matched == 12) { return emitVersion("realpath", "Padraig Brady") }
+            else if (matched == 12) { return emitVersion("realpath") }
             i = i + 1
             continue
         }

@@ -1,4 +1,4 @@
-// GNU coreutils shuf behavior. Apache-2.0.
+// shuf, compatible with GNU coreutils. Apache-2.0.
 import core.cli
 import core.i18n
 import std.core.vec
@@ -12,25 +12,7 @@ private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
-    let prog = programName()
-    let message = formatThree(
-        translate("Usage: %s [OPTION]... [FILE]\n  or:  %s -e [OPTION]... [ARG]...\n  or:  %s -i LO-HI [OPTION]...\n"),
-        prog, prog, prog
-    )
-        .concat(translate("Write a random permutation of the input lines to standard output.\n"))
-        .concat(translate("\nWith no FILE, or when FILE is -, read standard input.\n"))
-        .concat(translate("\nMandatory arguments to long options are mandatory for short options too.\n"))
-        .concat(translate("  -e, --echo                treat each ARG as an input line\n"))
-        .concat(translate("  -i, --input-range=LO-HI   treat each number LO through HI as an input line\n"))
-        .concat(translate("  -n, --head-count=COUNT    output at most COUNT lines\n"))
-        .concat(translate("  -o, --output=FILE         write result to FILE instead of standard output\n"))
-        .concat(translate("      --random-source=FILE  get random bytes from FILE\n"))
-        .concat(translate("  -r, --repeat              output lines can be repeated\n"))
-        .concat(translate("  -z, --zero-terminated     line delimiter is NUL, not newline\n"))
-        .concat(translate("      --help\n         display this help and exit\n"))
-        .concat(translate("      --version\n         output version information and exit\n"))
-        .concat(ancillaryInfo("shuf"))
-    return writeMessage(message, 1)
+    return showHelp("Usage: @ [OPTION]... [FILE]\n   or: @ -e [OPTION]... [ARG]...\n   or: @ -i LO-HI [OPTION]...\nWrite the input lines in random order.\n\n  -e, --echo                 shuffle the arguments\n  -i, --input-range=LO-HI    shuffle the numbers LO through HI\n  -n, --head-count=COUNT     print at most COUNT lines\n  -o, --output=FILE          write to FILE\n      --random-source=FILE   take randomness from FILE\n  -r, --repeat               lines may be chosen again\n  -z, --zero-terminated      lines end with NUL\n      --help                 show this help and exit\n      --version              show the version and exit\n", 1)
 }
 
 fn shufMaxU64() -> U64 { return 18446744073709551615 as U64 }
@@ -217,7 +199,7 @@ fn main() -> Int {
                     emitOptionNoArg(longOpts[matched])
                     return 1
                 }
-                return emitVersion("shuf", "Paul Eggert")
+                return emitVersion("shuf")
             }
             if (matched == 0) {
                 if (hasEq) {

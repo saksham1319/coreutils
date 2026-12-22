@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 
+from gnu import GNU_BIN
 WC = str(Path(__file__).resolve().parents[1] / '.prismio/build/release/wc')
 
 
