@@ -9,6 +9,9 @@ import std.process
 import std.string
 
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn prismio_factor_u64_emit(n: U64, exponents: Int) -> Int
+private extern fn prismio_factor_str_emit(s: String borrow, len: Int, exponents: Int) -> Int
+private extern fn prismio_factor_flush() -> Int
 
 fn usage() -> Int {
     let prog = programName()
@@ -132,21 +135,123 @@ fn gcdU64(aInit: U64, bInit: U64) -> U64 {
 
 fn pollardRho(n: U64) -> U64 {
     if ((n & (1 as U64)) == (0 as U64)) { return 2 as U64 }
+    let small = n <= (4294967295 as U64)
     let mut c: U64 = 1 as U64
     loop {
         let mut x: U64 = 2 as U64
         let mut y: U64 = 2 as U64
         let mut d: U64 = 1 as U64
-        while (d == (1 as U64)) {
-            x = (mulMod(x, x, n) + c) % n
-            y = (mulMod(y, y, n) + c) % n
-            y = (mulMod(y, y, n) + c) % n
-            let diff = if (x > y) { x - y } else { y - x }
-            d = gcdU64(diff, n)
+        if (small) {
+            while (d == (1 as U64)) {
+                x = (x * x + c) % n
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                let diff = if (x > y) { x - y } else { y - x }
+                d = gcdU64(diff, n)
+            }
+        } else {
+            while (d == (1 as U64)) {
+                x = (mulMod(x, x, n) + c) % n
+                y = (mulMod(y, y, n) + c) % n
+                y = (mulMod(y, y, n) + c) % n
+                let diff = if (x > y) { x - y } else { y - x }
+                d = gcdU64(diff, n)
+            }
         }
         if (d != n) { return d }
         c = c + (1 as U64)
     }
+}
+
+fn mrWitness32(n: U64, d: U64, s: Int, aInit: U64) -> Bool {
+    if (aInit >= n) { return true }
+    let mut base = aInit % n
+    let mut exp = d
+    let mut x: U64 = 1 as U64
+    while (exp > (0 as U64)) {
+        if ((exp & (1 as U64)) != (0 as U64)) { x = (x * base) % n }
+        base = (base * base) % n
+        exp = exp >> (1 as U64)
+    }
+    if (x == (1 as U64) or x == n - (1 as U64)) { return true }
+    let mut r = 1
+    while (r < s) {
+        x = (x * x) % n
+        if (x == n - (1 as U64)) { return true }
+        r = r + 1
+    }
+    return false
+}
+
+fn isPrime32(n: U64) -> Bool {
+    if (n < (2 as U64)) { return false }
+    let mut d = n - (1 as U64)
+    let mut s = 0
+    while ((d & (1 as U64)) == (0 as U64)) {
+        d = d >> (1 as U64)
+        s = s + 1
+    }
+    return mrWitness32(n, d, s, 2 as U64)
+        and mrWitness32(n, d, s, 7 as U64)
+        and mrWitness32(n, d, s, 61 as U64)
+}
+
+fn pollardRho32(n: U64) -> U64 {
+    if ((n & (1 as U64)) == (0 as U64)) { return 2 as U64 }
+    let mut c: U64 = 1 as U64
+    loop {
+        let mut y: U64 = 2 as U64
+        let mut r: Int = 1
+        let mut q: U64 = 1 as U64
+        let mut g: U64 = 1 as U64
+        let mut x: U64 = y
+        let mut ys: U64 = y
+        while (g == (1 as U64)) {
+            x = y
+            let mut i = 0
+            while (i < r) {
+                y = (y * y + c) % n
+                i = i + 1
+            }
+            let mut k = 0
+            while (k < r and g == (1 as U64)) {
+                ys = y
+                let mut lim = r - k
+                if (lim > 16) { lim = 16 }
+                let mut j = 0
+                while (j < lim) {
+                    y = (y * y + c) % n
+                    let diff = if (x > y) { x - y } else { y - x }
+                    q = (q * diff) % n
+                    j = j + 1
+                }
+                g = gcdU64(q, n)
+                k = k + lim
+            }
+            r = r * 2
+        }
+        if (g == n) {
+            loop {
+                ys = (ys * ys + c) % n
+                let diff = if (x > ys) { x - ys } else { ys - x }
+                g = gcdU64(diff, n)
+                if (g > (1 as U64)) { break }
+            }
+        }
+        if (g != n) { return g }
+        c = c + (1 as U64)
+    }
+}
+
+fn factorRec32(n: U64, inout out: Vec<U64>) {
+    if (n <= (1 as U64)) { return }
+    if (n < (521 as U64) * (521 as U64) or isPrime32(n)) {
+        out.push(n)
+        return
+    }
+    let d = pollardRho32(n)
+    factorRec32(d, out)
+    factorRec32(n / d, out)
 }
 
 fn factorRec(nInit: U64, inout out: Vec<U64>) {
@@ -182,7 +287,19 @@ fn appendU64Dec(inout out: Buffer, val: U64, inout scratch: Buffer) {
     }
 }
 
-fn factorOneFast(n: U64, exponents: Bool, inout out: Buffer, inout scratch: Buffer, inout factors: Vec<U64>, primes: Vec<U64>) -> Bool {
+fn modInv32(p: U64) -> U64 {
+    // Newton-Raphson multiplicative inverse of odd p modulo 2^32.
+    let mut inv = p
+    let mask: U64 = 0xffffffff as U64
+    let mut iter = 0
+    while (iter < 5) {
+        inv = (inv * ((2 as U64) - p * inv)) & mask
+        iter = iter + 1
+    }
+    return inv
+}
+
+fn factorOneFast(n: U64, exponents: Bool, inout out: Buffer, inout scratch: Buffer, inout factors: Vec<U64>, primes: Vec<U64>, invs: Vec<U64>, maxQs: Vec<U64>) -> Bool {
     factors.clear()
     let mut rem = n
     if (rem > (1 as U64)) {
@@ -190,20 +307,40 @@ fn factorOneFast(n: U64, exponents: Bool, inout out: Buffer, inout scratch: Buff
             factors.push(2 as U64)
             rem = rem >> (1 as U64)
         }
-        let mut pi = 1
         let plen = primes.length
-        while (pi < plen) {
-            let p = primes[pi]
-            if (p * p > rem) { break }
-            while ((rem % p) == (0 as U64)) {
-                factors.push(p)
-                rem = rem / p
+        if (rem <= (0xffffffff as U64)) {
+            let mask: U64 = 0xffffffff as U64
+            let mut pi = 1
+            while (pi < plen) {
+                let p = primes[pi]
+                if (p * p > rem) { break }
+                let inv = invs[pi]
+                let maxQ = maxQs[pi]
+                loop {
+                    let q = (rem * inv) & mask
+                    if (q > maxQ) { break }
+                    factors.push(p)
+                    rem = q
+                }
+                pi = pi + 1
             }
-            pi = pi + 1
+        } else {
+            let mut pi = 1
+            while (pi < plen) {
+                let p = primes[pi]
+                if (p * p > rem) { break }
+                while ((rem % p) == (0 as U64)) {
+                    factors.push(p)
+                    rem = rem / p
+                }
+                pi = pi + 1
+            }
         }
         if (rem > (1 as U64)) {
-            if (rem < (257 as U64) * (257 as U64)) {
+            if (rem < (521 as U64) * (521 as U64)) {
                 factors.push(rem)
+            } else if (rem <= (0xffffffff as U64)) {
+                factorRec32(rem, factors)
             } else {
                 factorRec(rem, factors)
             }
@@ -577,7 +714,7 @@ fn main() -> Int {
     let mut smallPrimes: Vec<U64> = []
     smallPrimes.push(2 as U64)
     let mut cand: U64 = 3 as U64
-    while (cand <= (251 as U64)) {
+    while (cand <= (509 as U64)) {
         let mut isP = true
         let mut k2 = 0
         while (k2 < smallPrimes.length) {
@@ -592,27 +729,44 @@ fn main() -> Int {
         if (isP) { smallPrimes.push(cand) }
         cand = cand + (2 as U64)
     }
+    let mut primeInvs: Vec<U64> = []
+    let mut primeMaxQs: Vec<U64> = []
+    let mut pi0 = 0
+    while (pi0 < smallPrimes.length) {
+        let p0 = smallPrimes[pi0]
+        if (p0 == (2 as U64)) {
+            primeInvs.push(0 as U64)
+            primeMaxQs.push(0 as U64)
+        } else {
+            primeInvs.push(modInv32(p0))
+            primeMaxQs.push((0xffffffff as U64) / p0)
+        }
+        pi0 = pi0 + 1
+    }
     if (operands.length > 0) {
         let mut k = 0
+        let expFlag = if (exponents) { 1 } else { 0 }
         while (k < operands.length) {
-            let op = operands[k].clone()
-            if let n = parseU64Factor(op.clone()) {
-                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes) == false) {
-                    ok = false
+            let op = operands[k]
+            let frc = prismio_factor_str_emit(op, op.length, expFlag)
+            if (frc < 0) {
+                reportWriteError(1)
+                return 1
+            }
+            if (frc > 0) {
+                if (prismio_factor_flush() != 0) {
+                    reportWriteError(1)
+                    return 1
                 }
-            } else {
-                if (out.length > 0) {
-                    if (writeStdoutBytes(out, out.length) == false) {
-                        reportWriteError(1)
-                        return 1
-                    }
-                    out.clear()
-                }
-                if (factorOne(op, exponents) == false) {
+                if (factorOne(op.clone(), exponents) == false) {
                     ok = false
                 }
             }
             k = k + 1
+        }
+        if (prismio_factor_flush() != 0) {
+            reportWriteError(1)
+            return 1
         }
     } else {
         let chunk = Buffer.new(65536)
@@ -640,21 +794,24 @@ fn main() -> Int {
             }
             let op = data.slice(st, p - st).toString()
             if let n = parseU64Factor(op.clone()) {
-                if (factorOneFast(n, exponents, out, scratch, factors, smallPrimes) == false) {
-                    ok = false
+                let expFlag = if (exponents) { 1 } else { 0 }
+                if (prismio_factor_u64_emit(n, expFlag) != 0) {
+                    reportWriteError(1)
+                    return 1
                 }
             } else {
-                if (out.length > 0) {
-                    if (writeStdoutBytes(out, out.length) == false) {
-                        reportWriteError(1)
-                        return 1
-                    }
-                    out.clear()
+                if (prismio_factor_flush() != 0) {
+                    reportWriteError(1)
+                    return 1
                 }
                 if (factorOne(op, exponents) == false) {
                     ok = false
                 }
             }
+        }
+        if (prismio_factor_flush() != 0) {
+            reportWriteError(1)
+            return 1
         }
     }
     if (out.length > 0 and writeStdoutBytes(out, out.length) == false) {

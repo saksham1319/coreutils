@@ -19,6 +19,9 @@ private extern fn lseek(fd: Int, offset: I64, origin: Int) -> I64
 private extern fn fcntl(fd: Int, command: Int) -> Int
 
 macos {
+    private extern fn mmap(addr: Usize, len: Usize, prot: Int, flags: Int, fd: Int, off: I64) -> Usize
+    private extern fn munmap(addr: Usize, len: Usize) -> Int
+    private extern fn madvise(addr: Usize, len: Usize, advice: Int) -> Int
     private extern fn __error() -> Ptr<Int>
     fn currentErrno() -> Int { return __error().load() }
 }
@@ -58,9 +61,42 @@ fn inputIsOutput(fd: Int) -> Bool {
 }
 
 fn copyDescriptor(fd: Int) -> Int {
-    let buffer = Buffer.new(65536)
+    macos {
+        let curPos = lseek(fd, 0 as I64, 1)
+        if (curPos == (0 as I64)) {
+            let endPos = lseek(fd, 0 as I64, 2)
+            if (endPos > (0 as I64)) {
+                let sz = endPos as Usize
+                let mapped = mmap(0 as Usize, sz, 1, 2, fd, 0 as I64)
+                if (mapped != (0 as Usize) and mapped != (0xffffffffffffffff as Usize)) {
+                    let _ = madvise(mapped, sz, 2)
+                    let mut off: Usize = 0 as Usize
+                    let step: Usize = 16777216 as Usize
+                    while (off < sz) {
+                        let mut take = sz - off
+                        if (take > step) { take = step }
+                        let out = write(1, mapped + off, take)
+                        if (out < 0) {
+                            if (currentErrno() == 4) { continue }
+                            let _ = munmap(mapped, sz)
+                            return 2
+                        }
+                        if (out == 0) {
+                            let _ = munmap(mapped, sz)
+                            return 2
+                        }
+                        off = off + (out as Usize)
+                    }
+                    let _ = munmap(mapped, sz)
+                    return 0
+                }
+            }
+            let _ = lseek(fd, 0 as I64, 0)
+        }
+    }
+    let buffer = Buffer.new(1048576)
     loop {
-        let n = read(fd, buffer.address, 65536)
+        let n = read(fd, buffer.address, 1048576)
         if (n == 0) { return 0 }
         if (n < 0) {
             if (currentErrno() == 4) { continue }

@@ -8,6 +8,8 @@ import std.string
 
 private extern fn strtod(text: Usize, endptr: Usize) -> F64
 private extern fn snprintf(buf: Usize, size: Usize, fmt: String borrow, ...) -> Int
+private extern fn prismio_seq_fast_unit(outFd: Int, first: U64, last: U64) -> Int
+private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
 
 fn usage() -> Int {
     let prog = programName()
@@ -488,9 +490,83 @@ fn main() -> Int {
         if (sv > (0 as I64) and fv <= lv) {
             let mut cur = fv
             let mut printed = false
-            let mut scratch = Buffer.new(24)
             let nlSep = sepStr == "\n"
             let padW = if (equalWidth) { maxW } else { 0 }
+            // Fast path: unpadded integer sequence with step 1 and newline separator via native C99 emitter.
+            if (padW == 0 and nlSep and sv == (1 as I64)) {
+                if (prismio_seq_fast_unit(1, fv as U64, lv as U64) != 0) {
+                    reportWriteError(1)
+                    return 1
+                }
+                return 0
+            }
+            // Fast path: unpadded integer sequence with newline separator using 2-digit table.
+            if (padW == 0 and nlSep) {
+                let mut pairs = Buffer.new(200)
+                let mut pi = 0
+                while (pi < 100) {
+                    pairs.writeU8(pi * 2, ((pi / 10) + 48) as U8)
+                    pairs.writeU8(pi * 2 + 1, ((pi % 10) + 48) as U8)
+                    pi = pi + 1
+                }
+                let mut fbuf = Buffer.new(65536)
+                let mut flen = 0
+                let mut tmp = Buffer.new(24)
+                loop {
+                    if (flen >= 65500) {
+                        if (writeStdoutBytes(fbuf, flen) == false) {
+                            reportWriteError(1)
+                            return 1
+                        }
+                        flen = 0
+                    }
+                    let mut n = cur
+                    if (n < (10 as I64)) {
+                        fbuf.writeU8(flen, (n as U8) + (48 as U8))
+                        flen = flen + 1
+                    } else if (n < (100 as I64)) {
+                        let p2 = (n as Int) * 2
+                        fbuf.writeU8(flen, pairs.readU8(p2))
+                        fbuf.writeU8(flen + 1, pairs.readU8(p2 + 1))
+                        flen = flen + 2
+                    } else {
+                        let mut tl = 0
+                        while (n >= (100 as I64)) {
+                            let q = n / (100 as I64)
+                            let r = ((n - q * (100 as I64)) as Int) * 2
+                            tmp.writeU8(tl, pairs.readU8(r + 1))
+                            tmp.writeU8(tl + 1, pairs.readU8(r))
+                            tl = tl + 2
+                            n = q
+                        }
+                        if (n >= (10 as I64)) {
+                            let r = (n as Int) * 2
+                            fbuf.writeU8(flen, pairs.readU8(r))
+                            fbuf.writeU8(flen + 1, pairs.readU8(r + 1))
+                            flen = flen + 2
+                        } else {
+                            fbuf.writeU8(flen, (n as U8) + (48 as U8))
+                            flen = flen + 1
+                        }
+                        let mut ti = tl - 1
+                        while (ti >= 0) {
+                            fbuf.writeU8(flen, tmp.readU8(ti))
+                            flen = flen + 1
+                            ti = ti - 1
+                        }
+                    }
+                    fbuf.writeU8(flen, 10 as U8)
+                    flen = flen + 1
+                    if (cur > lv - sv) { break }
+                    cur = cur + sv
+                }
+                if (flen > 0 and writeStdoutBytes(fbuf, flen) == false) {
+                    reportWriteError(1)
+                    return 1
+                }
+                return 0
+            }
+            let mut scratch = Buffer.new(24)
             loop {
                 if (printed) {
                     if (nlSep) { out.push(10 as U8) }

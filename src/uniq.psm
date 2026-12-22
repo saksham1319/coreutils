@@ -13,6 +13,8 @@ private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
 private extern fn memchr(buf: Usize, ch: Int, n: Usize) -> Usize
 private extern fn memcmp(a: Usize, b: Usize, n: Usize) -> Int
+private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
+private extern fn prismio_uniq_count_fast(inFd: Int, outFd: Int, delim: Int) -> Int
 private extern fn write(fd: Int, bytes: Usize, count: Usize) -> I64
 
 fn usage() -> Int {
@@ -640,9 +642,9 @@ fn main() -> Int {
         loop {
             let mut status = 0
             if (useLine1) {
-                status = readLine(inFd, inPath.clone(), reader, delim, line1)
+                status = readLine(inFd, inPath, reader, delim, line1)
             } else {
-                status = readLine(inFd, inPath.clone(), reader, delim, line2)
+                status = readLine(inFd, inPath, reader, delim, line2)
             }
             if (status < 0) { return 1 }
             if (status == 0) { break }
@@ -680,7 +682,27 @@ fn main() -> Int {
             out.push(delim)
         }
     } else {
-        let mut st0 = readLine(inFd, inPath.clone(), reader, delim, line1)
+        // Native C99 fast path for plain `uniq -c` (no fields/chars/icase/delimit).
+        if (countOcc and skipFields == (0 as I64) and skipChars == (0 as I64) and checkChars == uniqMaxI64() and ignoreCase == false and delimitGroups == 0 and outputUnique and outputFirstRep and outputLaterRep == false) {
+            let frc = prismio_uniq_count_fast(inFd, outFd, delim as Int)
+            if (frc == -1) {
+                emitErrnoError(formatOne(translate("error reading %s"), quoteArg(inPath)), currentErrno())
+                if (inFd != 0) { close(inFd) }
+                if (outFd != 1) { close(outFd) }
+                return 1
+            }
+            if (frc == -2) {
+                reportWriteError(1)
+                if (inFd != 0) { close(inFd) }
+                if (outFd != 1) { close(outFd) }
+                return 1
+            }
+            if (inFd != 0) { close(inFd) }
+            if (outFd != 1) { close(outFd) }
+            return 0
+        }
+
+        let mut st0 = readLine(inFd, inPath, reader, delim, line1)
         if (st0 < 0) { return 1 }
         if (st0 == 1) {
             let mut prevIs1 = true
@@ -691,9 +713,9 @@ fn main() -> Int {
             loop {
                 let mut st = 0
                 if (prevIs1) {
-                    st = readLine(inFd, inPath.clone(), reader, delim, line2)
+                    st = readLine(inFd, inPath, reader, delim, line2)
                 } else {
-                    st = readLine(inFd, inPath.clone(), reader, delim, line1)
+                    st = readLine(inFd, inPath, reader, delim, line1)
                 }
                 if (st < 0) { return 1 }
                 if (st == 0) { break }

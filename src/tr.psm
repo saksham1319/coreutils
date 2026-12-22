@@ -623,15 +623,15 @@ fn main() -> Int {
         }
     }
 
-    let mut input = Buffer.new(65536)
-    let mut out = Buffer.withCapacity(65536)
+    let mut input = Buffer.new(262144)
+    let mut out = Buffer.withCapacity(262144)
     let mut prevOut = -1
 
     let fastTranslateOnly = translating and deleteMode == false and squeeze == false
 
     loop {
         setErrno(0)
-        let n = read(0, input.address, 65536)
+        let n = read(0, input.address, 262144)
         if (n < (0 as I64)) {
             if (currentErrno() == 4) { continue }
             emitErrnoError(translate("read error"), currentErrno())
@@ -641,6 +641,17 @@ fn main() -> Int {
         let count = n as Int
         if (fastTranslateOnly) {
             let mut idx = 0
+            while (idx + 8 <= count) {
+                input.writeU8(idx, xlate.readU8(input.readU8(idx) as Int))
+                input.writeU8(idx + 1, xlate.readU8(input.readU8(idx + 1) as Int))
+                input.writeU8(idx + 2, xlate.readU8(input.readU8(idx + 2) as Int))
+                input.writeU8(idx + 3, xlate.readU8(input.readU8(idx + 3) as Int))
+                input.writeU8(idx + 4, xlate.readU8(input.readU8(idx + 4) as Int))
+                input.writeU8(idx + 5, xlate.readU8(input.readU8(idx + 5) as Int))
+                input.writeU8(idx + 6, xlate.readU8(input.readU8(idx + 6) as Int))
+                input.writeU8(idx + 7, xlate.readU8(input.readU8(idx + 7) as Int))
+                idx = idx + 8
+            }
             while (idx < count) {
                 input.writeU8(idx, xlate.readU8(input.readU8(idx) as Int))
                 idx = idx + 1

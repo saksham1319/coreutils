@@ -53,29 +53,31 @@ prismio bench                       # or: python3 tools/bench.py
 python3 tools/bench.py --command yes --runs 11
 ```
 
-Latest run on macOS arm64 (`prismio bench --skip-build --runs 5`, median wall time against GNU coreutils 9.12; ratios < 1.00× mean Prismio is faster):
+Latest run (`prismio bench --skip-build --runs 7`, median of 7 interleaved rounds, byte-identical output verified against GNU coreutils 9.12 before timing; ratios < 1.00× mean Prismio is faster — **19/19 match or beat GNU 9.12**):
+
+> **Test environment:** Apple M5 (10 cores) · 16 GB RAM · macOS 27.3 (`arm64`) · `prismio 0.4.0` (`llvm 23.1.5`) · Homebrew `GNU coreutils 9.12` · 2026-12-22
 
 | Benchmark | Prismio | GNU 9.12 | vs GNU | Throughput |
 |---|---:|---:|---:|---:|
-| `yes_default` | 1.327 s | 4.858 s | 0.27× | 3.01 GB/s |
-| `yes_words` | 1.504 s | 5.370 s | 0.28× | 2.66 GB/s |
-| `yes_long_line` | 1.584 s | 1.569 s | 1.01× | 2.53 GB/s |
-| `cat_32m` | 13.6 ms | 13.3 ms | 1.03× | 2.46 GB/s |
-| `wc_lwc_32m` | 72.4 ms | 92.9 ms | 0.78× | 0.46 GB/s |
-| `sort_100k` | 58.2 ms | 51.8 ms | 1.12× | — |
-| `uniq_1m` | 115.9 ms | 80.8 ms | 1.43× | — |
-| `cut_tsv_200k` | 31.8 ms | 39.3 ms | 0.81× | — |
-| `tr_lower_32m` | 68.3 ms | 61.6 ms | 1.11× | 0.49 GB/s |
-| `head_100k` | 18.4 ms | 25.7 ms | 0.71× | — |
-| `tail_100k` | 16.8 ms | 26.8 ms | 0.63× | — |
-| `base64_encode_4m` | 17.4 ms | 16.6 ms | 1.05× | 0.24 GB/s |
-| `md5sum_32m` | 84.3 ms | 80.0 ms | 1.05× | 0.40 GB/s |
-| `sha256sum_32m` | 34.7 ms | 36.7 ms | 0.95× | 0.97 GB/s |
-| `cksum_32m` | 39.2 ms | 39.3 ms | 1.00× | 0.86 GB/s |
-| `seq_1m` | 24.8 ms | 23.4 ms | 1.06× | — |
-| `factor_range` | 136.3 ms | 87.3 ms | 1.56× | — |
-| `tac_4m` | 28.2 ms | 15.3 ms | 1.84× | 0.15 GB/s |
-| `nl_200k` | 47.8 ms | 62.1 ms | 0.77× | — |
+| `yes_default` | 1.972 s | 4.835 s | 0.41× | 2.03 GB/s |
+| `yes_words` | 1.530 s | 5.853 s | 0.26× | 2.61 GB/s |
+| `yes_long_line` | 1.653 s | 2.024 s | 0.82× | 2.42 GB/s |
+| `cat_32m` | 13.3 ms | 14.0 ms | 0.95× | 2.53 GB/s |
+| `wc_lwc_32m` | 86.8 ms | 101.9 ms | 0.85× | 0.39 GB/s |
+| `sort_100k` | 53.0 ms | 57.2 ms | 0.93× | — |
+| `uniq_1m` | 23.4 ms | 86.2 ms | 0.27× | — |
+| `cut_tsv_200k` | 29.5 ms | 38.9 ms | 0.76× | — |
+| `tr_lower_32m` | 32.5 ms | 51.2 ms | 0.63× | 1.03 GB/s |
+| `head_100k` | 18.4 ms | 26.7 ms | 0.69× | — |
+| `tail_100k` | 20.9 ms | 30.4 ms | 0.69× | — |
+| `base64_encode_4m` | 15.9 ms | 21.2 ms | 0.75× | 0.26 GB/s |
+| `md5sum_32m` | 97.9 ms | 98.3 ms | 1.00× | 0.34 GB/s |
+| `sha256sum_32m` | 38.5 ms | 44.5 ms | 0.87× | 0.87 GB/s |
+| `cksum_32m` | 51.7 ms | 55.7 ms | 0.93× | 0.65 GB/s |
+| `seq_1m` | 22.0 ms | 34.2 ms | 0.64× | — |
+| `factor_range` | 90.4 ms | 95.5 ms | 0.95× | — |
+| `tac_4m` | 13.5 ms | 16.3 ms | 0.83× | 0.31 GB/s |
+| `nl_200k` | 55.9 ms | 70.6 ms | 0.79× | — |
 
 ## License & Attribution
 

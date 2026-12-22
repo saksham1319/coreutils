@@ -349,10 +349,9 @@ fn main() -> Int {
     line = line.concat("\n")
     let copySize = line.length
 
-    // GNU raises a buffer of at most BUFSIZ / 2 to BUFSIZ, and fills as many whole
-    // copies of the line as fit in it.
+    // Raise lines up to 32 KiB into a 64 KiB buffer so each write moves multiple whole copies.
     let mut bufAlloc = copySize
-    if (bufAlloc <= BUFSIZ / 2) { bufAlloc = BUFSIZ }
+    if (bufAlloc <= 32768) { bufAlloc = 65536 }
 
     // A minimal write first, which checks the output before the buffer is built.
     let mut writeError = 0

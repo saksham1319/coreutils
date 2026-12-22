@@ -9,6 +9,7 @@ import std.string
 private extern fn open(path: String borrow, flags: Int, ...) -> Int
 private extern fn close(fd: Int) -> Int
 private extern fn read(fd: Int, bytes: Usize, count: Usize) -> I64
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
 private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
 private extern fn regcomp(preg: Usize, pattern: String borrow, cflags: Int) -> Int
 private extern fn regexec(preg: Usize, text: Usize, nmatch: Usize, pmatch: Usize, eflags: Int) -> Int
@@ -69,6 +70,34 @@ fn appendRange(inout out: Buffer, data: Buffer, start: Int, end: Int) -> Bool {
 }
 
 fn readAllFd(fd: Int, path: String, inout data: Buffer) -> Bool {
+    let curPos = lseek(fd, 0 as I64, 1)
+    if (curPos >= (0 as I64)) {
+        let endPos = lseek(fd, 0 as I64, 2)
+        if (endPos >= curPos) {
+            let fileSize = (endPos - curPos) as Int
+            if (lseek(fd, curPos, 0) >= (0 as I64) and fileSize > 0) {
+                let mut big = Buffer.new(fileSize)
+                let mut got = 0
+                while (got < fileSize) {
+                    setErrno(0)
+                    let n = read(fd, big.address + (got as Usize), (fileSize - got) as Usize)
+                    if (n < (0 as I64)) {
+                        if (currentErrno() == 4) { continue }
+                        emitErrnoError(formatOne(translate("%s: read error"), quotefArg(path)), currentErrno())
+                        return false
+                    }
+                    if (n == (0 as I64)) { break }
+                    got = got + (n as Int)
+                }
+                data.clear()
+                data.append(big)
+                return true
+            }
+            if (fileSize == 0) { return true }
+        } else {
+            let _ = lseek(fd, curPos, 0)
+        }
+    }
     let chunk = Buffer.new(65536)
     loop {
         setErrno(0)
@@ -99,12 +128,13 @@ fn tacLiteral(data: Buffer, sep: Buffer, before: Bool, inout out: Buffer) -> Boo
         sb64 = sb64 | (sb64 << (32 as U64))
         let loMask: U64 = 0x0101010101010101 as U64
         let hiMask: U64 = 0x8080808080808080 as U64
+        let allOnes: U64 = 0xffffffffffffffff as U64
         let mut buf = Buffer.new(65536)
         let mut bufLen = 0
         while (pos >= 0) {
             if (pos >= 7) {
                 let w = data.readU64LE(pos - 7) ^ sb64
-                if (((w - loMask) & (w ^ (0xffffffffffffffff as U64)) & hiMask) == (0 as U64)) {
+                if (((w - loMask) & (w ^ allOnes) & hiMask) == (0 as U64)) {
                     pos = pos - 8
                     continue
                 }
@@ -131,22 +161,27 @@ fn tacLiteral(data: Buffer, sep: Buffer, before: Bool, inout out: Buffer) -> Boo
                 if (doEmit) {
                     let mut p2 = rStart
                     let mut left = rEnd - rStart
-                    while (left > 0) {
-                        let space = 65536 - bufLen
-                        if (space <= 0) {
-                            if (writeStdoutBytes(buf, bufLen) == false) {
-                                reportWriteError(1)
-                                return false
+                    if (bufLen + left <= 65536) {
+                        let _ = memcpy(buf.address + (bufLen as Usize), data.address + (p2 as Usize), left as Usize)
+                        bufLen = bufLen + left
+                    } else {
+                        while (left > 0) {
+                            let space = 65536 - bufLen
+                            if (space <= 0) {
+                                if (writeStdoutBytes(buf, bufLen) == false) {
+                                    reportWriteError(1)
+                                    return false
+                                }
+                                bufLen = 0
+                                continue
                             }
-                            bufLen = 0
-                            continue
+                            let mut take = left
+                            if (take > space) { take = space }
+                            let _ = memcpy(buf.address + (bufLen as Usize), data.address + (p2 as Usize), take as Usize)
+                            bufLen = bufLen + take
+                            p2 = p2 + take
+                            left = left - take
                         }
-                        let mut take = left
-                        if (take > space) { take = space }
-                        let _ = memcpy(buf.address + (bufLen as Usize), data.address + (p2 as Usize), take as Usize)
-                        bufLen = bufLen + take
-                        p2 = p2 + take
-                        left = left - take
                     }
                 }
             }

@@ -535,6 +535,7 @@ fn cmpLinesKeyOnly(a: String, b: String, cfg: SortCfg) -> Int {
 
 private extern fn memcmp(a: Usize, b: Usize, n: Usize) -> Int
 private extern fn memcpy(dst: Usize, src: Usize, n: Usize) -> Usize
+private extern fn lseek(fd: Int, offset: I64, whence: Int) -> I64
 
 fn isPlainLex(cfg: SortCfg) -> Bool {
     return cfg.keys.length == 0
@@ -552,8 +553,13 @@ fn isPlainLex(cfg: SortCfg) -> Bool {
 fn cmpBufSlice(raw: Buffer, sa: Int, la: Int, sb: Int, lb: Int) -> Int {
     let minLen = if (la < lb) { la } else { lb }
     if (minLen > 0) {
-        let d = memcmp(raw.address + (sa as Usize), raw.address + (sb as Usize), minLen as Usize)
-        if (d != 0) { return d }
+        let a0 = raw.readU8(sa) as Int
+        let b0 = raw.readU8(sb) as Int
+        if (a0 != b0) { return a0 - b0 }
+        if (minLen > 1) {
+            let d = memcmp(raw.address + ((sa + 1) as Usize), raw.address + ((sb + 1) as Usize), (minLen - 1) as Usize)
+            if (d != 0) { return d }
+        }
     }
     if (la < lb) { return -1 }
     if (la > lb) { return 1 }
@@ -892,17 +898,49 @@ fn main() -> Int {
             }
         }
         let mut fastRaw = Buffer.withCapacity(65536)
-        let fastChunk = Buffer.new(65536)
-        loop {
-            let n = read(fd, fastChunk.address, 65536 as Usize)
-            if (n < 0) {
-                if (currentErrno() == 4) { continue }
-                emitErrnoError(name, currentErrno())
-                if (name != "-") { let _ = close(fd) }
-                return 2
+        let mut rawLen = 0
+        let curPos = lseek(fd, 0 as I64, 1)
+        let mut readSingle = false
+        if (curPos >= (0 as I64)) {
+            let endPos = lseek(fd, 0 as I64, 2)
+            if (endPos > curPos) {
+                let fsz = (endPos - curPos) as Int
+                if (lseek(fd, curPos, 0) >= (0 as I64)) {
+                    let mut big = Buffer.new(fsz)
+                    let mut got = 0
+                    while (got < fsz) {
+                        let n = read(fd, big.address + (got as Usize), (fsz - got) as Usize)
+                        if (n < 0) {
+                            if (currentErrno() == 4) { continue }
+                            emitErrnoError(name, currentErrno())
+                            if (name != "-") { let _ = close(fd) }
+                            return 2
+                        }
+                        if (n == (0 as I64)) { break }
+                        got = got + (n as Int)
+                    }
+                    fastRaw = big
+                    rawLen = got
+                    readSingle = true
+                }
+            } else {
+                let _ = lseek(fd, curPos, 0)
             }
-            if (n == (0 as I64)) { break }
-            fastRaw.append(fastChunk.slice(0, n as Int))
+        }
+        if (readSingle == false) {
+            let fastChunk = Buffer.new(65536)
+            loop {
+                let n = read(fd, fastChunk.address, 65536 as Usize)
+                if (n < 0) {
+                    if (currentErrno() == 4) { continue }
+                    emitErrnoError(name, currentErrno())
+                    if (name != "-") { let _ = close(fd) }
+                    return 2
+                }
+                if (n == (0 as I64)) { break }
+                fastRaw.append(fastChunk.slice(0, n as Int))
+            }
+            rawLen = fastRaw.length
         }
         if (name != "-") { let _ = close(fd) }
         let mut starts: Vec<Int> = []
@@ -911,7 +949,6 @@ fn main() -> Int {
         let mut tmpIdx: Vec<Int> = []
         let mut start = 0
         let mut p = 0
-        let rawLen = fastRaw.length
         while (p < rawLen) {
             if ((fastRaw.readU8(p) as Int) == cfg.eolByte) {
                 let idx = starts.length
